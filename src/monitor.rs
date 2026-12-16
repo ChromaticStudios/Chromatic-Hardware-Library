@@ -1,6 +1,6 @@
 //! Core monitoring engine and snapshot orchestration.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
 use crate::config::{MonitorConfig, MonitorState};
@@ -289,22 +289,7 @@ impl HardwareMonitor {
             || therm_cached;
 
         let sensors = if self.config.flatten_sensors {
-            let total_sensors = cpu.sensors.len()
-                + memory.sensors.len()
-                + gpu.sensors.len()
-                + storage.sensors.len()
-                + network.sensors.len()
-                + system.sensors.len()
-                + thermal.sensors.len();
-            let mut list = Vec::with_capacity(total_sensors);
-            list.extend(cpu.sensors.iter().cloned());
-            list.extend(memory.sensors.iter().cloned());
-            list.extend(gpu.sensors.iter().cloned());
-            list.extend(storage.sensors.iter().cloned());
-            list.extend(network.sensors.iter().cloned());
-            list.extend(system.sensors.iter().cloned());
-            list.extend(thermal.sensors.iter().cloned());
-            list
+            flatten_category_sensors(&cpu, &memory, &gpu, &storage, &network, &system, &thermal)
         } else {
             Vec::new()
         };
@@ -420,22 +405,7 @@ impl HardwareMonitor {
 
         let any_cached = cpu_c || mem_c || gpu_c || stor_c || net_c || sys_c || therm_c;
         let sensors = if self.config.flatten_sensors {
-            let total_sensors = cpu.sensors.len()
-                + memory.sensors.len()
-                + gpu.sensors.len()
-                + storage.sensors.len()
-                + network.sensors.len()
-                + system.sensors.len()
-                + thermal.sensors.len();
-            let mut list = Vec::with_capacity(total_sensors);
-            list.extend(cpu.sensors.iter().cloned());
-            list.extend(memory.sensors.iter().cloned());
-            list.extend(gpu.sensors.iter().cloned());
-            list.extend(storage.sensors.iter().cloned());
-            list.extend(network.sensors.iter().cloned());
-            list.extend(system.sensors.iter().cloned());
-            list.extend(thermal.sensors.iter().cloned());
-            list
+            flatten_category_sensors(&cpu, &memory, &gpu, &storage, &network, &system, &thermal)
         } else {
             Vec::new()
         };
@@ -855,10 +825,13 @@ impl SharedMonitor {
         }
     }
 
+    fn lock(&self) -> MutexGuard<'_, HardwareMonitor> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Polls all subsystems, returning a zero-clone shared [`Arc<HardwareSnapshot>`].
     pub fn read_all(&self) -> Result<Arc<HardwareSnapshot>, ChlError> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.read_all_shared()
+        self.lock().read_all_shared()
     }
 
     /// Polls only the requested hardware categories.
@@ -866,107 +839,105 @@ impl SharedMonitor {
         &self,
         categories: &[HardwareCategory],
     ) -> Result<HardwareSnapshot, ChlError> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.read_selected(categories)
+        self.lock().read_selected(categories)
     }
 
     /// Queries CPU telemetry.
     #[must_use]
     pub fn cpu(&self) -> CpuSnapshot {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).cpu()
+        self.lock().cpu()
     }
 
     /// Queries memory telemetry.
     #[must_use]
     pub fn memory(&self) -> MemorySnapshot {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .memory()
+        self.lock().memory()
     }
 
     /// Queries GPU telemetry.
     #[must_use]
     pub fn gpu(&self) -> GpuSnapshot {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).gpu()
+        self.lock().gpu()
     }
 
     /// Queries storage telemetry.
     #[must_use]
     pub fn storage(&self) -> StorageSnapshot {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .storage()
+        self.lock().storage()
     }
 
     /// Queries network telemetry.
     #[must_use]
     pub fn network(&self) -> NetworkSnapshot {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .network()
+        self.lock().network()
     }
 
     /// Queries system telemetry.
     #[must_use]
     pub fn system(&self) -> SystemSnapshot {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .system()
+        self.lock().system()
     }
 
     /// Queries thermal telemetry.
     #[must_use]
     pub fn thermal(&self) -> ThermalSnapshot {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .thermal()
+        self.lock().thermal()
     }
 
     /// Returns a snapshot of internal latency and cache hit/miss counters.
     #[must_use]
     pub fn metrics(&self) -> MonitorMetrics {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .metrics()
-            .clone()
+        self.lock().metrics().clone()
     }
 
     /// Resets accumulated instrumentation counters.
     pub fn reset_metrics(&self) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset_metrics();
+        self.lock().reset_metrics();
     }
 
     /// Clears internal snapshot caches and requests the OS to trim cold pages from working set.
     pub fn trim_memory(&self) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .trim_memory();
+        self.lock().trim_memory();
     }
 
     /// Returns the current lifecycle operating mode (`Inactive`, `Waiting`, or `Active`).
     #[must_use]
     pub fn state(&self) -> MonitorState {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).state()
+        self.lock().state()
     }
 
     /// Transitions the monitor between [`MonitorState::Inactive`], [`MonitorState::Waiting`],
     /// and [`MonitorState::Active`].
     pub fn set_state(&self, state: MonitorState) -> Result<(), ChlError> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_state(state)
+        self.lock().set_state(state)
     }
+}
+
+fn flatten_category_sensors(
+    cpu: &CpuSnapshot,
+    memory: &MemorySnapshot,
+    gpu: &GpuSnapshot,
+    storage: &StorageSnapshot,
+    network: &NetworkSnapshot,
+    system: &SystemSnapshot,
+    thermal: &ThermalSnapshot,
+) -> Vec<SensorReading> {
+    let total_sensors = cpu.sensors.len()
+        + memory.sensors.len()
+        + gpu.sensors.len()
+        + storage.sensors.len()
+        + network.sensors.len()
+        + system.sensors.len()
+        + thermal.sensors.len();
+    let mut list = Vec::with_capacity(total_sensors);
+    list.extend(cpu.sensors.iter().cloned());
+    list.extend(memory.sensors.iter().cloned());
+    list.extend(gpu.sensors.iter().cloned());
+    list.extend(storage.sensors.iter().cloned());
+    list.extend(network.sensors.iter().cloned());
+    list.extend(system.sensors.iter().cloned());
+    list.extend(thermal.sensors.iter().cloned());
+    list
 }
 
 fn create_native_providers(config: &MonitorConfig) -> Result<ProviderSet, ChlError> {

@@ -1,7 +1,6 @@
-//! AMD vendor GPU telemetry provider (ADLX detection + ADL2 telemetry).
+//! AMD vendor GPU telemetry provider (ADL2 telemetry).
 
 pub mod adl;
-pub mod adlx;
 
 use crate::providers::windows::vendor::{VendorGpuBackend, VendorGpuTelemetry};
 use crate::types::ReadingStatus;

@@ -25,9 +25,11 @@ use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
 #[cfg(feature = "experimental-pawnio")]
 use crate::providers::windows::vendor::pawnio::PawnIoCpuSession;
 use crate::sensors::cpu as cpu_sensors;
+#[cfg(feature = "experimental-pawnio")]
+use crate::types::ReadingStatus;
 use crate::types::{
-    CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataSource, HardwareCategory, ReadingStatus,
-    SensorReading, SensorUnit, SensorValue,
+    CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataSource, HardwareCategory, SensorReading,
+    SensorUnit, SensorValue,
 };
 
 /// Native Windows CPU monitoring provider.
@@ -280,9 +282,6 @@ fn pawnio_float_sensor(
         _ => SensorReading::unavailable(id, name, HardwareCategory::Cpu, unit, DataSource::PawnIo),
     }
 }
-
-#[allow(dead_code)]
-fn _keep_reading_status_used(_: ReadingStatus) {}
 
 impl WindowsCpuProvider {
     fn sample_total_utilization(&mut self) -> Option<f64> {

@@ -24,7 +24,6 @@ const AMD_MSR_PKG_ENERGY_STAT: u64 = 0xC001_029B;
 const AMD_SMN_THM_TCON_CUR_TMP: u64 = 0x0005_9800;
 
 type PawnIoHandle = *mut c_void;
-type PawnIoVersionFn = unsafe extern "system" fn(version: *mut u32) -> i32;
 type PawnIoOpenFn = unsafe extern "system" fn(handle: *mut PawnIoHandle) -> i32;
 type PawnIoLoadFn =
     unsafe extern "system" fn(handle: PawnIoHandle, blob: *const u8, size: usize) -> i32;
@@ -53,8 +52,6 @@ struct RawPawnIoSession {
     handle: PawnIoHandle,
     execute_fn: PawnIoExecuteFn,
     close_fn: PawnIoCloseFn,
-    #[allow(dead_code)]
-    version: Option<u32>,
 }
 
 // SAFETY: `PawnIoHandle` is owned exclusively by `RawPawnIoSession` and used only via `&mut self`.
@@ -92,13 +89,6 @@ impl RawPawnIoSession {
         let execute_fn: PawnIoExecuteFn = unsafe { core::mem::transmute(exec_ptr) };
         let close_fn: PawnIoCloseFn = unsafe { core::mem::transmute(close_ptr) };
 
-        let version = dll.symbol(c"pawnio_version").and_then(|p| {
-            // SAFETY: Matches `pawnio_version(PULONG)`.
-            let f: PawnIoVersionFn = unsafe { core::mem::transmute(p) };
-            let mut v = 0u32;
-            (unsafe { f(&mut v) } >= 0).then_some(v)
-        });
-
         let blob = std::fs::read(&blob_path).map_err(|_| ReadingStatus::Unavailable)?;
         if blob.is_empty() {
             return Err(ReadingStatus::InitializationFailed(
@@ -126,7 +116,6 @@ impl RawPawnIoSession {
             handle,
             execute_fn,
             close_fn,
-            version,
         })
     }
 
