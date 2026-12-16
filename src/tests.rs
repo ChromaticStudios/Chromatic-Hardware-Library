@@ -2217,3 +2217,50 @@ fn configurable_alert_thresholds_respect_disabled_and_custom_limits() {
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].severity, AlertSeverity::Critical);
 }
+
+#[test]
+fn prometheus_export_renders_available_metrics_and_omits_missing() {
+    let summary = crate::QuickSummary {
+        cpu_usage_percent: Some(42.5),
+        cpu_temp_celsius: None,
+        cpu_power_watts: None,
+        memory_usage_percent: Some(61.0),
+        memory_used_gib: Some(9.75),
+        gpu_usage_percent: Some(15.0),
+        gpu_temp_celsius: Some(48.0),
+        gpu_power_watts: Some(32.5),
+        measured_power_watts: Some(32.5),
+    };
+    let prom = summary.to_prometheus();
+    assert!(prom.contains("chl_cpu_utilization_percent 42.5"));
+    assert!(prom.contains("chl_gpu_power_watts 32.5"));
+    assert!(prom.contains("chl_measured_power_watts 32.5"));
+    // Unavailable values must never be fabricated as 0.
+    assert!(!prom.contains("chl_cpu_temperature_celsius"));
+    assert!(!prom.contains("chl_cpu_power_watts"));
+
+    struct FailingMem;
+    impl MemoryProvider for FailingMem {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            Err(ChlError::AccessDenied("blocked".into()))
+        }
+    }
+    let mut degraded_mon = HardwareMonitor::with_providers(
+        MonitorConfig::new().with_category_cache_ttl(None),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(FailingMem),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    let snap = degraded_mon.read_all_shared().expect("degraded read ok");
+    let snap_prom = snap.to_prometheus();
+    assert!(snap_prom.contains("chl_snapshot_degraded 1"));
+    assert!(snap_prom.contains("chl_provider_ok{category=\"memory\"} 0"));
+    assert!(snap_prom.contains("chl_provider_ok{category=\"cpu\"} 1"));
+    assert!(!snap_prom.contains("chl_memory_utilization_percent"));
+}

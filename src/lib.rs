@@ -57,7 +57,16 @@ pub use types::{
     SensorReading, SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
 
-/// Ergonomic 1-line import prelude for common CHL types (`use chromatic_hardware::prelude::*;`).
+/// Ergonomic 1-line import prelude for common CHL types.
+///
+/// # Example
+/// ```no_run
+/// use chromatic_hardware::prelude::*;
+///
+/// let mut mon = HardwareMonitor::new()?;
+/// println!("Measured watts: {:?}", mon.measured_power_watts());
+/// # Ok::<(), ChlError>(())
+/// ```
 pub mod prelude {
     pub use crate::config::{
         AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode,

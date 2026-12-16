@@ -2,6 +2,13 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.0-beta.8] — Prometheus Export, Doctests & FFI ABI Layout Tests (`beta` branch)
+
+### Added
+- **Zero-Dependency Prometheus Exposition Format ([src/types/hardware.rs](src/types/hardware.rs))**: Added `QuickSummary::to_prometheus()` and `HardwareSnapshot::to_prometheus()` outputting valid Prometheus text gauges (`chl_snapshot_degraded`, `chl_alerts_active`, `chl_provider_ok{category=...}`, CPU/RAM/kernel-pool/GPU/network gauges) while omitting `None` metrics instead of fabricating `0`.
+- **Executable Doctests ([src/lib.rs](src/lib.rs), [src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs), [src/types/hardware.rs](src/types/hardware.rs))**: Added doctests across `prelude`, `AlertThresholds`, `MonitorState`, `QuickSummary`, and `SharedMonitor` verified by `cargo test --doc`.
+- **FFI ABI Layout & Size Tests ([adl.rs](src/providers/windows/vendor/amd/adl.rs), [nvml.rs](src/providers/windows/vendor/nvidia/nvml.rs))**: Verified `size_of` / `align_of` invariants across AMD ADL2 and NVIDIA NVML FFI structs alongside Prometheus unit tests in [src/tests.rs](src/tests.rs).
+
 ## [0.5.0-beta.7] — Honest Failure Statuses, `QuickSummary`, Circuit Breaker, `prelude` & Security Hardening (`beta` branch)
 
 ### Fixed & Hardened

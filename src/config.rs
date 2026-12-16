@@ -6,6 +6,19 @@ use std::time::Duration;
 use crate::types::HardwareCategory;
 
 /// Configurable thresholds and enable toggle for automated diagnostic [`crate::HardwareAlert`]s.
+///
+/// # Example
+/// ```
+/// use chromatic_hardware::AlertThresholds;
+///
+/// let custom = AlertThresholds::new()
+///     .with_nonpaged_pool_gib(3, 6)
+///     .with_disk_temp_celsius(65, 75);
+/// assert_eq!(custom.disk_temp_warn_celsius, 65);
+///
+/// let off = AlertThresholds::disabled();
+/// assert!(!off.enabled);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -88,6 +101,18 @@ impl AlertThresholds {
 /// - [`MonitorState::Waiting`]: Armed standby mode with providers initialized for immediate polling,
 ///   snapshot caches cleared, and cold OS pages trimmed (`EmptyWorkingSet` on Windows).
 /// - [`MonitorState::Active`]: Full active mode servicing fast cached and fresh sensor requests.
+///
+/// # Example
+/// ```no_run
+/// use chromatic_hardware::prelude::*;
+///
+/// let mut mon = HardwareMonitor::new_inactive()?;
+/// assert_eq!(mon.state(), MonitorState::Inactive);
+/// mon.set_state(MonitorState::Waiting)?;
+/// let _ = mon.quick_summary();
+/// assert_eq!(mon.state(), MonitorState::Active);
+/// # Ok::<(), ChlError>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

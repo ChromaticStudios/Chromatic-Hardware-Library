@@ -409,3 +409,19 @@ pub(crate) const fn split_nvml_pci_id(pci_device_id: u32) -> (u32, u32) {
 pub(crate) fn milliwatts_to_watts(mw: u32) -> f64 {
     ((f64::from(mw) / 1000.0) * 100.0).round() / 100.0
 }
+
+#[cfg(test)]
+mod abi_tests {
+    use super::*;
+
+    #[test]
+    fn nvml_ffi_structs_match_expected_abi_layout() {
+        assert_eq!(size_of::<NvmlFanSpeedInfo>(), 12);
+        assert_eq!(align_of::<NvmlFanSpeedInfo>(), 4);
+        assert_eq!(NVML_FAN_SPEED_INFO_V1, (1u32 << 24) | 12);
+        assert_eq!(size_of::<NvmlUtilization>(), 8);
+        assert_eq!(align_of::<NvmlUtilization>(), 4);
+        assert_eq!(size_of::<NvmlPciInfo>(), 16 + 5 * 4 + 32);
+        assert_eq!(align_of::<NvmlPciInfo>(), 4);
+    }
+}

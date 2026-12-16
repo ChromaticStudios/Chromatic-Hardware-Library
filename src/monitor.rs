@@ -885,6 +885,17 @@ impl HardwareMonitor {
 /// Multiple worker or UI threads can hold `&SharedMonitor` (or `Arc<SharedMonitor>`) and poll
 /// concurrently; with `min_refresh_interval` or `category_cache_ttl` enabled, simultaneous bursts
 /// coalesce cleanly onto a shared [`Arc<HardwareSnapshot>`] with zero snapshot cloning.
+///
+/// # Example
+/// ```no_run
+/// use std::sync::Arc;
+/// use chromatic_hardware::SharedMonitor;
+///
+/// let monitor = Arc::new(SharedMonitor::new()?);
+/// let snap = monitor.read_all()?;
+/// println!("GPU W: {:?}", snap.gpu_power_watts());
+/// # Ok::<(), chromatic_hardware::ChlError>(())
+/// ```
 pub struct SharedMonitor {
     inner: Mutex<HardwareMonitor>,
 }

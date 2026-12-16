@@ -767,6 +767,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adl_ffi_structs_match_expected_abi_layout() {
+        assert_eq!(size_of::<AdlTemperature>(), 8);
+        assert_eq!(align_of::<AdlTemperature>(), 4);
+        assert_eq!(size_of::<AdlFanSpeedValue>(), 16);
+        assert_eq!(align_of::<AdlFanSpeedValue>(), 4);
+        assert_eq!(size_of::<AdlSingleSensorData>(), 8);
+        assert_eq!(size_of::<AdlPmLogDataOutput>(), 4 + 256 * 8);
+        assert_eq!(size_of::<AdlOdnFanControl>(), 32);
+        assert_eq!(size_of::<AdlOdnPerformanceStatus>(), 72);
+        assert_eq!(size_of::<AdlAdapterInfo>(), 36 + 6 * ADL_MAX_PATH);
+        assert_eq!(core::mem::offset_of!(AdlAdapterInfo, i_vendor_id), 276);
+        assert_eq!(
+            core::mem::offset_of!(AdlAdapterInfo, i_os_display_index),
+            1568
+        );
+    }
+
+    #[test]
     fn adl_1000_polls_same_session_has_no_allocation_growth() {
         let Ok(mut session) = AdlSession::open() else {
             return;
