@@ -17,6 +17,7 @@ pub(crate) struct AdlxRuntimeInfo {
 }
 
 /// Probes `System32\amdadlx64.dll` without installing drivers or loading from CWD.
+#[allow(dead_code)]
 pub(crate) fn probe_adlx_runtime() -> Option<AdlxRuntimeInfo> {
     let dll = SafeDll::load_system32("amdadlx64.dll").ok()?;
 

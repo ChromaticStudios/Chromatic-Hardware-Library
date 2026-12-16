@@ -6,6 +6,8 @@
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
 
+**Language:** English | [Español](README.es.md)
+
 > **Current branch version:** `v0.5.0-beta.5` (`beta` branch) | **Stable branch:** `v0.4.0` (`stable` branch, pure user-mode) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 

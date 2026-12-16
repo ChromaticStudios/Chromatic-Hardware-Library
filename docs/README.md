@@ -2,7 +2,7 @@
 
 Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic Studios**.
 
-> New to CHL? Please also read the [Creator's Note](NOTE_FROM_CREATOR.md).
+> New to CHL? Please also read the [Creator's Note](NOTE_FROM_CREATOR.md) or view [README en Español](../README.es.md).
 
 ---
 

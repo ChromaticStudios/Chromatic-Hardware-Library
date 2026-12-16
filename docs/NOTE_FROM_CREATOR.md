@@ -22,7 +22,7 @@ If something fails, behaves strangely, or shows wrong numbers on your PC:
 
 **Thank you genuinely for giving CHL a chance, for reading the code, and for trusting a small independent Rust library.** ❤️
 
-— **Chromatic Studios**
+— **Chromatic Studios - Gael Graff**
 
 ---
 
@@ -43,4 +43,4 @@ Si encontrás un bug o un dato que no cierra en tu máquina:
 
 **Muchas gracias de verdad por usar, probar y apoyar a CHL.** ❤️
 
-— **Chromatic Studios**
+— **Chromatic Studios - Gael Graff**

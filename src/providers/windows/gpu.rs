@@ -75,35 +75,46 @@ impl WindowsGpuProvider {
         let adapters = enumerate_dxgi_adapters(include_software_gpus)?;
         let adapter_count = adapters.len();
 
-        let (pdh, dedicated_counter, shared_counter) = match PdhQuery::open() {
-            Ok(mut q) => {
-                let ded = q
-                    .add_english_counter(r"\GPU Adapter Memory(*)\Dedicated Usage")
-                    .ok();
-                let shr = q
-                    .add_english_counter(r"\GPU Adapter Memory(*)\Shared Usage")
-                    .ok();
-                if ded.is_some() || shr.is_some() {
-                    let _ = q.collect();
-                    (Some(q), ded, shr)
-                } else {
-                    (None, None, None)
-                }
-            }
-            Err(_) => (None, None, None),
-        };
-
         let has_amd = adapters
             .iter()
             .any(|a| !a.is_software && a.vendor_id == 0x1002);
         let has_nvidia = adapters
             .iter()
             .any(|a| !a.is_software && a.vendor_id == 0x10DE);
-        let amd_backend: Option<Box<dyn VendorGpuBackend>> =
-            (enable_vendor_telemetry && has_amd).then(|| Box::new(AmdVendorProvider::new()) as _);
-        let nvidia_backend: Option<Box<dyn VendorGpuBackend>> = (enable_vendor_telemetry
-            && has_nvidia)
-            .then(|| Box::new(NvidiaVendorProvider::new()) as _);
+
+        let ((pdh, dedicated_counter, shared_counter), amd_backend, nvidia_backend) =
+            std::thread::scope(|s| {
+                let vendor_handle = s.spawn(|| {
+                    let amd_backend: Option<Box<dyn VendorGpuBackend>> = (enable_vendor_telemetry
+                        && has_amd)
+                        .then(|| Box::new(AmdVendorProvider::new()) as _);
+                    let nvidia_backend: Option<Box<dyn VendorGpuBackend>> =
+                        (enable_vendor_telemetry && has_nvidia)
+                            .then(|| Box::new(NvidiaVendorProvider::new()) as _);
+                    (amd_backend, nvidia_backend)
+                });
+
+                let pdh_tuple = match PdhQuery::open() {
+                    Ok(mut q) => {
+                        let ded = q
+                            .add_english_counter(r"\GPU Adapter Memory(*)\Dedicated Usage")
+                            .ok();
+                        let shr = q
+                            .add_english_counter(r"\GPU Adapter Memory(*)\Shared Usage")
+                            .ok();
+                        if ded.is_some() || shr.is_some() {
+                            let _ = q.collect();
+                            (Some(q), ded, shr)
+                        } else {
+                            (None, None, None)
+                        }
+                    }
+                    Err(_) => (None, None, None),
+                };
+
+                let (amd_backend, nvidia_backend) = vendor_handle.join().unwrap_or((None, None));
+                (pdh_tuple, amd_backend, nvidia_backend)
+            });
 
         Ok(Self {
             adapters,
