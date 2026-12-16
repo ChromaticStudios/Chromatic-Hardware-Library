@@ -13,6 +13,7 @@ use crate::types::ReadingStatus;
 
 const E_ACCESSDENIED: i32 = 0x8007_0005u32 as i32;
 const MSR_TEMPERATURE_TARGET: u64 = 0x1A2;
+const IA32_THERM_STATUS: u64 = 0x19C;
 const IA32_PACKAGE_THERM_STATUS: u64 = 0x1B1;
 const MSR_RAPL_POWER_UNIT: u64 = 0x606;
 const MSR_PKG_ENERGY_STATUS: u64 = 0x611;
@@ -179,9 +180,10 @@ impl PawnIoIntelMsr {
             Some(tj) => match self.read_msr(IA32_PACKAGE_THERM_STATUS) {
                 Ok(raw) => match decode_intel_package_temp(tj, raw) {
                     Some(c) => (Some(c), ReadingStatus::Ok),
-                    None => (None, ReadingStatus::Unavailable),
+                    None => self.read_core_temp_fallback(tj),
                 },
-                Err(st) => (None, st),
+                Err(ReadingStatus::AccessDenied) => (None, ReadingStatus::AccessDenied),
+                Err(_) => self.read_core_temp_fallback(tj),
             },
             None => (None, ReadingStatus::HardwareNotSupported),
         };
@@ -213,6 +215,15 @@ impl PawnIoIntelMsr {
             package_temp_status,
             package_power_watts,
             package_power_status,
+        }
+    }
+    fn read_core_temp_fallback(&self, tj: i32) -> (Option<f64>, ReadingStatus) {
+        match self.read_msr(IA32_THERM_STATUS) {
+            Ok(raw) => match decode_intel_core_temp(tj, raw) {
+                Some(c) => (Some(c), ReadingStatus::Ok),
+                None => (None, ReadingStatus::Unavailable),
+            },
+            Err(st) => (None, st),
         }
     }
 }
@@ -276,6 +287,11 @@ pub(crate) fn decode_intel_package_temp(tj_max: i32, msr_1b1: u64) -> Option<f64
     let readout = ((msr_1b1 >> 16) & 0x7F) as i32;
     let temp = tj_max - readout;
     (-20..=125).contains(&temp).then_some(f64::from(temp))
+}
+
+/// Decodes Intel `IA32_THERM_STATUS` (0x19C) core temperature (`TjMax - readout`).
+pub(crate) fn decode_intel_core_temp(tj_max: i32, msr_19c: u64) -> Option<f64> {
+    decode_intel_package_temp(tj_max, msr_19c)
 }
 
 /// Decodes Intel `MSR_RAPL_POWER_UNIT` (0x606) bits `12:8` into energy unit (Joules per LSB).

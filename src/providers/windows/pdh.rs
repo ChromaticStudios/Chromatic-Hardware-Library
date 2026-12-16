@@ -1,6 +1,5 @@
 //! Safe RAII wrapper around Windows Performance Data Helper (PDH) queries.
 
-use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ptr;
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -27,10 +26,11 @@ pub(crate) struct PdhCounter(pub(crate) PDH_HCOUNTER);
 // SAFETY: `PDH_HCOUNTER` is tied to its owning `PDH_HQUERY` and only accessed via `&PdhQuery` / `&mut PdhQuery`.
 unsafe impl Send for PdhCounter {}
 
-/// Owns a PDH query handle (`PDH_HQUERY`) and tracks collected sample count.
+/// Owns a PDH query handle (`PDH_HQUERY`), tracks collected sample count, and reuses an aligned scratch buffer.
 pub(crate) struct PdhQuery {
     handle: PDH_HQUERY,
     samples_collected: u64,
+    scratch: Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
 }
 
 // SAFETY: Windows PDH query handles are not thread-affine. `PdhQuery` requires `&mut self`
@@ -51,6 +51,7 @@ impl PdhQuery {
         Ok(Self {
             handle,
             samples_collected: 0,
+            scratch: Vec::new(),
         })
     }
 
@@ -84,84 +85,71 @@ impl PdhQuery {
         self.samples_collected
     }
 
-    /// Reads all valid instances from a wildcard counter path (e.g., `\GPU Engine(*)\...`).
+    /// Reads all valid instances from a wildcard counter path using a reusable aligned scratch buffer.
     ///
-    /// Returns `Ok(Vec::new())` if no instances currently exist or if the counter is waiting
-    /// for its second sample (`PDH_INVALID_DATA` / `PDH_CSTATUS_INVALID_DATA`).
-    pub(crate) fn read_double_array(&self, counter: PdhCounter) -> Result<Vec<PdhCounterItem>, u32> {
-        let mut buffer_size: u32 = 0;
+    /// Performs a single PDH syscall in steady state with zero heap allocations for the PDH buffer.
+    pub(crate) fn read_double_array(
+        &mut self,
+        counter: PdhCounter,
+    ) -> Result<Vec<PdhCounterItem>, u32> {
+        let item_size = size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
         let mut item_count: u32 = 0;
 
-        // SAFETY: First call queries required `buffer_size` with `None` buffer.
-        let status = unsafe {
+        let mut buffer_size: u32 = if self.scratch.is_empty() {
+            0
+        } else {
+            (self.scratch.len() * item_size) as u32
+        };
+
+        // SAFETY: Either `scratch` is empty (`None` buffer probes size) or has `buffer_size` aligned bytes.
+        let mut status = unsafe {
             PdhGetFormattedCounterArrayW(
                 counter.0,
                 PDH_FMT_DOUBLE,
                 &mut buffer_size,
                 &mut item_count,
-                None,
+                if self.scratch.is_empty() {
+                    None
+                } else {
+                    Some(self.scratch.as_mut_ptr())
+                },
             )
         };
 
-        if status == ERROR_SUCCESS.0 || item_count == 0 && status != PDH_MORE_DATA {
-            return Ok(Vec::new());
-        }
-        if status != PDH_MORE_DATA {
-            return Err(status);
-        }
-        if buffer_size == 0 {
-            return Ok(Vec::new());
-        }
-
-        let align = align_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-        let alloc_size = buffer_size as usize;
-        let Ok(layout) = Layout::from_size_align(alloc_size, align) else {
-            return Err(status);
-        };
-
-        // SAFETY: `layout` has non-zero size (`buffer_size > 0`) and proper alignment for `PDH_FMT_COUNTERVALUE_ITEM_W`.
-        let raw_buf = unsafe { alloc_zeroed(layout) };
-        if raw_buf.is_null() {
-            return Err(status);
-        }
-
-        struct RawBufferGuard {
-            ptr: *mut u8,
-            layout: Layout,
-        }
-        impl Drop for RawBufferGuard {
-            fn drop(&mut self) {
-                // SAFETY: `self.ptr` was allocated by `alloc_zeroed(self.layout)`.
-                unsafe { dealloc(self.ptr, self.layout) };
+        if status == PDH_MORE_DATA {
+            if buffer_size == 0 {
+                return Ok(Vec::new());
             }
-        }
-        let _guard = RawBufferGuard {
-            ptr: raw_buf,
-            layout,
-        };
+            let needed_items = (buffer_size as usize).div_ceil(item_size).max(1);
+            self.scratch
+                .resize(needed_items, PDH_FMT_COUNTERVALUE_ITEM_W::default());
+            buffer_size = (self.scratch.len() * item_size) as u32;
+            item_count = 0;
 
-        let items_ptr = raw_buf.cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
-        // SAFETY: `items_ptr` points to a zeroed buffer of `buffer_size` bytes aligned for `PDH_FMT_COUNTERVALUE_ITEM_W`.
-        let status2 = unsafe {
-            PdhGetFormattedCounterArrayW(
-                counter.0,
-                PDH_FMT_DOUBLE,
-                &mut buffer_size,
-                &mut item_count,
-                Some(items_ptr),
-            )
-        };
-
-        if status2 != ERROR_SUCCESS.0 {
-            return Err(status2);
+            // SAFETY: `self.scratch` was resized to at least `buffer_size` bytes aligned for `PDH_FMT_COUNTERVALUE_ITEM_W`.
+            status = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    counter.0,
+                    PDH_FMT_DOUBLE,
+                    &mut buffer_size,
+                    &mut item_count,
+                    Some(self.scratch.as_mut_ptr()),
+                )
+            };
         }
 
-        // SAFETY: `PdhGetFormattedCounterArrayW` populated `item_count` contiguous items within `raw_buf`.
-        let items_slice =
-            unsafe { std::slice::from_raw_parts(items_ptr, item_count as usize) };
-        let mut results = Vec::with_capacity(items_slice.len());
+        if status != ERROR_SUCCESS.0 {
+            return if item_count == 0 && status != PDH_MORE_DATA {
+                Ok(Vec::new())
+            } else {
+                Err(status)
+            };
+        }
 
-        for item in items_slice {
+        let count = (item_count as usize).min(self.scratch.len());
+        let mut results = Vec::with_capacity(count);
+
+        for item in &self.scratch[..count] {
             if item.FmtValue.CStatus != PDH_CSTATUS_VALID_DATA
                 && item.FmtValue.CStatus != PDH_CSTATUS_NEW_DATA
             {
@@ -170,7 +158,7 @@ impl PdhQuery {
             if item.szName.is_null() {
                 continue;
             }
-            // SAFETY: `item.szName` is a NUL-terminated UTF-16 string inside the same PDH buffer.
+            // SAFETY: `item.szName` is a NUL-terminated UTF-16 string inside `self.scratch`.
             let instance_name = unsafe { item.szName.to_string().unwrap_or_default() };
             // SAFETY: `PDH_FMT_DOUBLE` populates `Anonymous.doubleValue`.
             let val = unsafe { item.FmtValue.Anonymous.doubleValue };

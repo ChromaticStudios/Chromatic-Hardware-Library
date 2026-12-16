@@ -1,5 +1,7 @@
 //! Windows storage provider: logical volumes, physical disks, and best-effort SMART/temperature probes.
 
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
     GENERIC_READ, WIN32_ERROR,
@@ -28,21 +30,62 @@ use crate::types::{
 
 const MAX_PHYSICAL_DRIVES: u32 = 16;
 
-/// Native Windows storage monitoring provider.
+/// Native Windows storage monitoring provider with configurable topology and health caching.
 pub struct WindowsStorageProvider {
     enable_smart_probe: bool,
+    topology_refresh_interval: Option<Duration>,
+    health_refresh_interval: Option<Duration>,
+    cached_disks: Vec<PhysicalDiskInfo>,
+    last_topology_scan: Option<Instant>,
+    last_health_scan: Option<Instant>,
 }
 
 impl WindowsStorageProvider {
     #[must_use]
-    pub fn new(enable_smart_probe: bool) -> Self {
-        Self { enable_smart_probe }
+    pub fn new(
+        enable_smart_probe: bool,
+        topology_refresh_interval: Option<Duration>,
+        health_refresh_interval: Option<Duration>,
+    ) -> Self {
+        Self {
+            enable_smart_probe,
+            topology_refresh_interval,
+            health_refresh_interval,
+            cached_disks: Vec::new(),
+            last_topology_scan: None,
+            last_health_scan: None,
+        }
+    }
+}
+
+fn is_refresh_due(last: Option<Instant>, interval: Option<Duration>) -> bool {
+    match (last, interval) {
+        (None, _) => true,
+        (_, None) => true,
+        (Some(t), Some(dur)) => t.elapsed() >= dur,
     }
 }
 
 impl StorageProvider for WindowsStorageProvider {
     fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
-        let physical_disks = enumerate_physical_disks(self.enable_smart_probe);
+        let topology_due = is_refresh_due(self.last_topology_scan, self.topology_refresh_interval);
+        if topology_due {
+            self.cached_disks = enumerate_physical_disks(self.enable_smart_probe);
+            let now = Instant::now();
+            self.last_topology_scan = Some(now);
+            if self.enable_smart_probe {
+                self.last_health_scan = Some(now);
+            }
+        } else if self.enable_smart_probe
+            && is_refresh_due(self.last_health_scan, self.health_refresh_interval)
+        {
+            for disk in &mut self.cached_disks {
+                disk.health = refresh_disk_health(&disk.device_path);
+            }
+            self.last_health_scan = Some(Instant::now());
+        }
+
+        let physical_disks = self.cached_disks.clone();
         let volumes = enumerate_logical_volumes();
 
         let mut sensors = Vec::new();
@@ -507,6 +550,44 @@ fn status_to_reading(
         ),
         ReadingStatus::Unavailable | ReadingStatus::Ok => {
             SensorReading::unavailable(id, name, HardwareCategory::Storage, unit, DataSource::StorageIoctl)
+        }
+    }
+}
+
+fn refresh_disk_health(device_path: &str) -> DiskHealthInfo {
+    let wide_path = HSTRING::from(device_path);
+    // SAFETY: `wide_path` is NUL-terminated UTF-16 and uses metadata-only access first.
+    let handle_res = unsafe {
+        CreateFileW(
+            &wide_path,
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    };
+    match handle_res {
+        Ok(raw) => match OwnedWinHandle::new(raw) {
+            Some(owned) => probe_disk_health(&owned, &wide_path),
+            None => DiskHealthInfo {
+                predict_failure: None,
+                temperature_celsius: None,
+                predict_failure_status: ReadingStatus::Unavailable,
+                temperature_status: ReadingStatus::Unavailable,
+                status: ReadingStatus::Unavailable,
+            },
+        },
+        Err(err) => {
+            let status = map_ioctl_error_to_status(err.code().0 as u32 & 0xFFFF);
+            DiskHealthInfo {
+                predict_failure: None,
+                temperature_celsius: None,
+                predict_failure_status: status.clone(),
+                temperature_status: status.clone(),
+                status,
+            }
         }
     }
 }

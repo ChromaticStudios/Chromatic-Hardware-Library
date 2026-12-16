@@ -504,8 +504,8 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
 #[test]
 fn pawnio_intel_msr_decoders_and_graceful_fallback() {
     use crate::providers::windows::vendor::pawnio::{
-        PawnIoIntelMsr, compute_rapl_watts, decode_intel_package_temp, decode_intel_tjmax,
-        decode_rapl_energy_unit,
+        PawnIoIntelMsr, compute_rapl_watts, decode_intel_core_temp, decode_intel_package_temp,
+        decode_intel_tjmax, decode_rapl_energy_unit,
     };
     use std::path::Path;
 
@@ -514,6 +514,7 @@ fn pawnio_intel_msr_decoders_and_graceful_fallback() {
     // Valid bit (31) set, readout = 55 -> 100 - 55 = 45.0 °C
     let msr_1b1 = (1u64 << 31) | (55u64 << 16);
     assert_eq!(decode_intel_package_temp(100, msr_1b1), Some(45.0));
+    assert_eq!(decode_intel_core_temp(100, (1u64 << 31) | (52u64 << 16)), Some(48.0));
     // Valid bit unset -> None
     assert_eq!(decode_intel_package_temp(100, 55u64 << 16), None);
 

@@ -42,6 +42,14 @@ pub struct MonitorConfig {
     /// When `None`, CHL checks `CHL_PAWNIO_INTEL_MSR_MODULE` and
     /// `C:\Program Files\PawnIO\modules\IntelMSR.bin`. Defaults to `None`.
     pub pawnio_intel_msr_module: Option<PathBuf>,
+    /// Minimum interval between re-scanning physical drive topology (`\\.\PhysicalDrive0..15`).
+    ///
+    /// Defaults to `Some(Duration::from_secs(30))`. Set to `None` to re-scan on every `storage()` call.
+    pub storage_topology_refresh_interval: Option<Duration>,
+    /// Minimum interval between re-probing SMART failure prediction and physical disk temperatures.
+    ///
+    /// Defaults to `Some(Duration::from_secs(5))`. Set to `None` to re-probe on every `storage()` call.
+    pub storage_health_refresh_interval: Option<Duration>,
 }
 
 impl Default for MonitorConfig {
@@ -54,6 +62,8 @@ impl Default for MonitorConfig {
             enable_thermal_probe: true,
             enable_vendor_telemetry: true,
             pawnio_intel_msr_module: None,
+            storage_topology_refresh_interval: Some(Duration::from_secs(30)),
+            storage_health_refresh_interval: Some(Duration::from_secs(5)),
         }
     }
 }
@@ -111,6 +121,20 @@ impl MonitorConfig {
     #[must_use]
     pub fn with_pawnio_intel_msr_module(mut self, path: Option<PathBuf>) -> Self {
         self.pawnio_intel_msr_module = path;
+        self
+    }
+
+    /// Sets the refresh interval for physical drive topology discovery (`\\.\PhysicalDrive0..15`).
+    #[must_use]
+    pub fn with_storage_topology_refresh_interval(mut self, interval: Option<Duration>) -> Self {
+        self.storage_topology_refresh_interval = interval;
+        self
+    }
+
+    /// Sets the refresh interval for SMART failure-prediction and drive temperature IOCTL probes.
+    #[must_use]
+    pub fn with_storage_health_refresh_interval(mut self, interval: Option<Duration>) -> Self {
+        self.storage_health_refresh_interval = interval;
         self
     }
 }
