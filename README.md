@@ -1,5 +1,11 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
+[![Version](https://img.shields.io/badge/version-0.3.0-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg)](https://microsoft.com)
+[![Language](https://img.shields.io/badge/rust-1.85%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
+[![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
+[![Mode](https://img.shields.io/badge/mode-Pure%20Rust%20User--Mode-brightgreen.svg)](docs/ARCHITECTURE.md)
+
 > **Current branch version:** `v0.3.0` (`stable` branch) | **Experimental branch:** `beta`
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust, user-mode hardware monitoring library created by **Chromatic Studios**.
