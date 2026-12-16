@@ -210,6 +210,16 @@ impl PawnIoIntelMsr {
         self.raw.execute_u64(c"ioctl_read_msr", msr)
     }
 
+    pub(crate) fn read_package_temp_only(&self) -> Option<f64> {
+        let tj = self.tj_max?;
+        match self.read_msr(IA32_PACKAGE_THERM_STATUS) {
+            Ok(raw) => {
+                decode_intel_package_temp(tj, raw).or_else(|| self.read_core_temp_fallback(tj).0)
+            }
+            Err(_) => self.read_core_temp_fallback(tj).0,
+        }
+    }
+
     pub(crate) fn read_cpu(&mut self) -> PawnIoCpuReading {
         let (package_temp_celsius, package_temp_status) = match self.tj_max {
             Some(tj) => match self.read_msr(IA32_PACKAGE_THERM_STATUS) {
@@ -298,6 +308,13 @@ impl PawnIoAmdFamily17 {
         Ok(session)
     }
 
+    pub(crate) fn read_package_temp_only(&self) -> Option<f64> {
+        self.raw
+            .execute_u64(c"ioctl_read_smn", AMD_SMN_THM_TCON_CUR_TMP)
+            .ok()
+            .and_then(|raw| decode_amd_f17h_tctl_temp(raw as u32))
+    }
+
     pub(crate) fn read_cpu(&mut self) -> PawnIoCpuReading {
         let (package_temp_celsius, package_temp_status) = match self
             .raw
@@ -368,6 +385,13 @@ impl PawnIoCpuSession {
         match self {
             Self::Intel(s) => s.read_cpu(),
             Self::Amd(s) => s.read_cpu(),
+        }
+    }
+
+    pub(crate) fn read_package_temp_only(&self) -> Option<f64> {
+        match self {
+            Self::Intel(s) => s.read_package_temp_only(),
+            Self::Amd(s) => s.read_package_temp_only(),
         }
     }
 }

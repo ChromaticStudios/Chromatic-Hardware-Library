@@ -49,6 +49,11 @@ type Adl2AdapterAdapterInfoGetFn = unsafe extern "C" fn(
     info: *mut AdlAdapterInfo,
     i_input_size: c_int,
 ) -> c_int;
+type Adl2AdapterMemoryInfoGetFn = unsafe extern "C" fn(
+    context: AdlContextHandle,
+    i_adapter_index: c_int,
+    lp_memory_info: *mut AdlMemoryInfo,
+) -> c_int;
 type Adl2NewQueryPmLogDataGetFn = unsafe extern "C" fn(
     context: AdlContextHandle,
     i_adapter_index: c_int,
@@ -150,6 +155,24 @@ struct AdlOdnFanControl {
     i_target_temperature: c_int,
     i_min_performance_clock: c_int,
     i_min_fan_limit: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct AdlMemoryInfo {
+    i_memory_size: i64,
+    str_memory_type: [c_char; ADL_MAX_PATH],
+    i_memory_bandwidth: i64,
+}
+
+impl Default for AdlMemoryInfo {
+    fn default() -> Self {
+        Self {
+            i_memory_size: 0,
+            str_memory_type: [0; ADL_MAX_PATH],
+            i_memory_bandwidth: 0,
+        }
+    }
 }
 
 #[repr(C)]
@@ -267,6 +290,8 @@ struct CachedAdlAdapter {
     device_id: Option<u32>,
     name: String,
     pmlog_supported: Option<bool>,
+    vram_type: Option<String>,
+    vram_bandwidth_mbps: Option<u64>,
 }
 
 /// Manages an active `ADL2` context loaded safely from `System32\atiadlxx.dll`.
@@ -276,6 +301,7 @@ pub(crate) struct AdlSession {
     destroy_fn: Adl2MainControlDestroyFn,
     num_adapters_fn: Adl2AdapterNumberOfAdaptersGetFn,
     adapter_info_fn: Adl2AdapterAdapterInfoGetFn,
+    memory_info_fn: Option<Adl2AdapterMemoryInfoGetFn>,
     fns: AdlTelemetryFns,
     cached_adapters: Vec<CachedAdlAdapter>,
     last_adapter_scan: Option<Instant>,
@@ -331,6 +357,9 @@ impl AdlSession {
         }
 
         // SAFETY: Optional symbols are checked for null before transmuting.
+        let memory_info_fn = dll
+            .symbol(c"ADL2_Adapter_MemoryInfo_Get")
+            .map(|p| unsafe { core::mem::transmute(p) });
         let pmlog_fn = dll
             .symbol(c"ADL2_New_QueryPMLogData_Get")
             .map(|p| unsafe { core::mem::transmute(p) });
@@ -359,6 +388,7 @@ impl AdlSession {
             destroy_fn,
             num_adapters_fn,
             adapter_info_fn,
+            memory_info_fn,
             fns: AdlTelemetryFns {
                 pmlog_fn,
                 odn_temp_fn,
@@ -428,11 +458,27 @@ impl AdlSession {
             let device_id = parse_pci_device_id(&c_buf_to_string(&info.str_pnp_string))
                 .or_else(|| parse_pci_device_id(&c_buf_to_string(&info.str_udid)));
 
+            let (vram_type, vram_bandwidth_mbps) = if let Some(mem_fn) = self.memory_info_fn {
+                let mut mem = AdlMemoryInfo::default();
+                // SAFETY: `self.context` is a valid ADL2 context and `mem` is zero-initialized.
+                if unsafe { mem_fn(self.context, info.i_adapter_index, &mut mem) } == ADL_OK {
+                    let kind = c_buf_to_string(&mem.str_memory_type);
+                    let bw = (mem.i_memory_bandwidth > 0).then_some(mem.i_memory_bandwidth as u64);
+                    ((!kind.is_empty()).then_some(kind), bw)
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+
             self.cached_adapters.push(CachedAdlAdapter {
                 adapter_index: info.i_adapter_index,
                 device_id,
                 name,
                 pmlog_supported: None,
+                vram_type,
+                vram_bandwidth_mbps,
             });
         }
         self.last_adapter_scan = Some(Instant::now());
@@ -459,6 +505,8 @@ impl AdlSession {
                 adapter.name.clone(),
                 DataSource::AmdAdl,
             );
+            entry.vram_type = adapter.vram_type.clone();
+            entry.vram_bandwidth_mbps = adapter.vram_bandwidth_mbps;
             populate_adapter_telemetry(
                 &fns,
                 context,

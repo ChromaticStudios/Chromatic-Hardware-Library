@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
+use crate::config::{ThermalSamplingMode, average_exact2};
 use crate::error::ChlError;
 use crate::providers::GpuProvider;
 use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
@@ -29,6 +30,8 @@ struct StaticAdapter {
     name: String,
     vendor_id: u32,
     device_id: u32,
+    subsys_id: Option<u32>,
+    revision: Option<u32>,
     luid: u64,
     is_software: bool,
     dedicated_vram_total_bytes: u64,
@@ -49,6 +52,7 @@ pub struct WindowsGpuProvider {
     engine_rate_ready: bool,
     amd_backend: Option<Box<dyn VendorGpuBackend>>,
     nvidia_backend: Option<Box<dyn VendorGpuBackend>>,
+    thermal_sampling: ThermalSamplingMode,
     proc_pdh: Option<PdhQuery>,
     proc_vram_counter: Option<PdhCounter>,
 }
@@ -63,6 +67,7 @@ impl WindowsGpuProvider {
         include_software_gpus: bool,
         enable_vendor_telemetry: bool,
         gpu_engine_refresh_interval: Option<Duration>,
+        thermal_sampling: ThermalSamplingMode,
     ) -> Result<Self, ChlError> {
         let adapters = enumerate_dxgi_adapters(include_software_gpus)?;
         let adapter_count = adapters.len();
@@ -121,6 +126,7 @@ impl WindowsGpuProvider {
             engine_rate_ready: false,
             amd_backend,
             nvidia_backend,
+            thermal_sampling,
             proc_pdh: None,
             proc_vram_counter: None,
         })
@@ -204,6 +210,34 @@ impl GpuProvider for WindowsGpuProvider {
                     vendor_entries.extend(list);
                 }
                 Err(st) => nvidia_backend_status = st,
+            }
+        }
+
+        if self.thermal_sampling == ThermalSamplingMode::Exact2
+            && vendor_entries
+                .iter()
+                .any(|v| v.temperature_celsius.is_some())
+        {
+            std::thread::sleep(Duration::from_millis(1));
+            let mut second_entries = Vec::new();
+            if let Some(amd) = self.amd_backend.as_mut()
+                && let Ok(list) = amd.read_adapters()
+            {
+                second_entries.extend(list);
+            }
+            if let Some(nv) = self.nvidia_backend.as_mut()
+                && let Ok(list) = nv.read_adapters()
+            {
+                second_entries.extend(list);
+            }
+            for entry in &mut vendor_entries {
+                if let Some(second) = second_entries.iter().find(|s| {
+                    s.vendor_id == entry.vendor_id
+                        && (s.device_id == entry.device_id || s.name == entry.name)
+                }) {
+                    entry.temperature_celsius =
+                        average_exact2(entry.temperature_celsius, second.temperature_celsius);
+                }
             }
         }
 
@@ -534,6 +568,10 @@ impl GpuProvider for WindowsGpuProvider {
                 core_clock_mhz,
                 memory_clock_mhz,
                 power_watts,
+                subsys_id: item.subsys_id,
+                revision: item.revision,
+                vram_type: vendor.as_ref().and_then(|v| v.vram_type.clone()),
+                vram_bandwidth_mbps: vendor.as_ref().and_then(|v| v.vram_bandwidth_mbps),
             });
         }
 
@@ -691,6 +729,8 @@ fn enumerate_dxgi_adapters(include_software: bool) -> Result<Vec<StaticAdapter>,
             name,
             vendor_id: desc.VendorId,
             device_id: desc.DeviceId,
+            subsys_id: (desc.SubSysId != 0).then_some(desc.SubSysId),
+            revision: Some(desc.Revision),
             luid,
             is_software,
             dedicated_vram_total_bytes: desc.DedicatedVideoMemory as u64,

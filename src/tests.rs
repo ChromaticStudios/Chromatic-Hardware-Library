@@ -529,6 +529,8 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
         power_watts: Some(120.5),
         power_status: ReadingStatus::Ok,
         utilization_percent: Some(40.0),
+        vram_type: None,
+        vram_bandwidth_mbps: None,
     }];
 
     struct MockVendorBackend(Result<Vec<VendorGpuTelemetry>, ReadingStatus>);
@@ -1219,6 +1221,10 @@ fn edge_case_igpu_only_and_no_gpu_degrade_cleanly() {
                     core_clock_mhz: None,
                     memory_clock_mhz: None,
                     power_watts: None,
+                    subsys_id: None,
+                    revision: None,
+                    vram_type: None,
+                    vram_bandwidth_mbps: None,
                 }],
                 sensors: vec![SensorReading::unsupported(
                     gpu_sensors::temperature_id(0),
@@ -1608,6 +1614,10 @@ fn mock_multi_gpu_rtx4070_optimus_laptop_and_intel_arc() {
                         core_clock_mhz: None,
                         memory_clock_mhz: None,
                         power_watts: None,
+                        subsys_id: None,
+                        revision: None,
+                        vram_type: None,
+                        vram_bandwidth_mbps: None,
                     },
                     // Adapter 1: NVIDIA RTX 4070 active / or Optimus sleeping dGPU (0x10DE)
                     GpuAdapterInfo {
@@ -1633,6 +1643,10 @@ fn mock_multi_gpu_rtx4070_optimus_laptop_and_intel_arc() {
                         core_clock_mhz: Some(2520),
                         memory_clock_mhz: Some(10501),
                         power_watts: Some(184.5),
+                        subsys_id: Some(0x1462_5111),
+                        revision: Some(0xA1),
+                        vram_type: Some("GDDR6X".to_owned()),
+                        vram_bandwidth_mbps: Some(504_000),
                     },
                 ],
                 sensors: vec![
@@ -1702,4 +1716,27 @@ fn pawnio_amd_ryzen_zen_smn_and_rapl_math() {
     let watts = compute_rapl_watts(u32::MAX - 999_999, 3_250_000, unit, 1.0)
         .expect("wrap-around RAPL power ok");
     assert!((watts - 64.85).abs() < 0.05);
+}
+
+#[test]
+fn thermal_sampling_exact2_averages_and_falls_back() {
+    use crate::config::{ThermalSamplingMode, average_exact2};
+
+    assert_eq!(average_exact2(Some(41.0), Some(42.0)), Some(41.5));
+    assert_eq!(average_exact2(Some(37.25), Some(38.0)), Some(37.63));
+    assert_eq!(average_exact2(Some(44.0), None), Some(44.0));
+    assert_eq!(average_exact2(None, Some(45.0)), Some(45.0));
+    assert_eq!(average_exact2(None, None), None);
+
+    let cfg = MonitorConfig::new().with_exact2_thermal(true);
+    assert_eq!(cfg.thermal_sampling, ThermalSamplingMode::Exact2);
+    let cfg_off = cfg.with_exact2_thermal(false);
+    assert_eq!(cfg_off.thermal_sampling, ThermalSamplingMode::Standard);
+}
+
+#[cfg(windows)]
+#[test]
+fn adl_memory_info_abi_size_matches_amd_sdk() {
+    use crate::providers::windows::vendor::amd::adl::AdlMemoryInfo;
+    assert_eq!(std::mem::size_of::<AdlMemoryInfo>(), 272);
 }

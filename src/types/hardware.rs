@@ -175,6 +175,14 @@ pub struct GpuAdapterInfo {
     pub memory_clock_mhz: Option<u32>,
     /// Current GPU power draw in Watts when supported.
     pub power_watts: Option<f64>,
+    /// PCI Subsystem Vendor/Device ID (`SubSysId`) when exposed by DXGI (helps distinguish board revisions).
+    pub subsys_id: Option<u32>,
+    /// Silicon stepping/revision identifier (`Revision`) when exposed by DXGI.
+    pub revision: Option<u32>,
+    /// VRAM memory type (e.g., `"GDDR5"`, `"GDDR6"`) when exposed by vendor telemetry.
+    pub vram_type: Option<String>,
+    /// VRAM memory bandwidth in MB/s when exposed by vendor telemetry.
+    pub vram_bandwidth_mbps: Option<u64>,
 }
 
 /// GPU telemetry snapshot across all detected adapters.

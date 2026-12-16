@@ -27,6 +27,7 @@ pub fn create_provider_set(config: &MonitorConfig) -> Result<ProviderSet, ChlErr
             config.include_software_gpus,
             config.enable_vendor_telemetry,
             config.gpu_engine_refresh_interval,
+            config.thermal_sampling,
         )?),
         storage: Box::new(storage::WindowsStorageProvider::new(
             config.enable_smart_probe,

@@ -168,6 +168,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "      \"device_id\": {},",
             json_escape(&format!("0x{:04X}", gpu.device_id))
         );
+        println!(
+            "      \"subsys_id\": {},",
+            json_opt_str(gpu.subsys_id.map(|v| format!("0x{v:08X}")).as_deref())
+        );
+        println!("      \"revision\": {},", json_opt_u32(gpu.revision));
+        println!(
+            "      \"vram_type\": {},",
+            json_opt_str(gpu.vram_type.as_deref())
+        );
+        println!(
+            "      \"vram_bandwidth_mbps\": {},",
+            json_opt_u64(gpu.vram_bandwidth_mbps)
+        );
         println!("      \"is_software\": {},", gpu.is_software);
         println!(
             "      \"dedicated_vram_total_bytes\": {},",

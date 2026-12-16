@@ -5,6 +5,28 @@ use std::time::Duration;
 
 use crate::types::HardwareCategory;
 
+/// Controls how CHL samples hardware thermal sensors (CPU/GPU temperature).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ThermalSamplingMode {
+    /// Single instantaneous read per poll (`< 0.1 ms` extra overhead).
+    #[default]
+    Standard,
+    /// Two-sample thermal averaging (`1 ms` apart) for steadier package/GPU temperature readings.
+    Exact2,
+}
+
+/// Averages two thermal readings taken ~1 ms apart (falling back cleanly if one failed).
+#[must_use]
+pub(crate) fn average_exact2(first: Option<f64>, second: Option<f64>) -> Option<f64> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some((((a + b) * 0.5) * 100.0).round() / 100.0),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
+}
+
 /// Per-category cache TTL overrides for [`MonitorConfig`].
 ///
 /// When a category field is `Some(duration)`, that category overrides the fallback
@@ -184,6 +206,8 @@ pub struct MonitorConfig {
     ///
     /// Defaults to `Some(Duration::from_millis(250))`. Set to `None` to poll engine counters every `gpu()` call.
     pub gpu_engine_refresh_interval: Option<Duration>,
+    /// Thermal sampling strategy (`Standard` single-read or `Exact2` 1 ms two-sample average).
+    pub thermal_sampling: ThermalSamplingMode,
 }
 
 impl Default for MonitorConfig {
@@ -203,6 +227,7 @@ impl Default for MonitorConfig {
             enable_network: true,
             category_cache_ttls: CategoryCacheTtls::new(),
             gpu_engine_refresh_interval: Some(Duration::from_millis(250)),
+            thermal_sampling: ThermalSamplingMode::Standard,
         }
     }
 }
@@ -316,6 +341,24 @@ impl MonitorConfig {
     #[must_use]
     pub fn with_gpu_engine_refresh_interval(mut self, interval: Option<Duration>) -> Self {
         self.gpu_engine_refresh_interval = interval;
+        self
+    }
+
+    /// Configures thermal sampling mode (`Standard` or `Exact2`).
+    #[must_use]
+    pub fn with_thermal_sampling(mut self, mode: ThermalSamplingMode) -> Self {
+        self.thermal_sampling = mode;
+        self
+    }
+
+    /// Convenience toggle for `EXACT2` two-sample thermal averaging (`1 ms` apart).
+    #[must_use]
+    pub fn with_exact2_thermal(mut self, enable: bool) -> Self {
+        self.thermal_sampling = if enable {
+            ThermalSamplingMode::Exact2
+        } else {
+            ThermalSamplingMode::Standard
+        };
         self
     }
 

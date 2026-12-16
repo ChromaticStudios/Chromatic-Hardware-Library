@@ -37,7 +37,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-pub use config::{CategoryCacheTtls, MonitorConfig};
+pub use config::{CategoryCacheTtls, MonitorConfig, ThermalSamplingMode};
 pub use error::ChlError;
 pub use history::{MetricHistory, RingBuffer};
 pub use metrics::{MonitorMetrics, ProviderMetrics};

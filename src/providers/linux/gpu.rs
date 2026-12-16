@@ -166,6 +166,10 @@ impl GpuProvider for LinuxGpuProvider {
                 core_clock_mhz: None,
                 memory_clock_mhz: None,
                 power_watts: power_w,
+                subsys_id: None,
+                revision: None,
+                vram_type: None,
+                vram_bandwidth_mbps: None,
             });
         }
 
