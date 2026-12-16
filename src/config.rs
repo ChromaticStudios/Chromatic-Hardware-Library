@@ -5,6 +5,31 @@ use std::time::Duration;
 
 use crate::types::HardwareCategory;
 
+/// Lifecycle operating mode for [`crate::HardwareMonitor`] and [`crate::SharedMonitor`].
+///
+/// Choose the mode that fits how frequently your application polls hardware:
+/// - [`MonitorState::Inactive`]: Dormant/uninitialized mode (`providers = None`, zero OS handles
+///   or vendor DLLs retained, near-`0 B` footprint). Sending a query while `Inactive` lazily wakes
+///   the monitor into `Active`, incurring cold initialization latency on that wake-up request.
+/// - [`MonitorState::Waiting`]: Armed standby mode with providers initialized for immediate polling,
+///   snapshot caches cleared, and cold OS pages trimmed (`EmptyWorkingSet` on Windows).
+/// - [`MonitorState::Active`]: Full active mode servicing fast cached and fresh sensor requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum MonitorState {
+    /// Dormant / near-`0 B` footprint (OS handles, caches, and vendor DLLs released).
+    ///
+    /// Calling a query while `Inactive` automatically transitions to `Active` on demand;
+    /// that wake-up call takes longer than calling from `Waiting` or `Active`.
+    Inactive,
+    /// Armed standby: providers ready for instant reads, snapshot caches cleared, pages trimmed.
+    Waiting,
+    /// Active monitoring state servicing fast queries (default).
+    #[default]
+    Active,
+}
+
 /// Controls how CHL samples hardware thermal sensors (CPU/GPU temperature).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
@@ -218,6 +243,11 @@ pub struct MonitorConfig {
     /// Set to `false` when vendor utilization (ADL2/NVML) suffices or for minimum RAM/CPU overhead.
     /// Defaults to `true`.
     pub enable_gpu_engine_pdh: bool,
+    /// Initial lifecycle operating mode (`Inactive`, `Waiting`, or `Active`).
+    ///
+    /// Defaults to [`MonitorState::Active`]. Set to [`MonitorState::Inactive`] when embedding
+    /// CHL lazily in applications that may only read hardware later or conditionally.
+    pub initial_state: MonitorState,
 }
 
 impl Default for MonitorConfig {
@@ -240,6 +270,7 @@ impl Default for MonitorConfig {
             thermal_sampling: ThermalSamplingMode::Standard,
             flatten_sensors: true,
             enable_gpu_engine_pdh: true,
+            initial_state: MonitorState::Active,
         }
     }
 }
@@ -398,6 +429,13 @@ impl MonitorConfig {
     #[must_use]
     pub fn with_gpu_engine_pdh(mut self, enable: bool) -> Self {
         self.enable_gpu_engine_pdh = enable;
+        self
+    }
+
+    /// Sets the initial lifecycle operating mode (`Inactive`, `Waiting`, or `Active`).
+    #[must_use]
+    pub fn with_initial_state(mut self, state: MonitorState) -> Self {
+        self.initial_state = state;
         self
     }
 

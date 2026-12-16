@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
-use crate::config::MonitorConfig;
+use crate::config::{MonitorConfig, MonitorState};
 use crate::error::ChlError;
 use crate::metrics::MonitorMetrics;
 use crate::providers::ProviderSet;
@@ -29,7 +29,9 @@ use crate::types::{
 /// ```
 pub struct HardwareMonitor {
     config: MonitorConfig,
-    providers: ProviderSet,
+    providers: Option<ProviderSet>,
+    native_providers: bool,
+    state: MonitorState,
     last_poll: Option<Instant>,
     last_fresh_snapshot: Option<Arc<HardwareSnapshot>>,
     cached_hit_snapshot: Option<Arc<HardwareSnapshot>>,
@@ -44,38 +46,62 @@ pub struct HardwareMonitor {
 }
 
 impl HardwareMonitor {
-    /// Initializes a [`HardwareMonitor`] with [`MonitorConfig::default()`] and native OS providers.
+    /// Initializes a [`HardwareMonitor`] with [`MonitorConfig::default()`] and native OS providers
+    /// in [`MonitorState::Active`].
     pub fn new() -> Result<Self, ChlError> {
         Self::with_config(MonitorConfig::default())
     }
 
+    /// Creates a dormant [`HardwareMonitor`] in [`MonitorState::Inactive`] with near-`0 B` overhead.
+    ///
+    /// No OS handles, PDH queries, DXGI adapters, or vendor DLLs are opened until a query arrives
+    /// or [`HardwareMonitor::set_state`] moves it to [`MonitorState::Waiting`] / [`MonitorState::Active`].
+    /// Calling a query directly from `Inactive` lazily wakes it up and pays cold-init latency on that call.
+    pub fn new_inactive() -> Result<Self, ChlError> {
+        Self::with_state(MonitorConfig::default(), MonitorState::Inactive)
+    }
+
+    /// Initializes a [`HardwareMonitor`] with custom config and an explicit initial [`MonitorState`].
+    pub fn with_state(mut config: MonitorConfig, state: MonitorState) -> Result<Self, ChlError> {
+        config.initial_state = state;
+        Self::with_config(config)
+    }
+
     /// Initializes a [`HardwareMonitor`] with the given [`MonitorConfig`] and native OS providers.
     pub fn with_config(config: MonitorConfig) -> Result<Self, ChlError> {
-        #[cfg(windows)]
-        {
-            let providers = crate::providers::windows::create_provider_set(&config)?;
-            Ok(Self::with_providers(config, providers))
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let providers = crate::providers::linux::create_provider_set(&config)?;
-            Ok(Self::with_providers(config, providers))
-        }
         #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = config;
-            Err(ChlError::UnsupportedPlatform)
+            return Err(ChlError::UnsupportedPlatform);
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        match config.initial_state {
+            MonitorState::Inactive => Ok(Self::new_dormant(config)),
+            MonitorState::Waiting => {
+                let providers = create_native_providers(&config)?;
+                let mut monitor =
+                    Self::with_providers_internal(config, providers, true, MonitorState::Waiting);
+                monitor.trim_memory();
+                Ok(monitor)
+            }
+            MonitorState::Active => {
+                let providers = create_native_providers(&config)?;
+                Ok(Self::with_providers_internal(
+                    config,
+                    providers,
+                    true,
+                    MonitorState::Active,
+                ))
+            }
         }
     }
 
-    /// Creates a [`HardwareMonitor`] from an explicit [`ProviderSet`].
-    ///
-    /// Useful for dependency injection, custom providers, and deterministic unit tests.
-    #[must_use]
-    pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
+    fn new_dormant(config: MonitorConfig) -> Self {
         Self {
             config,
-            providers,
+            providers: None,
+            native_providers: true,
+            state: MonitorState::Inactive,
             last_poll: None,
             last_fresh_snapshot: None,
             cached_hit_snapshot: None,
@@ -88,6 +114,96 @@ impl HardwareMonitor {
             thermal_cache: None,
             metrics: MonitorMetrics::new(),
         }
+    }
+
+    /// Creates a [`HardwareMonitor`] from an explicit [`ProviderSet`].
+    ///
+    /// Useful for dependency injection, custom providers, and deterministic unit tests.
+    #[must_use]
+    pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
+        let state = match config.initial_state {
+            MonitorState::Waiting => MonitorState::Waiting,
+            _ => MonitorState::Active,
+        };
+        Self::with_providers_internal(config, providers, false, state)
+    }
+
+    fn with_providers_internal(
+        config: MonitorConfig,
+        providers: ProviderSet,
+        native_providers: bool,
+        state: MonitorState,
+    ) -> Self {
+        Self {
+            config,
+            providers: Some(providers),
+            native_providers,
+            state,
+            last_poll: None,
+            last_fresh_snapshot: None,
+            cached_hit_snapshot: None,
+            cpu_cache: None,
+            memory_cache: None,
+            gpu_cache: None,
+            storage_cache: None,
+            network_cache: None,
+            system_cache: None,
+            thermal_cache: None,
+            metrics: MonitorMetrics::new(),
+        }
+    }
+
+    /// Returns the current lifecycle operating state (`Inactive`, `Waiting`, or `Active`).
+    #[must_use]
+    pub fn state(&self) -> MonitorState {
+        self.state
+    }
+
+    /// Transitions the monitor between [`MonitorState::Inactive`], [`MonitorState::Waiting`],
+    /// and [`MonitorState::Active`].
+    ///
+    /// - Transitioning to [`MonitorState::Inactive`] clears all caches, drops native providers
+    ///   and OS handles (`EmptyWorkingSet` on Windows), reducing CHL footprint toward `0 B`.
+    /// - Transitioning to [`MonitorState::Waiting`] ensures providers are armed for zero-delay
+    ///   instant reads while clearing cached snapshots and trimming cold working-set pages.
+    /// - Transitioning to [`MonitorState::Active`] ensures providers are initialized and ready.
+    pub fn set_state(&mut self, state: MonitorState) -> Result<(), ChlError> {
+        match state {
+            MonitorState::Inactive => {
+                if self.native_providers {
+                    self.providers = None;
+                }
+                self.trim_memory();
+                self.state = MonitorState::Inactive;
+                Ok(())
+            }
+            MonitorState::Waiting => {
+                if self.providers.is_none() {
+                    self.providers = Some(create_native_providers(&self.config)?);
+                }
+                self.trim_memory();
+                self.state = MonitorState::Waiting;
+                Ok(())
+            }
+            MonitorState::Active => {
+                if self.providers.is_none() {
+                    self.providers = Some(create_native_providers(&self.config)?);
+                }
+                self.state = MonitorState::Active;
+                Ok(())
+            }
+        }
+    }
+
+    fn ensure_providers_ready(&mut self) -> Result<&mut ProviderSet, ChlError> {
+        if self.providers.is_none() {
+            self.providers = Some(create_native_providers(&self.config)?);
+        }
+        self.state = MonitorState::Active;
+        Ok(self
+            .providers
+            .as_mut()
+            .expect("providers initialized above"))
     }
 
     /// Returns internal latency and cache hit/miss instrumentation across all providers.
@@ -138,6 +254,7 @@ impl HardwareMonitor {
     /// When [`MonitorConfig::min_refresh_interval`] is set and still active, consecutive calls
     /// reuse the same [`Arc`] allocation with [`DataFreshness::Cached`] and zero heap copies.
     pub fn read_all_shared(&mut self) -> Result<Arc<HardwareSnapshot>, ChlError> {
+        let _ = self.ensure_providers_ready()?;
         if let (Some(min_interval), Some(last)) = (self.config.min_refresh_interval, self.last_poll)
             && last.elapsed() < min_interval
         {
@@ -237,6 +354,7 @@ impl HardwareMonitor {
         &mut self,
         categories: &[HardwareCategory],
     ) -> Result<HardwareSnapshot, ChlError> {
+        let _ = self.ensure_providers_ready()?;
         let want = |cat: HardwareCategory| categories.contains(&cat);
         let want_cpu = want(HardwareCategory::Cpu);
         let want_mem = want(HardwareCategory::Memory);
@@ -375,7 +493,11 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let snap = match self.providers.cpu.read() {
+        let read_res = match self.ensure_providers_ready() {
+            Ok(providers) => providers.cpu.read(),
+            Err(err) => Err(err),
+        };
+        let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
                 is_err = true;
@@ -413,7 +535,11 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let snap = match self.providers.memory.read() {
+        let read_res = match self.ensure_providers_ready() {
+            Ok(providers) => providers.memory.read(),
+            Err(err) => Err(err),
+        };
+        let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
                 is_err = true;
@@ -451,7 +577,11 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let snap = match self.providers.gpu.read() {
+        let read_res = match self.ensure_providers_ready() {
+            Ok(providers) => providers.gpu.read(),
+            Err(err) => Err(err),
+        };
+        let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
                 is_err = true;
@@ -492,7 +622,11 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let snap = match self.providers.storage.read() {
+        let read_res = match self.ensure_providers_ready() {
+            Ok(providers) => providers.storage.read(),
+            Err(err) => Err(err),
+        };
+        let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
                 is_err = true;
@@ -534,7 +668,11 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let snap = match self.providers.network.read() {
+        let read_res = match self.ensure_providers_ready() {
+            Ok(providers) => providers.network.read(),
+            Err(err) => Err(err),
+        };
+        let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
                 is_err = true;
@@ -575,7 +713,12 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let snap = match self.providers.system.read(self.config.include_processes) {
+        let include_processes = self.config.include_processes;
+        let read_res = match self.ensure_providers_ready() {
+            Ok(providers) => providers.system.read(include_processes),
+            Err(err) => Err(err),
+        };
+        let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
                 is_err = true;
@@ -615,7 +758,11 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let snap = match self.providers.thermal.read() {
+        let read_res = match self.ensure_providers_ready() {
+            Ok(providers) => providers.thermal.read(),
+            Err(err) => Err(err),
+        };
+        let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
                 is_err = true;
@@ -640,7 +787,7 @@ impl HardwareMonitor {
 
     /// Enumerates active OS processes on demand.
     pub fn processes(&mut self) -> Result<Vec<ProcessInfo>, ChlError> {
-        self.providers.system.read_processes()
+        self.ensure_providers_ready()?.system.read_processes()
     }
 
     /// Returns the top `limit` processes sorted by working set memory usage descending.
@@ -653,7 +800,10 @@ impl HardwareMonitor {
 
     /// Returns the top `limit` processes sorted by dedicated GPU VRAM usage descending (on demand).
     pub fn top_gpu_processes(&mut self, limit: usize) -> Vec<GpuProcessMemory> {
-        let mut list = self.providers.gpu.read_gpu_processes();
+        let Ok(providers) = self.ensure_providers_ready() else {
+            return Vec::new();
+        };
+        let mut list = providers.gpu.read_gpu_processes();
         list.truncate(limit);
         list
     }
@@ -673,6 +823,20 @@ impl SharedMonitor {
     pub fn new() -> Result<Self, ChlError> {
         Ok(Self {
             inner: Mutex::new(HardwareMonitor::new()?),
+        })
+    }
+
+    /// Creates a dormant [`SharedMonitor`] in [`MonitorState::Inactive`] with near-`0 B` overhead.
+    pub fn new_inactive() -> Result<Self, ChlError> {
+        Ok(Self {
+            inner: Mutex::new(HardwareMonitor::new_inactive()?),
+        })
+    }
+
+    /// Initializes a [`SharedMonitor`] with custom config and explicit initial [`MonitorState`].
+    pub fn with_state(config: MonitorConfig, state: MonitorState) -> Result<Self, ChlError> {
+        Ok(Self {
+            inner: Mutex::new(HardwareMonitor::with_state(config, state)?),
         })
     }
 
@@ -787,6 +951,37 @@ impl SharedMonitor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .trim_memory();
+    }
+
+    /// Returns the current lifecycle operating mode (`Inactive`, `Waiting`, or `Active`).
+    #[must_use]
+    pub fn state(&self) -> MonitorState {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).state()
+    }
+
+    /// Transitions the monitor between [`MonitorState::Inactive`], [`MonitorState::Waiting`],
+    /// and [`MonitorState::Active`].
+    pub fn set_state(&self, state: MonitorState) -> Result<(), ChlError> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_state(state)
+    }
+}
+
+fn create_native_providers(config: &MonitorConfig) -> Result<ProviderSet, ChlError> {
+    #[cfg(windows)]
+    {
+        crate::providers::windows::create_provider_set(config)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::providers::linux::create_provider_set(config)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = config;
+        Err(ChlError::UnsupportedPlatform)
     }
 }
 

@@ -1824,3 +1824,90 @@ fn low_memory_profile_and_trim_memory_clear_caches() {
     assert_eq!(after_trim.freshness, DataFreshness::Fresh);
     assert_eq!(calls.get(), 2);
 }
+
+#[test]
+fn monitor_lifecycle_states_inactive_waiting_active() {
+    use crate::{MonitorState, SharedMonitor};
+
+    let cfg = MonitorConfig::new()
+        .with_initial_state(MonitorState::Inactive)
+        .with_min_refresh_interval(Some(Duration::from_secs(10)));
+    assert_eq!(cfg.initial_state, MonitorState::Inactive);
+
+    let mut inactive = HardwareMonitor::with_config(cfg).expect("inactive monitor creates");
+    assert_eq!(inactive.state(), MonitorState::Inactive);
+
+    // Calling set_state(Waiting) warms up providers without leaving Waiting.
+    inactive
+        .set_state(MonitorState::Waiting)
+        .expect("transition to Waiting ok");
+    assert_eq!(inactive.state(), MonitorState::Waiting);
+
+    // Issuing a query while Waiting promotes cleanly to Active.
+    let _snap = inactive.read_all_shared().expect("read from Waiting ok");
+    assert_eq!(inactive.state(), MonitorState::Active);
+
+    // Returning to Inactive tears down caches & returns state to Inactive, then lazy wake works.
+    inactive
+        .set_state(MonitorState::Inactive)
+        .expect("back to Inactive ok");
+    assert_eq!(inactive.state(), MonitorState::Inactive);
+
+    let woke = inactive.memory();
+    assert!(woke.total_physical_bytes > 0);
+    assert_eq!(inactive.state(), MonitorState::Active);
+
+    let shared = SharedMonitor::new_inactive().expect("shared inactive creates");
+    assert_eq!(shared.state(), MonitorState::Inactive);
+    let shared_snap = shared.read_all().expect("shared lazy wake ok");
+    assert!(shared_snap.memory.total_physical_bytes > 0);
+    assert_eq!(shared.state(), MonitorState::Active);
+    shared
+        .set_state(MonitorState::Waiting)
+        .expect("shared set_state Waiting ok");
+    assert_eq!(shared.state(), MonitorState::Waiting);
+}
+
+#[test]
+fn waiting_mode_clears_caches_and_preserves_providers() {
+    use crate::MonitorState;
+
+    let calls = Rc::new(Cell::new(0));
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::new().with_min_refresh_interval(Some(Duration::from_secs(30))),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::clone(&calls),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    assert_eq!(monitor.state(), MonitorState::Active);
+    assert_eq!(
+        monitor.read_all_shared().unwrap().freshness,
+        DataFreshness::Fresh
+    );
+    assert_eq!(calls.get(), 1);
+    assert_eq!(
+        monitor.read_all_shared().unwrap().freshness,
+        DataFreshness::Cached
+    );
+    assert_eq!(calls.get(), 1);
+
+    // Waiting clears snapshot cache so the next poll queries fresh without cold-init overhead.
+    monitor
+        .set_state(MonitorState::Waiting)
+        .expect("Waiting transition ok");
+    assert_eq!(monitor.state(), MonitorState::Waiting);
+
+    let next = monitor.read_all_shared().expect("post-waiting poll ok");
+    assert_eq!(next.freshness, DataFreshness::Fresh);
+    assert_eq!(monitor.state(), MonitorState::Active);
+    assert_eq!(calls.get(), 2);
+}

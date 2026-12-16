@@ -2,6 +2,16 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.0-beta.5] — 3-Mode Lifecycle (`Inactive` / `Waiting` / `Active`), Exponential Endurance & Organized Docs (`beta` branch)
+
+### Added & Changed
+- **Lifecycle Operating Modes ([config.rs](src/config.rs), [monitor.rs](src/monitor.rs), [lib.rs](src/lib.rs))**: Added `MonitorState::{Inactive, Waiting, Active}` plus `new_inactive()`, `with_state()`, `state()`, and `set_state()` on both `HardwareMonitor` and `SharedMonitor`:
+  - `Inactive`: tears down native providers (`providers = None`, zero OS handles/PDH/DXGI/vendor DLLs) and trims memory for near-`0 B` overhead; querying while `Inactive` lazily wakes to `Active` on demand (explicitly incurring cold-init latency on that wake call).
+  - `Waiting`: keeps providers initialized and armed for instant response while clearing caches and calling `EmptyWorkingSet` on Windows.
+  - `Active`: normal active polling (default).
+- **Exponential Multi-Thread Stress & 3-Mode Verification ([examples/endurance_stress.rs](examples/endurance_stress.rs))**: Expanded into a 4-part endurance suite verifying `Inactive`/`Waiting`/`Active` memory & wake timings plus `2 -> 4 -> 8 -> 16 -> 32 -> 64`-thread exponential load waves, mixed uncached bursts, 8,000 fresh polls, and 63 `Inactive <-> Active` churn cycles.
+- **Documentation & Creator Note ([docs/NOTE_FROM_CREATOR.md](docs/NOTE_FROM_CREATOR.md), [docs/LIFECYCLE_AND_MODES.md](docs/LIFECYCLE_AND_MODES.md), [docs/README.md](docs/README.md))**: Added a personal creator note apologizing for any edge-case bugs (solo developer working with AI + thank-you), documented the 3 lifecycle modes and wake latency tradeoffs, and indexed every guide under `docs/`.
+
 ## [0.5.0-beta.4] — Lazy PDH Initialization, `trim_memory()` & `low_memory_profile()` (`beta` branch)
 
 ### Added & Changed (Memory & Cold-Init Optimization)
