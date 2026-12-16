@@ -2,9 +2,9 @@ name: CHL Multiplatform CI
 
 on:
   push:
-    branches: [stable, beta]
+    branches: [stable, beta, CHL-PIO]
   pull_request:
-    branches: [stable, beta]
+    branches: [stable, beta, CHL-PIO]
 
 env:
   CARGO_TERM_COLOR: always

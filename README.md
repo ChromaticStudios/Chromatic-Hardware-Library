@@ -6,7 +6,7 @@
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
 
-> **Current stable release:** `v0.4.0` (`stable` branch, pure user-mode by default) | **Development branch:** `beta` (`v0.4.0` synced)
+> **Current branch:** `CHL-PIO` (dedicated PawnIO experimental track, branched from `v0.4.0`) | **Stable branch:** `v0.4.0` (`stable`)
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
 
@@ -17,7 +17,8 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.4.0` | **Pure user-mode Windows 10/11 + native Linux (`/proc`, `/sys`, `hwmon`, `DRM`)** (`default = []`, zero kernel drivers or PawnIO active by default), already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), `MetricHistory` rollups (`rate_of_change`, `samples`, `to_csv`), SemVer `#[non_exhaustive]` & sealed internal modules, and multiplatform GitHub Actions CI. |
-| **Beta / Experimental** | `beta` | `0.4.0` | Synchronized with `stable` `v0.4.0` and ready for the next `v0.5.0-beta.1` cycle (plus opt-in `--features experimental-pawnio` testing on **Intel + AMD Ryzen**). |
+| **Beta / Staging** | `beta` | `0.4.0` | Synchronized with `stable` `v0.4.0` and staging for the next pure user-mode `v0.5.0-beta.1` cycle. |
+| **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` hardware telemetry (`IntelMSR.bin` + `AMDFamily17.bin` / SMU / Super-I/O research). Requires already-installed PawnIO (`C:\Program Files\PawnIO\PawnIOLib.dll`) + Administrator privileges when probing `\\.\PawnIO`. |
 
 ## Installation & Integrating into a Rust App
 
