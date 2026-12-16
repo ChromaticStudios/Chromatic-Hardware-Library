@@ -1,0 +1,499 @@
+//! Hardware-independent unit tests for CHL core types, parsers, error handling, and mock providers.
+
+use std::time::Duration;
+
+use crate::config::MonitorConfig;
+use crate::error::ChlError;
+use crate::monitor::HardwareMonitor;
+use crate::providers::{
+    CpuProvider, GpuProvider, MemoryProvider, ProviderSet, StorageProvider, SystemProvider,
+    ThermalProvider,
+};
+use crate::sensors::gpu as gpu_sensors;
+use crate::types::{
+    Availability, CpuInfo, CpuSnapshot, DataSource, DiskHealthInfo, GpuSnapshot, HardwareCategory,
+    HardwareIdentity, MemorySnapshot, OsInfo, ProcessInfo, ReadingStatus, SensorReading,
+    SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+};
+
+#[test]
+fn sensor_reading_constructors_never_fabricate_on_failure() {
+    let ok = SensorReading::ok(
+        "cpu.utilization.total",
+        "CPU Total",
+        HardwareCategory::Cpu,
+        SensorValue::Float(42.5),
+        SensorUnit::Percent,
+        DataSource::Win32Api,
+    );
+    assert_eq!(ok.availability, Availability::Available);
+    assert_eq!(ok.status, ReadingStatus::Ok);
+    assert_eq!(ok.value.as_ref().and_then(SensorValue::as_f64), Some(42.5));
+
+    let unavail = SensorReading::unavailable(
+        "thermal.acpi.zone",
+        "ACPI Zone",
+        HardwareCategory::Thermal,
+        SensorUnit::Celsius,
+        DataSource::Pdh,
+    );
+    assert_eq!(unavail.availability, Availability::Unavailable);
+    assert_eq!(unavail.status, ReadingStatus::Unavailable);
+    assert!(unavail.value.is_none());
+
+    let unsup = SensorReading::unsupported(
+        "cpu.temperature.package",
+        "CPU Temp",
+        HardwareCategory::Cpu,
+        SensorUnit::Celsius,
+        DataSource::Win32Api,
+    );
+    assert_eq!(unsup.availability, Availability::Unsupported);
+    assert_eq!(unsup.status, ReadingStatus::Unsupported);
+    assert!(unsup.value.is_none());
+
+    let denied = SensorReading::access_denied(
+        "storage.disk.0.smart.predict_failure",
+        "SMART",
+        HardwareCategory::Storage,
+        SensorUnit::Unitless,
+        DataSource::StorageIoctl,
+    );
+    assert_eq!(denied.availability, Availability::Unavailable);
+    assert_eq!(denied.status, ReadingStatus::AccessDenied);
+    assert!(denied.value.is_none());
+
+    let hw_unsup = SensorReading::hardware_not_supported(
+        "storage.disk.0.temperature",
+        "Disk Temp",
+        HardwareCategory::Storage,
+        SensorUnit::Celsius,
+        DataSource::StorageIoctl,
+    );
+    assert_eq!(hw_unsup.availability, Availability::Unsupported);
+    assert_eq!(hw_unsup.status, ReadingStatus::HardwareNotSupported);
+    assert!(hw_unsup.value.is_none());
+
+    let failed = SensorReading::query_failed(
+        "gpu.0.utilization",
+        "GPU Util",
+        HardwareCategory::Gpu,
+        SensorUnit::Percent,
+        DataSource::Pdh,
+        "counter missing",
+    );
+    assert_eq!(failed.availability, Availability::Unavailable);
+    assert_eq!(
+        failed.status,
+        ReadingStatus::QueryFailed("counter missing".to_owned())
+    );
+    assert!(failed.value.is_none());
+}
+
+#[test]
+fn monitor_config_builder_and_error_display() {
+    let cfg = MonitorConfig::new()
+        .with_min_refresh_interval(Some(Duration::from_millis(250)))
+        .with_include_processes(true)
+        .with_include_software_gpus(true)
+        .with_smart_probe(false)
+        .with_thermal_probe(false);
+
+    assert_eq!(cfg.min_refresh_interval, Some(Duration::from_millis(250)));
+    assert!(cfg.include_processes);
+    assert!(cfg.include_software_gpus);
+    assert!(!cfg.enable_smart_probe);
+    assert!(!cfg.enable_thermal_probe);
+
+    let err = ChlError::ProviderFailed {
+        provider: "cpu",
+        message: "boom".to_owned(),
+    };
+    assert!(err.to_string().contains("cpu"));
+    assert!(err.to_string().contains("boom"));
+}
+
+struct FailingCpuProvider;
+impl CpuProvider for FailingCpuProvider {
+    fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+        Err(ChlError::ProviderFailed {
+            provider: "cpu",
+            message: "simulated CPU query error".to_owned(),
+        })
+    }
+}
+
+struct CountingMemoryProvider {
+    calls: u32,
+}
+impl MemoryProvider for CountingMemoryProvider {
+    fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+        self.calls += 1;
+        let total = 16 * 1024 * 1024 * 1024u64;
+        let avail = 8 * 1024 * 1024 * 1024u64;
+        let used = total - avail;
+        Ok(MemorySnapshot {
+            total_physical_bytes: total,
+            available_physical_bytes: avail,
+            used_physical_bytes: used,
+            utilization_percent: 50.0,
+            total_pagefile_bytes: total,
+            available_pagefile_bytes: avail,
+            total_virtual_bytes: total,
+            available_virtual_bytes: avail,
+            commit_total_bytes: Some(used),
+            commit_limit_bytes: Some(total),
+            sensors: vec![SensorReading::ok(
+                "memory.physical.utilization",
+                "Physical RAM Utilization",
+                HardwareCategory::Memory,
+                SensorValue::Float(50.0),
+                SensorUnit::Percent,
+                DataSource::Win32Api,
+            )],
+        })
+    }
+}
+
+struct MockGpuProvider;
+impl GpuProvider for MockGpuProvider {
+    fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
+        Ok(GpuSnapshot {
+            adapters: Vec::new(),
+            sensors: vec![SensorReading::unsupported(
+                "gpu.0.temperature",
+                "GPU 0 Temperature",
+                HardwareCategory::Gpu,
+                SensorUnit::Celsius,
+                DataSource::Dxgi,
+            )],
+        })
+    }
+}
+
+struct MockStorageProvider;
+impl StorageProvider for MockStorageProvider {
+    fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+        Ok(StorageSnapshot {
+            physical_disks: Vec::new(),
+            volumes: Vec::new(),
+            sensors: vec![SensorReading::access_denied(
+                "storage.disk.0.smart.predict_failure",
+                "Disk 0 SMART",
+                HardwareCategory::Storage,
+                SensorUnit::Unitless,
+                DataSource::StorageIoctl,
+            )],
+        })
+    }
+}
+
+struct MockSystemProvider;
+impl SystemProvider for MockSystemProvider {
+    fn read(&mut self, include_processes: bool) -> Result<SystemSnapshot, ChlError> {
+        Ok(SystemSnapshot {
+            os: OsInfo {
+                name: "Windows 11 Pro".to_owned(),
+                display_version: Some("24H2".to_owned()),
+                build: "26100.1".to_owned(),
+                architecture: "x86_64".to_owned(),
+                hostname: "TEST-PC".to_owned(),
+            },
+            hardware: HardwareIdentity {
+                system_manufacturer: Some("Chromatic".to_owned()),
+                system_product: Some("TestBench".to_owned()),
+                baseboard_manufacturer: None,
+                baseboard_product: None,
+                bios_vendor: None,
+                bios_version: None,
+            },
+            uptime_seconds: 120,
+            process_count: Some(1),
+            processes: include_processes.then(|| {
+                vec![ProcessInfo {
+                    pid: 42,
+                    parent_pid: 1,
+                    name: "test.exe".to_owned(),
+                    thread_count: 2,
+                    memory_bytes: Some(1024),
+                }]
+            }),
+            sensors: vec![SensorReading::ok(
+                "system.uptime",
+                "System Uptime",
+                HardwareCategory::System,
+                SensorValue::Unsigned(120),
+                SensorUnit::Seconds,
+                DataSource::Win32Api,
+            )],
+        })
+    }
+
+    fn read_processes(&mut self) -> Result<Vec<ProcessInfo>, ChlError> {
+        Ok(vec![ProcessInfo {
+            pid: 42,
+            parent_pid: 1,
+            name: "test.exe".to_owned(),
+            thread_count: 2,
+            memory_bytes: Some(1024),
+        }])
+    }
+}
+
+struct MockThermalProvider;
+impl ThermalProvider for MockThermalProvider {
+    fn read(&mut self) -> Result<ThermalSnapshot, ChlError> {
+        Ok(ThermalSnapshot {
+            sensors: vec![SensorReading::unavailable(
+                "thermal.acpi.zone",
+                "ACPI Thermal Zone",
+                HardwareCategory::Thermal,
+                SensorUnit::Celsius,
+                DataSource::Pdh,
+            )],
+        })
+    }
+}
+
+struct OkCpuProvider;
+impl CpuProvider for OkCpuProvider {
+    fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+        Ok(CpuSnapshot {
+            info: CpuInfo {
+                name: "Mock CPU".to_owned(),
+                vendor: "MockVendor".to_owned(),
+                physical_cores: 4,
+                logical_processors: 8,
+                packages: 1,
+                caches: Vec::new(),
+                efficiency_classes: vec![0],
+            },
+            total_utilization_percent: Some(25.0),
+            per_core_utilization_percent: vec![Some(25.0); 8],
+            current_frequency_mhz: Some(3600),
+            max_frequency_mhz: Some(4200),
+            per_core_frequency_mhz: vec![3600; 8],
+            sensors: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn partial_provider_failure_does_not_abort_other_providers() {
+    let providers = ProviderSet {
+        cpu: Box::new(FailingCpuProvider),
+        memory: Box::new(CountingMemoryProvider { calls: 0 }),
+        gpu: Box::new(MockGpuProvider),
+        storage: Box::new(MockStorageProvider),
+        system: Box::new(MockSystemProvider),
+        thermal: Box::new(MockThermalProvider),
+    };
+
+    let mut monitor = HardwareMonitor::with_providers(MonitorConfig::default(), providers);
+    let snap = monitor.read_all().expect("read_all isolates failed provider");
+
+    assert_eq!(snap.cpu.sensors.len(), 1);
+    assert!(matches!(snap.cpu.sensors[0].status, ReadingStatus::QueryFailed(_)));
+    assert!(snap.cpu.sensors[0].value.is_none());
+
+    // Other providers still succeeded cleanly.
+    assert_eq!(snap.memory.total_physical_bytes, 16 * 1024 * 1024 * 1024);
+    assert_eq!(snap.system.os.hostname, "TEST-PC");
+    assert_eq!(snap.gpu.sensors[0].status, ReadingStatus::Unsupported);
+    assert_eq!(snap.storage.sensors[0].status, ReadingStatus::AccessDenied);
+    assert_eq!(snap.thermal.sensors[0].status, ReadingStatus::Unavailable);
+}
+
+#[test]
+fn min_refresh_interval_returns_cached_snapshot() {
+    let providers = ProviderSet {
+        cpu: Box::new(OkCpuProvider),
+        memory: Box::new(CountingMemoryProvider { calls: 0 }),
+        gpu: Box::new(MockGpuProvider),
+        storage: Box::new(MockStorageProvider),
+        system: Box::new(MockSystemProvider),
+        thermal: Box::new(MockThermalProvider),
+    };
+
+    let cfg = MonitorConfig::new().with_min_refresh_interval(Some(Duration::from_secs(60)));
+    let mut monitor = HardwareMonitor::with_providers(cfg, providers);
+
+    let first = monitor.read_all().unwrap();
+    let second = monitor.read_all().unwrap();
+
+    // Cached snapshot preserves exact timestamp without re-polling.
+    assert_eq!(first.timestamp, second.timestamp);
+}
+
+#[test]
+fn disk_health_and_gpu_sensor_ids_preserve_independent_statuses() {
+    let health = DiskHealthInfo {
+        predict_failure: None,
+        temperature_celsius: Some(55.0),
+        predict_failure_status: ReadingStatus::HardwareNotSupported,
+        temperature_status: ReadingStatus::Ok,
+        status: ReadingStatus::HardwareNotSupported,
+    };
+    assert_ne!(health.status, ReadingStatus::Ok);
+    assert_eq!(health.temperature_status, ReadingStatus::Ok);
+
+    assert_ne!(
+        gpu_sensors::vram_used_id(0),
+        gpu_sensors::process_vram_used_id(0)
+    );
+    assert_ne!(
+        gpu_sensors::shared_used_id(0),
+        gpu_sensors::process_shared_used_id(0)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_parsers_handle_valid_and_malformed_inputs() {
+    use crate::providers::windows::{
+        cpu::parse_pdh_core_instance,
+        gpu::{parse_pdh_gpu_engine_instance, parse_pdh_luid},
+        storage::parse_storage_device_descriptor,
+        system::parse_smbios_rsmb,
+    };
+
+    // CPU PDH instance parsing
+    assert_eq!(parse_pdh_core_instance("0,3"), Some((0, 3)));
+    assert_eq!(parse_pdh_core_instance("5"), Some((0, 5)));
+    assert_eq!(parse_pdh_core_instance("_Total"), None);
+    assert_eq!(parse_pdh_core_instance("0,_Total"), None);
+
+    // GPU PDH LUID & Engine parsing
+    let inst = "pid_1234_luid_0x00000000_0x00010D4F_phys_0_eng_0_engtype_3D";
+    assert_eq!(parse_pdh_luid(inst), Some(0x0001_0D4F));
+    assert_eq!(
+        parse_pdh_gpu_engine_instance(inst),
+        Some((0x0001_0D4F, "3D".to_owned()))
+    );
+    assert_eq!(parse_pdh_luid("invalid_instance"), None);
+
+    // SMBIOS RSMB synthetic buffer with Type 0, Type 1, Type 2
+    let mut rsmb = vec![0u8; 8];
+    let mut table = Vec::new();
+    // Type 0: BIOS (len 6, vendor=1, version=2)
+    table.extend_from_slice(&[0, 6, 0, 0, 1, 2]);
+    table.extend_from_slice(b"American Megatrends\0F10\0\0");
+    // Type 1: System (len 6, mfg=1, product=2)
+    table.extend_from_slice(&[1, 6, 1, 0, 1, 2]);
+    table.extend_from_slice(b"Gigabyte\0B660M\0\0");
+    // Type 2: Baseboard (len 6, mfg=1, product=2)
+    table.extend_from_slice(&[2, 6, 2, 0, 1, 2]);
+    table.extend_from_slice(b"Gigabyte Technology\0B660M DS3H\0\0");
+
+    let len_bytes = (table.len() as u32).to_le_bytes();
+    rsmb[4..8].copy_from_slice(&len_bytes);
+    rsmb.extend_from_slice(&table);
+
+    let hw = parse_smbios_rsmb(&rsmb);
+    assert_eq!(hw.bios_vendor.as_deref(), Some("American Megatrends"));
+    assert_eq!(hw.bios_version.as_deref(), Some("F10"));
+    assert_eq!(hw.system_manufacturer.as_deref(), Some("Gigabyte"));
+    assert_eq!(hw.system_product.as_deref(), Some("B660M"));
+    assert_eq!(hw.baseboard_manufacturer.as_deref(), Some("Gigabyte Technology"));
+    assert_eq!(hw.baseboard_product.as_deref(), Some("B660M DS3H"));
+
+    // Malformed / truncated SMBIOS buffer must not panic
+    let truncated = parse_smbios_rsmb(&[0, 3, 0, 0, 255, 0, 0, 0, 1, 2]);
+    assert!(truncated.system_manufacturer.is_none());
+
+    // Storage device descriptor truncated buffer must return None cleanly
+    assert!(parse_storage_device_descriptor(&[0u8; 8]).is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn phase2_vendor_conversions_matching_and_safe_loader() {
+    use crate::providers::windows::vendor::amd::adl::{
+        millidegrees_to_celsius, od_clock_10khz_to_mhz, q8_to_watts,
+    };
+    use crate::providers::windows::vendor::loader::SafeDll;
+    use crate::providers::windows::vendor::nvidia::nvml::{
+        milliwatts_to_watts, split_nvml_pci_id,
+    };
+    use crate::providers::windows::vendor::{
+        VendorGpuBackend, VendorGpuTelemetry, parse_pci_device_id, take_matching_vendor_telemetry,
+    };
+    use std::path::Path;
+
+    // Unit conversions
+    assert_eq!(millidegrees_to_celsius(44_000), Some(44.0));
+    assert_eq!(millidegrees_to_celsius(999_000), None);
+    assert_eq!(od_clock_10khz_to_mhz(124_400), 1244);
+    assert_eq!(od_clock_10khz_to_mhz(-5), 0);
+    assert!((q8_to_watts(1229) - 4.8).abs() < 0.02);
+    assert!((milliwatts_to_watts(145_250) - 145.25).abs() < 0.001);
+
+    // PCI ID extraction
+    assert_eq!(
+        parse_pci_device_id(r"PCI\VEN_1002&DEV_67DF&SUBSYS_23101458&REV_EF"),
+        Some(0x67DF)
+    );
+    assert_eq!(split_nvml_pci_id(0x2684_10DE), (0x10DE, 0x2684));
+
+    // Safe DLL loader rejects path traversal, relative paths, and missing DLLs gracefully
+    assert!(SafeDll::load_system32("..\\bad.dll").is_err());
+    assert!(SafeDll::load_system32("nonexistent_chl_probe_xyz.dll").is_err());
+    assert!(SafeDll::load_absolute(Path::new("relative\\nvml.dll")).is_err());
+
+    // 1:1 adapter matching prevents duplicate/virtual adapters from claiming hardware telemetry
+    let mut mock_entries = vec![VendorGpuTelemetry {
+        vendor_id: 0x10DE,
+        device_id: Some(0x2684),
+        name: "NVIDIA GeForce RTX 4090".to_owned(),
+        source: DataSource::NvidiaNvml,
+        temperature_celsius: Some(52.0),
+        temperature_status: ReadingStatus::Ok,
+        hotspot_temperature_celsius: None,
+        hotspot_temperature_status: ReadingStatus::Unsupported,
+        memory_temperature_celsius: None,
+        memory_temperature_status: ReadingStatus::Unsupported,
+        fan_speed_rpm: None,
+        fan_speed_rpm_status: ReadingStatus::Unsupported,
+        fan_speed_percent: Some(35.0),
+        fan_speed_percent_status: ReadingStatus::Ok,
+        core_clock_mhz: Some(2520),
+        core_clock_status: ReadingStatus::Ok,
+        memory_clock_mhz: Some(1313),
+        memory_clock_status: ReadingStatus::Ok,
+        power_watts: Some(120.5),
+        power_status: ReadingStatus::Ok,
+        utilization_percent: Some(40.0),
+    }];
+
+    struct MockVendorBackend(Result<Vec<VendorGpuTelemetry>, ReadingStatus>);
+    impl VendorGpuBackend for MockVendorBackend {
+        fn read_adapters(&mut self) -> Result<Vec<VendorGpuTelemetry>, ReadingStatus> {
+            self.0.clone()
+        }
+    }
+
+    let mut backend = MockVendorBackend(Ok(mock_entries.clone()));
+    assert_eq!(backend.read_adapters().unwrap().len(), 1);
+
+    let first_match = take_matching_vendor_telemetry(
+        &mut mock_entries,
+        0x10DE,
+        0x2684,
+        "NVIDIA GeForce RTX 4090",
+    );
+    assert!(first_match.is_some());
+    // Second virtual clone with same ID does not double-consume telemetry
+    let second_match = take_matching_vendor_telemetry(
+        &mut mock_entries,
+        0x10DE,
+        0x2684,
+        "NVIDIA GeForce RTX 4090 (Clone)",
+    );
+    assert!(second_match.is_none());
+
+    let mut failing_backend = MockVendorBackend(Err(ReadingStatus::Unavailable));
+    assert_eq!(
+        failing_backend.read_adapters().unwrap_err(),
+        ReadingStatus::Unavailable
+    );
+}

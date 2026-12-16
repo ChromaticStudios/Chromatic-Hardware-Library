@@ -1,0 +1,662 @@
+//! Windows storage provider: logical volumes, physical disks, and best-effort SMART/temperature probes.
+
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
+    GENERIC_READ, WIN32_ERROR,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW,
+    GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW, OPEN_EXISTING, STORAGE_BUS_TYPE,
+};
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Ioctl::{
+    DISK_GEOMETRY_EX, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_STORAGE_PREDICT_FAILURE,
+    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    STORAGE_DEVICE_DESCRIPTOR, STORAGE_PREDICT_FAILURE, STORAGE_PROPERTY_QUERY,
+    STORAGE_TEMPERATURE_DATA_DESCRIPTOR, StorageDeviceProperty, StorageDeviceTemperatureProperty,
+};
+use windows::core::{HSTRING, PCWSTR};
+
+use crate::error::ChlError;
+use crate::providers::StorageProvider;
+use crate::providers::windows::{OwnedWinHandle, utf16_z_to_string};
+use crate::sensors::storage as storage_sensors;
+use crate::types::{
+    DataSource, DiskHealthInfo, HardwareCategory, LogicalVolumeInfo, PhysicalDiskInfo,
+    ReadingStatus, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
+};
+
+const MAX_PHYSICAL_DRIVES: u32 = 16;
+
+/// Native Windows storage monitoring provider.
+pub struct WindowsStorageProvider {
+    enable_smart_probe: bool,
+}
+
+impl WindowsStorageProvider {
+    #[must_use]
+    pub fn new(enable_smart_probe: bool) -> Self {
+        Self { enable_smart_probe }
+    }
+}
+
+impl StorageProvider for WindowsStorageProvider {
+    fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+        let physical_disks = enumerate_physical_disks(self.enable_smart_probe);
+        let volumes = enumerate_logical_volumes();
+
+        let mut sensors = Vec::new();
+
+        for disk in &physical_disks {
+            if let Some(cap) = disk.capacity_bytes {
+                sensors.push(SensorReading::ok(
+                    storage_sensors::disk_capacity_id(disk.index),
+                    format!("Disk {} ({}) Capacity", disk.index, disk.model),
+                    HardwareCategory::Storage,
+                    SensorValue::Unsigned(cap),
+                    SensorUnit::Bytes,
+                    DataSource::StorageIoctl,
+                ));
+            } else {
+                sensors.push(SensorReading::unavailable(
+                    storage_sensors::disk_capacity_id(disk.index),
+                    format!("Disk {} ({}) Capacity", disk.index, disk.model),
+                    HardwareCategory::Storage,
+                    SensorUnit::Bytes,
+                    DataSource::StorageIoctl,
+                ));
+            }
+
+            if self.enable_smart_probe {
+                let pred_id = storage_sensors::disk_predict_failure_id(disk.index);
+                let pred_name =
+                    format!("Disk {} ({}) SMART Predict Failure", disk.index, disk.model);
+                sensors.push(match (disk.health.predict_failure, &disk.health.predict_failure_status) {
+                    (Some(flag), ReadingStatus::Ok) => SensorReading::ok(
+                        pred_id,
+                        pred_name,
+                        HardwareCategory::Storage,
+                        SensorValue::Bool(flag),
+                        SensorUnit::Unitless,
+                        DataSource::StorageIoctl,
+                    ),
+                    (_, status) => status_to_reading(
+                        pred_id,
+                        pred_name,
+                        SensorUnit::Unitless,
+                        status,
+                    ),
+                });
+
+                let temp_id = storage_sensors::disk_temperature_id(disk.index);
+                let temp_name = format!("Disk {} ({}) Temperature", disk.index, disk.model);
+                sensors.push(match (disk.health.temperature_celsius, &disk.health.temperature_status) {
+                    (Some(temp), ReadingStatus::Ok) => SensorReading::ok(
+                        temp_id,
+                        temp_name,
+                        HardwareCategory::Storage,
+                        SensorValue::Float(temp),
+                        SensorUnit::Celsius,
+                        DataSource::StorageIoctl,
+                    ),
+                    (_, status) => status_to_reading(
+                        temp_id,
+                        temp_name,
+                        SensorUnit::Celsius,
+                        status,
+                    ),
+                });
+            }
+        }
+
+        for vol in &volumes {
+            let prefix = if vol.label.is_empty() {
+                vol.mount_point.clone()
+            } else {
+                format!("{} ({})", vol.mount_point, vol.label)
+            };
+
+            sensors.push(SensorReading::ok(
+                storage_sensors::volume_total_id(&vol.mount_point),
+                format!("Volume {prefix} Total"),
+                HardwareCategory::Storage,
+                SensorValue::Unsigned(vol.total_bytes),
+                SensorUnit::Bytes,
+                DataSource::Win32Api,
+            ));
+            sensors.push(SensorReading::ok(
+                storage_sensors::volume_free_id(&vol.mount_point),
+                format!("Volume {prefix} Free"),
+                HardwareCategory::Storage,
+                SensorValue::Unsigned(vol.free_bytes),
+                SensorUnit::Bytes,
+                DataSource::Win32Api,
+            ));
+            sensors.push(SensorReading::ok(
+                storage_sensors::volume_used_id(&vol.mount_point),
+                format!("Volume {prefix} Used"),
+                HardwareCategory::Storage,
+                SensorValue::Unsigned(vol.used_bytes),
+                SensorUnit::Bytes,
+                DataSource::Win32Api,
+            ));
+            sensors.push(SensorReading::ok(
+                storage_sensors::volume_utilization_id(&vol.mount_point),
+                format!("Volume {prefix} Utilization"),
+                HardwareCategory::Storage,
+                SensorValue::Float(vol.utilization_percent),
+                SensorUnit::Percent,
+                DataSource::Win32Api,
+            ));
+        }
+
+        Ok(StorageSnapshot {
+            physical_disks,
+            volumes,
+            sensors,
+        })
+    }
+}
+
+fn enumerate_logical_volumes() -> Vec<LogicalVolumeInfo> {
+    let mut buf = vec![0u16; 512];
+    // SAFETY: `buf` is writable for `buf.len()` UTF-16 code units.
+    let len = unsafe { GetLogicalDriveStringsW(Some(&mut buf)) } as usize;
+    if len == 0 {
+        return Vec::new();
+    }
+
+    let valid_len = len.min(buf.len());
+    let mut volumes = Vec::new();
+    let mut start = 0usize;
+
+    while start < valid_len {
+        let Some(rel_end) = buf[start..valid_len].iter().position(|&c| c == 0) else {
+            break;
+        };
+        if rel_end == 0 {
+            break;
+        }
+
+        let slice = &buf[start..start + rel_end];
+        let mount_point = String::from_utf16_lossy(slice);
+        start += rel_end + 1;
+
+        let wide_root = HSTRING::from(&mount_point);
+        // SAFETY: `wide_root` is a NUL-terminated UTF-16 path like `"C:\\"`.
+        let drive_code = unsafe { GetDriveTypeW(&wide_root) };
+        let drive_type = match drive_code {
+            2 => "Removable",
+            3 => "Fixed",
+            4 => "Network",
+            5 => "CD-ROM",
+            6 => "RAM Disk",
+            _ => "Unknown",
+        }
+        .to_owned();
+
+        // Skip optical/unmounted drives that fail space queries cleanly.
+        let mut free_available = 0u64;
+        let mut total_bytes = 0u64;
+        let mut total_free = 0u64;
+        // SAFETY: `wide_root` is valid and all three `u64` pointers are writable.
+        let space_ok = unsafe {
+            GetDiskFreeSpaceExW(
+                &wide_root,
+                Some(&mut free_available),
+                Some(&mut total_bytes),
+                Some(&mut total_free),
+            )
+        }
+        .is_ok();
+
+        if !space_ok || total_bytes == 0 {
+            continue;
+        }
+
+        let mut label_buf = [0u16; 260];
+        let mut fs_buf = [0u16; 64];
+        // SAFETY: All slices are valid UTF-16 output buffers.
+        let info_ok = unsafe {
+            GetVolumeInformationW(
+                &wide_root,
+                Some(&mut label_buf),
+                None,
+                None,
+                None,
+                Some(&mut fs_buf),
+            )
+        }
+        .is_ok();
+
+        let (label, filesystem) = if info_ok {
+            (utf16_z_to_string(&label_buf), utf16_z_to_string(&fs_buf))
+        } else {
+            (String::new(), String::new())
+        };
+
+        let used_bytes = total_bytes.saturating_sub(free_available);
+        let utilization_percent =
+            ((used_bytes as f64 / total_bytes as f64) * 100.0).clamp(0.0, 100.0);
+
+        volumes.push(LogicalVolumeInfo {
+            mount_point,
+            label,
+            filesystem,
+            drive_type,
+            total_bytes,
+            free_bytes: free_available,
+            used_bytes,
+            utilization_percent,
+        });
+    }
+
+    volumes
+}
+
+fn enumerate_physical_disks(enable_smart_probe: bool) -> Vec<PhysicalDiskInfo> {
+    let mut disks = Vec::new();
+    let mut consecutive_missing = 0u32;
+
+    for index in 0..MAX_PHYSICAL_DRIVES {
+        let device_path = format!(r"\\.\PhysicalDrive{index}");
+        let wide_path = HSTRING::from(&device_path);
+
+        // Open with dwDesiredAccess = 0 (attribute/metadata access, works without administrator rights).
+        // SAFETY: `wide_path` is NUL-terminated UTF-16 and standard Win32 flags are passed.
+        let handle_res = unsafe {
+            CreateFileW(
+                &wide_path,
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        };
+
+        let handle = match handle_res {
+            Ok(h) => match OwnedWinHandle::new(h) {
+                Some(owned) => owned,
+                None => continue,
+            },
+            Err(err) => {
+                let win_err = WIN32_ERROR(err.code().0 as u32 & 0xFFFF);
+                if win_err == ERROR_FILE_NOT_FOUND {
+                    consecutive_missing += 1;
+                    if consecutive_missing >= 4 && !disks.is_empty() {
+                        break;
+                    }
+                }
+                continue;
+            }
+        };
+        consecutive_missing = 0;
+
+        let (vendor, model, firmware, serial, bus_type) =
+            query_device_descriptor(&handle).unwrap_or_else(|| {
+                (
+                    None,
+                    format!("PhysicalDrive{index}"),
+                    None,
+                    None,
+                    "Unknown".to_owned(),
+                )
+            });
+
+        let capacity_bytes = query_disk_capacity(&handle);
+
+        let health = if enable_smart_probe {
+            probe_disk_health(&handle, &wide_path)
+        } else {
+            DiskHealthInfo {
+                predict_failure: None,
+                temperature_celsius: None,
+                predict_failure_status: ReadingStatus::Unavailable,
+                temperature_status: ReadingStatus::Unavailable,
+                status: ReadingStatus::Unavailable,
+            }
+        };
+
+        disks.push(PhysicalDiskInfo {
+            index,
+            device_path,
+            model,
+            vendor,
+            serial,
+            firmware,
+            bus_type,
+            capacity_bytes,
+            health,
+        });
+    }
+
+    disks
+}
+
+#[allow(clippy::type_complexity)]
+fn query_device_descriptor(
+    handle: &OwnedWinHandle,
+) -> Option<(
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+)> {
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+
+    let mut out_buf = vec![0u8; 1024];
+    let mut bytes_returned: u32 = 0;
+
+    // SAFETY: `query` is a valid input struct and `out_buf` is a 1024-byte writable buffer.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle.0,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&raw const query).cast()),
+            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some(out_buf.as_mut_ptr().cast()),
+            out_buf.len() as u32,
+            Some(&mut bytes_returned),
+            None,
+        )
+    }
+    .is_ok();
+
+    if !ok || (bytes_returned as usize) < size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+        return None;
+    }
+
+    parse_storage_device_descriptor(&out_buf[..bytes_returned as usize])
+}
+
+/// Pure-Rust parser for Windows `STORAGE_DEVICE_DESCRIPTOR` bytes.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_storage_device_descriptor(
+    buf: &[u8],
+) -> Option<(
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+)> {
+    if buf.len() < size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+        return None;
+    }
+
+    // SAFETY: Buffer length was verified to be at least `size_of::<STORAGE_DEVICE_DESCRIPTOR>()`.
+    let desc = unsafe { buf.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>().read_unaligned() };
+
+    let vendor = extract_cstr_at(buf, desc.VendorIdOffset as usize);
+    let product = extract_cstr_at(buf, desc.ProductIdOffset as usize);
+    let revision = extract_cstr_at(buf, desc.ProductRevisionOffset as usize);
+    let serial = extract_cstr_at(buf, desc.SerialNumberOffset as usize);
+    let bus_type = format_bus_type(desc.BusType);
+
+    let model = match (&vendor, &product) {
+        (Some(v), Some(p)) if !p.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) => {
+            format!("{v} {p}")
+        }
+        (_, Some(p)) => p.clone(),
+        (Some(v), None) => v.clone(),
+        (None, None) => "Storage Device".to_owned(),
+    };
+
+    Some((vendor, model, revision, serial, bus_type))
+}
+
+fn extract_cstr_at(buf: &[u8], offset: usize) -> Option<String> {
+    if offset == 0 || offset >= buf.len() {
+        return None;
+    }
+    let slice = &buf[offset..];
+    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    let s = String::from_utf8_lossy(&slice[..end]).trim().to_owned();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+fn format_bus_type(bus: STORAGE_BUS_TYPE) -> String {
+    match bus.0 {
+        1 => "SCSI",
+        2 => "ATAPI",
+        3 => "ATA",
+        7 => "USB",
+        8 => "RAID",
+        10 => "SAS",
+        11 => "SATA",
+        12 => "SD",
+        13 => "MMC",
+        14 => "Virtual",
+        15 => "FileBackedVirtual",
+        16 => "Spaces",
+        17 => "NVMe",
+        19 => "UFS",
+        _ => "Unknown",
+    }
+    .to_owned()
+}
+
+fn query_disk_capacity(handle: &OwnedWinHandle) -> Option<u64> {
+    let mut geometry = DISK_GEOMETRY_EX::default();
+    let mut bytes_returned: u32 = 0;
+
+    // SAFETY: `geometry` is an initialized out-struct for `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX`.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle.0,
+            IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
+            None,
+            0,
+            Some((&raw mut geometry).cast()),
+            size_of::<DISK_GEOMETRY_EX>() as u32,
+            Some(&mut bytes_returned),
+            None,
+        )
+    }
+    .is_ok();
+
+    if ok && geometry.DiskSize > 0 {
+        Some(geometry.DiskSize as u64)
+    } else {
+        None
+    }
+}
+
+fn status_to_reading(
+    id: String,
+    name: String,
+    unit: SensorUnit,
+    status: &ReadingStatus,
+) -> SensorReading {
+    match status {
+        ReadingStatus::AccessDenied => {
+            SensorReading::access_denied(id, name, HardwareCategory::Storage, unit, DataSource::StorageIoctl)
+        }
+        ReadingStatus::HardwareNotSupported => SensorReading::hardware_not_supported(
+            id,
+            name,
+            HardwareCategory::Storage,
+            unit,
+            DataSource::StorageIoctl,
+        ),
+        ReadingStatus::Unsupported => {
+            SensorReading::unsupported(id, name, HardwareCategory::Storage, unit, DataSource::StorageIoctl)
+        }
+        ReadingStatus::InitializationFailed(msg) => SensorReading::initialization_failed(
+            id,
+            name,
+            HardwareCategory::Storage,
+            unit,
+            DataSource::StorageIoctl,
+            msg.clone(),
+        ),
+        ReadingStatus::QueryFailed(msg) => SensorReading::query_failed(
+            id,
+            name,
+            HardwareCategory::Storage,
+            unit,
+            DataSource::StorageIoctl,
+            msg.clone(),
+        ),
+        ReadingStatus::Unavailable | ReadingStatus::Ok => {
+            SensorReading::unavailable(id, name, HardwareCategory::Storage, unit, DataSource::StorageIoctl)
+        }
+    }
+}
+
+fn probe_disk_health(meta_handle: &OwnedWinHandle, wide_path: &HSTRING) -> DiskHealthInfo {
+    let mut temp_res = query_storage_temperature(meta_handle);
+    let mut pred_res = query_predict_failure(meta_handle);
+
+    let need_rw = matches!(pred_res, Err(c) if c == ERROR_ACCESS_DENIED.0)
+        || matches!(temp_res, Err(c) if c == ERROR_ACCESS_DENIED.0);
+
+    if need_rw {
+        // Retry with `GENERIC_READ` only when permitted; never force elevation.
+        // SAFETY: `wide_path` is a NUL-terminated UTF-16 device path.
+        match unsafe {
+            CreateFileW(
+                PCWSTR(wide_path.as_ptr()),
+                GENERIC_READ.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        } {
+            Ok(raw) => {
+                if let Some(owned) = OwnedWinHandle::new(raw) {
+                    if matches!(temp_res, Err(c) if c == ERROR_ACCESS_DENIED.0) {
+                        temp_res = query_storage_temperature(&owned);
+                    }
+                    if matches!(pred_res, Err(c) if c == ERROR_ACCESS_DENIED.0) {
+                        pred_res = query_predict_failure(&owned);
+                    }
+                }
+            }
+            Err(e) => {
+                let code = e.code().0 as u32 & 0xFFFF;
+                if matches!(temp_res, Err(c) if c == ERROR_ACCESS_DENIED.0) {
+                    temp_res = Err(code);
+                }
+                if matches!(pred_res, Err(c) if c == ERROR_ACCESS_DENIED.0) {
+                    pred_res = Err(code);
+                }
+            }
+        }
+    }
+
+    let (predict_failure, predict_failure_status) = match pred_res {
+        Ok(flag) => (Some(flag), ReadingStatus::Ok),
+        Err(code) => (None, map_ioctl_error_to_status(code)),
+    };
+
+    let (temperature_celsius, temperature_status) = match temp_res {
+        Ok(Some(temp)) => (Some(temp), ReadingStatus::Ok),
+        Ok(None) => (None, ReadingStatus::HardwareNotSupported),
+        Err(code) => (None, map_ioctl_error_to_status(code)),
+    };
+
+    let status = predict_failure_status.clone();
+
+    DiskHealthInfo {
+        predict_failure,
+        temperature_celsius,
+        predict_failure_status,
+        temperature_status,
+        status,
+    }
+}
+
+fn query_storage_temperature(handle: &OwnedWinHandle) -> Result<Option<f64>, u32> {
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceTemperatureProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut out_buf = vec![0u8; 512];
+    let mut bytes_returned: u32 = 0;
+
+    // SAFETY: `query` is initialized and `out_buf` is 512 writable bytes.
+    if let Err(e) = unsafe {
+        DeviceIoControl(
+            handle.0,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&raw const query).cast()),
+            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some(out_buf.as_mut_ptr().cast()),
+            out_buf.len() as u32,
+            Some(&mut bytes_returned),
+            None,
+        )
+    } {
+        return Err(e.code().0 as u32 & 0xFFFF);
+    }
+
+    if (bytes_returned as usize) < size_of::<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>() {
+        return Ok(None);
+    }
+
+    // SAFETY: Buffer size verified to cover `STORAGE_TEMPERATURE_DATA_DESCRIPTOR`.
+    let desc = unsafe {
+        out_buf
+            .as_ptr()
+            .cast::<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>()
+            .read_unaligned()
+    };
+    if desc.InfoCount == 0 {
+        return Ok(None);
+    }
+    let raw_temp = desc.TemperatureInfo[0].Temperature;
+    if raw_temp == i16::MAX {
+        return Ok(None);
+    }
+    let temp_c = i32::from(raw_temp);
+    if (-50..=150).contains(&temp_c) {
+        Ok(Some(f64::from(temp_c)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn query_predict_failure(handle: &OwnedWinHandle) -> Result<bool, u32> {
+    let mut out = STORAGE_PREDICT_FAILURE::default();
+    let mut bytes_returned: u32 = 0;
+
+    // SAFETY: `out` is an initialized out-struct for `IOCTL_STORAGE_PREDICT_FAILURE`.
+    let res = unsafe {
+        DeviceIoControl(
+            handle.0,
+            IOCTL_STORAGE_PREDICT_FAILURE,
+            None,
+            0,
+            Some((&raw mut out).cast()),
+            size_of::<STORAGE_PREDICT_FAILURE>() as u32,
+            Some(&mut bytes_returned),
+            None,
+        )
+    };
+
+    match res {
+        Ok(()) => Ok(out.PredictFailure != 0),
+        Err(e) => Err(e.code().0 as u32 & 0xFFFF),
+    }
+}
+
+fn map_ioctl_error_to_status(code: u32) -> ReadingStatus {
+    if code == ERROR_ACCESS_DENIED.0 {
+        ReadingStatus::AccessDenied
+    } else if code == ERROR_INVALID_FUNCTION.0 || code == ERROR_NOT_SUPPORTED.0 {
+        ReadingStatus::HardwareNotSupported
+    } else {
+        ReadingStatus::QueryFailed(format!("Win32 error {code}"))
+    }
+}

@@ -1,0 +1,102 @@
+//! Configuration options for [`crate::HardwareMonitor`].
+
+use std::time::Duration;
+
+/// Controls polling behavior and optional hardware probes in [`crate::HardwareMonitor`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MonitorConfig {
+    /// Minimum time between consecutive full polls in [`crate::HardwareMonitor::read_all`].
+    ///
+    /// When `Some(interval)` is configured and less than `interval` has elapsed since the
+    /// last `read_all()` call, `read_all()` returns the cached snapshot without re-polling OS APIs.
+    /// Defaults to `None` (every call polls live hardware).
+    pub min_refresh_interval: Option<Duration>,
+    /// Whether [`crate::HardwareMonitor::read_all`] and [`crate::HardwareMonitor::system`]
+    /// should enumerate the full running process list.
+    ///
+    /// Process counts are still collected when available; setting this to `true` populates
+    /// `SystemSnapshot::processes`. Defaults to `false` to minimize overhead.
+    pub include_processes: bool,
+    /// Whether to include software/virtual GPU adapters (e.g., Microsoft Basic Render Driver).
+    ///
+    /// Defaults to `false`.
+    pub include_software_gpus: bool,
+    /// Whether to attempt best-effort SMART failure prediction and drive temperature probes.
+    ///
+    /// Note that some storage drivers require elevated privileges for `IOCTL_STORAGE_PREDICT_FAILURE`
+    /// and will report [`crate::ReadingStatus::AccessDenied`] when running unprivileged.
+    /// Defaults to `true`.
+    pub enable_smart_probe: bool,
+    /// Whether to probe documented user-mode thermal interfaces (ACPI Thermal Zones).
+    ///
+    /// Defaults to `true`.
+    pub enable_thermal_probe: bool,
+    /// Whether to load installed GPU vendor telemetry DLLs (AMD ADL/ADLX, NVIDIA NVML).
+    ///
+    /// Never installs or downloads drivers; gracefully degrades when absent. Defaults to `true`.
+    pub enable_vendor_telemetry: bool,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            min_refresh_interval: None,
+            include_processes: false,
+            include_software_gpus: false,
+            enable_smart_probe: true,
+            enable_thermal_probe: true,
+            enable_vendor_telemetry: true,
+        }
+    }
+}
+
+impl MonitorConfig {
+    /// Creates a new [`MonitorConfig`] with default settings.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the minimum refresh interval for cached `read_all()` snapshots.
+    #[must_use]
+    pub fn with_min_refresh_interval(mut self, interval: Option<Duration>) -> Self {
+        self.min_refresh_interval = interval;
+        self
+    }
+
+    /// Configures whether full process enumeration is included in system snapshots.
+    #[must_use]
+    pub fn with_include_processes(mut self, include: bool) -> Self {
+        self.include_processes = include;
+        self
+    }
+
+    /// Configures whether software/virtual GPU adapters are included.
+    #[must_use]
+    pub fn with_include_software_gpus(mut self, include: bool) -> Self {
+        self.include_software_gpus = include;
+        self
+    }
+
+    /// Configures whether SMART health and storage temperature probes are attempted.
+    #[must_use]
+    pub fn with_smart_probe(mut self, enable: bool) -> Self {
+        self.enable_smart_probe = enable;
+        self
+    }
+
+    /// Configures whether ACPI thermal zone probing is attempted.
+    #[must_use]
+    pub fn with_thermal_probe(mut self, enable: bool) -> Self {
+        self.enable_thermal_probe = enable;
+        self
+    }
+
+    /// Configures whether installed GPU vendor telemetry interfaces (AMD ADL/ADLX, NVIDIA NVML) are probed.
+    #[must_use]
+    pub fn with_vendor_telemetry(mut self, enable: bool) -> Self {
+        self.enable_vendor_telemetry = enable;
+        self
+    }
+}

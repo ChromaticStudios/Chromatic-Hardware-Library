@@ -1,0 +1,173 @@
+//! Detailed Phase 1 hardware monitoring report.
+
+use std::thread;
+use std::time::Duration;
+
+use chromatic_hardware::{HardwareMonitor, MonitorConfig, ReadingStatus};
+
+const MIB: f64 = 1024.0 * 1024.0;
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = MonitorConfig::new()
+        .with_include_processes(false)
+        .with_smart_probe(true)
+        .with_thermal_probe(true);
+
+    let mut monitor = HardwareMonitor::with_config(config)?;
+
+    // Prime initial sample, wait 500 ms, then collect full delta snapshot.
+    let _ = monitor.read_all()?;
+    thread::sleep(Duration::from_millis(500));
+    let snap = monitor.read_all()?;
+
+    println!("=== SYSTEM ===");
+    println!(
+        "OS: {} {} (Build {}, {})",
+        snap.system.os.name,
+        snap.system.os.display_version.as_deref().unwrap_or("-"),
+        snap.system.os.build,
+        snap.system.os.architecture
+    );
+    println!("Hostname: {}", snap.system.os.hostname);
+    println!("Uptime: {} s", snap.system.uptime_seconds);
+    println!(
+        "Board: {} / {} (BIOS: {} {})",
+        snap.system.hardware.baseboard_manufacturer.as_deref().unwrap_or("N/A"),
+        snap.system.hardware.baseboard_product.as_deref().unwrap_or("N/A"),
+        snap.system.hardware.bios_vendor.as_deref().unwrap_or("N/A"),
+        snap.system.hardware.bios_version.as_deref().unwrap_or("N/A"),
+    );
+
+    println!("\n=== CPU ===");
+    println!(
+        "{} [{}] — {} physical cores, {} logical processors, {} package(s)",
+        snap.cpu.info.name,
+        snap.cpu.info.vendor,
+        snap.cpu.info.physical_cores,
+        snap.cpu.info.logical_processors,
+        snap.cpu.info.packages
+    );
+    println!(
+        "Total Utilization: {}",
+        snap.cpu
+            .total_utilization_percent
+            .map_or_else(|| "Unavailable".to_owned(), |v| format!("{v:.1}%"))
+    );
+    println!(
+        "Frequency: {} MHz (Max: {} MHz)",
+        snap.cpu
+            .current_frequency_mhz
+            .map_or_else(|| "Unavailable".to_owned(), |v| v.to_string()),
+        snap.cpu
+            .max_frequency_mhz
+            .map_or_else(|| "Unavailable".to_owned(), |v| v.to_string())
+    );
+
+    println!("\n=== MEMORY ===");
+    println!(
+        "Physical RAM: {:.2} GiB used / {:.2} GiB total ({:.1}%)",
+        snap.memory.used_physical_bytes as f64 / GIB,
+        snap.memory.total_physical_bytes as f64 / GIB,
+        snap.memory.utilization_percent
+    );
+    println!(
+        "Available RAM: {:.2} GiB",
+        snap.memory.available_physical_bytes as f64 / GIB
+    );
+
+    println!("\n=== GPU ===");
+    for gpu in &snap.gpu.adapters {
+        println!(
+            "GPU {}: {} (Vendor 0x{:04X}, Device 0x{:04X})",
+            gpu.index, gpu.name, gpu.vendor_id, gpu.device_id
+        );
+        println!(
+            "  Utilization: {}",
+            gpu.utilization_percent
+                .map_or_else(|| "Unavailable".to_owned(), |v| format!("{v:.1}%"))
+        );
+        println!(
+            "  Global Dedicated VRAM: {} / {:.0} MiB",
+            gpu.dedicated_vram_used_bytes
+                .map_or_else(|| "Unavailable".to_owned(), |v| format!("{:.0} MiB", v as f64 / MIB)),
+            gpu.dedicated_vram_total_bytes as f64 / MIB
+        );
+        println!(
+            "  Global Shared Memory: {} / {:.0} MiB",
+            gpu.shared_memory_used_bytes
+                .map_or_else(|| "Unavailable".to_owned(), |v| format!("{:.0} MiB", v as f64 / MIB)),
+            gpu.shared_memory_total_bytes as f64 / MIB
+        );
+        println!(
+            "  Current-Process VRAM/Shared: {} / {}",
+            gpu.process_dedicated_vram_used_bytes
+                .map_or_else(|| "Unavailable".to_owned(), |v| format!("{:.0} MiB", v as f64 / MIB)),
+            gpu.process_shared_memory_used_bytes
+                .map_or_else(|| "Unavailable".to_owned(), |v| format!("{:.0} MiB", v as f64 / MIB)),
+        );
+        println!(
+            "  Temp: {} | Hotspot: {} | Mem Temp: {} | Fan: {} / {}",
+            gpu.temperature_celsius
+                .map_or_else(|| "N/A".to_owned(), |v| format!("{v:.1} °C")),
+            gpu.hotspot_temperature_celsius
+                .map_or_else(|| "N/A".to_owned(), |v| format!("{v:.1} °C")),
+            gpu.memory_temperature_celsius
+                .map_or_else(|| "N/A".to_owned(), |v| format!("{v:.1} °C")),
+            gpu.fan_speed_rpm
+                .map_or_else(|| "N/A".to_owned(), |v| format!("{v} RPM")),
+            gpu.fan_speed_percent
+                .map_or_else(|| "N/A".to_owned(), |v| format!("{v:.0}%")),
+        );
+        println!(
+            "  Clocks: Core {} / Mem {} | Power: {}",
+            gpu.core_clock_mhz
+                .map_or_else(|| "N/A".to_owned(), |v| format!("{v} MHz")),
+            gpu.memory_clock_mhz
+                .map_or_else(|| "N/A".to_owned(), |v| format!("{v} MHz")),
+            gpu.power_watts
+                .map_or_else(|| "N/A".to_owned(), |v| format!("{v:.1} W")),
+        );
+    }
+
+    println!("\n=== STORAGE ===");
+    for disk in &snap.storage.physical_disks {
+        println!(
+            "Disk {}: {} [{}] — {} (PredictFailure: {:?} [{}], Temp: {:?} [{}])",
+            disk.index,
+            disk.model,
+            disk.bus_type,
+            disk.capacity_bytes
+                .map_or_else(|| "Unknown size".to_owned(), |b| format!("{:.1} GiB", b as f64 / GIB)),
+            disk.health.predict_failure,
+            disk.health.predict_failure_status,
+            disk.health.temperature_celsius,
+            disk.health.temperature_status
+        );
+    }
+    for vol in &snap.storage.volumes {
+        println!(
+            "Volume {} ({}, {}): {:.1} GiB free / {:.1} GiB total ({:.1}% used)",
+            vol.mount_point,
+            vol.filesystem,
+            vol.drive_type,
+            vol.free_bytes as f64 / GIB,
+            vol.total_bytes as f64 / GIB,
+            vol.utilization_percent
+        );
+    }
+
+    println!("\n=== THERMAL ===");
+    for sensor in &snap.thermal.sensors {
+        println!("{} -> {:?} ({})", sensor.name, sensor.value, sensor.status);
+    }
+
+    println!("\n=== EXPLICITLY UNSUPPORTED / UNAVAILABLE SENSORS ===");
+    for sensor in &snap.sensors {
+        if sensor.status != ReadingStatus::Ok {
+            println!("[{}] {} -> {}", sensor.id, sensor.name, sensor.status);
+        }
+    }
+
+    Ok(())
+}

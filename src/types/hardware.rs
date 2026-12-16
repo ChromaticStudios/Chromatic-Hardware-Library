@@ -1,0 +1,347 @@
+//! Strongly typed hardware snapshots returned by [`crate::HardwareMonitor`].
+
+use std::time::SystemTime;
+
+use super::sensor::{ReadingStatus, SensorReading};
+
+/// Type of processor cache reported by the operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CacheType {
+    Unified,
+    Instruction,
+    Data,
+    Trace,
+    Unknown,
+}
+
+/// CPU cache level metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CacheInfo {
+    /// Cache level (1, 2, 3, etc.).
+    pub level: u8,
+    /// Cache size in bytes.
+    pub size_bytes: u64,
+    /// Cache kind.
+    pub cache_type: CacheType,
+    /// Number of instances at this level/type across the system.
+    pub count: u32,
+}
+
+/// Static processor identification and topology metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CpuInfo {
+    /// Processor brand string (e.g., `"12th Gen Intel(R) Core(TM) i5-12600KF"`).
+    pub name: String,
+    /// Processor vendor ID (e.g., `"GenuineIntel"`, `"AuthenticAMD"`).
+    pub vendor: String,
+    /// Total physical cores across all packages.
+    pub physical_cores: u32,
+    /// Total logical processors (hardware threads).
+    pub logical_processors: u32,
+    /// Physical processor packages (sockets).
+    pub packages: u32,
+    /// Aggregated cache hierarchy information.
+    pub caches: Vec<CacheInfo>,
+    /// Distinct core efficiency classes (useful on hybrid architectures such as P-core/E-core CPUs).
+    pub efficiency_classes: Vec<u8>,
+}
+
+/// CPU telemetry snapshot.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CpuSnapshot {
+    /// Static identification and topology.
+    pub info: CpuInfo,
+    /// Total CPU utilization percentage (`0.0..=100.0`), `None` on initial sample before delta.
+    pub total_utilization_percent: Option<f64>,
+    /// Per-logical-processor utilization percentages when available.
+    pub per_core_utilization_percent: Vec<Option<f64>>,
+    /// Current OS-reported CPU frequency in MHz (average across logical processors).
+    ///
+    /// Note: Windows `CallNtPowerInformation(ProcessorInformation)` often reports nominal/base
+    /// frequency under hardware-managed P-states (HWP) rather than live per-core turbo clocks.
+    pub current_frequency_mhz: Option<u32>,
+    /// Nominal maximum frequency in MHz reported by OS power tables.
+    pub max_frequency_mhz: Option<u32>,
+    /// Per-logical-processor OS-reported frequency in MHz (subject to HWP nominal reporting).
+    pub per_core_frequency_mhz: Vec<u32>,
+    /// Individual sensor readings for this CPU snapshot.
+    pub sensors: Vec<SensorReading>,
+}
+
+/// System physical and virtual memory snapshot.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MemorySnapshot {
+    /// Total installed physical RAM in bytes.
+    pub total_physical_bytes: u64,
+    /// Available physical RAM in bytes.
+    pub available_physical_bytes: u64,
+    /// Used physical RAM in bytes (`total - available`).
+    pub used_physical_bytes: u64,
+    /// Physical RAM utilization percentage (`0.0..=100.0`).
+    pub utilization_percent: f64,
+    /// Total pagefile commit limit in bytes (from `GlobalMemoryStatusEx`).
+    pub total_pagefile_bytes: u64,
+    /// Available pagefile bytes.
+    pub available_pagefile_bytes: u64,
+    /// Total virtual address space bytes.
+    pub total_virtual_bytes: u64,
+    /// Available virtual address space bytes.
+    pub available_virtual_bytes: u64,
+    /// System commit total in bytes (from `GetPerformanceInfo`), if available.
+    pub commit_total_bytes: Option<u64>,
+    /// System commit limit in bytes (from `GetPerformanceInfo`), if available.
+    pub commit_limit_bytes: Option<u64>,
+    /// Individual memory sensor readings.
+    pub sensors: Vec<SensorReading>,
+}
+
+/// Per-engine utilization breakdown for a GPU adapter (e.g., `3D`, `Copy`, `VideoDecode`).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct GpuEngineUtilization {
+    /// Engine name parsed from the OS counter instance (e.g., `"3D"`, `"Copy"`, `"VideoDecode"`).
+    pub engine_name: String,
+    /// Utilization percentage (`0.0..=100.0`).
+    pub utilization_percent: f64,
+}
+
+/// Telemetry for a single detected GPU adapter.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct GpuAdapterInfo {
+    /// Zero-based adapter index within the snapshot.
+    pub index: u32,
+    /// Adapter description/name.
+    pub name: String,
+    /// PCI vendor ID.
+    pub vendor_id: u32,
+    /// PCI device ID.
+    pub device_id: u32,
+    /// Windows adapter LUID packed into `u64` (`((high as u32 as u64) << 32) | (low as u64)`).
+    pub luid: u64,
+    /// True if the adapter is a software/virtual renderer (e.g., WARP / Microsoft Basic Render Driver).
+    pub is_software: bool,
+    /// Total dedicated video memory in bytes.
+    pub dedicated_vram_total_bytes: u64,
+    /// Global dedicated video memory used across all processes in bytes (WDDM PDH).
+    pub dedicated_vram_used_bytes: Option<u64>,
+    /// Total shared system GPU memory in bytes.
+    pub shared_memory_total_bytes: u64,
+    /// Global shared system GPU memory used across all processes in bytes (WDDM PDH).
+    pub shared_memory_used_bytes: Option<u64>,
+    /// Current-process dedicated video memory usage in bytes (DXGI `QueryVideoMemoryInfo`).
+    pub process_dedicated_vram_used_bytes: Option<u64>,
+    /// Current-process shared system GPU memory usage in bytes (DXGI `QueryVideoMemoryInfo`).
+    pub process_shared_memory_used_bytes: Option<u64>,
+    /// Aggregate adapter utilization percentage (max across active engines), if available.
+    pub utilization_percent: Option<f64>,
+    /// Per-engine utilization breakdown.
+    pub engines: Vec<GpuEngineUtilization>,
+    /// GPU core/edge temperature in Celsius (Phase 2 vendor telemetry).
+    pub temperature_celsius: Option<f64>,
+    /// GPU hotspot/junction temperature in Celsius when supported.
+    pub hotspot_temperature_celsius: Option<f64>,
+    /// GPU VRAM/memory temperature in Celsius when supported.
+    pub memory_temperature_celsius: Option<f64>,
+    /// GPU fan speed in RPM when supported.
+    pub fan_speed_rpm: Option<u32>,
+    /// GPU fan speed as a percentage (`0.0..=100.0`) when supported.
+    pub fan_speed_percent: Option<f64>,
+    /// Current GPU graphics/core clock in MHz when supported.
+    pub core_clock_mhz: Option<u32>,
+    /// Current GPU memory clock in MHz when supported.
+    pub memory_clock_mhz: Option<u32>,
+    /// Current GPU power draw in Watts when supported.
+    pub power_watts: Option<f64>,
+}
+
+/// GPU telemetry snapshot across all detected adapters.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct GpuSnapshot {
+    /// Detected GPU adapters.
+    pub adapters: Vec<GpuAdapterInfo>,
+    /// Individual GPU sensor readings.
+    pub sensors: Vec<SensorReading>,
+}
+
+/// SMART failure-prediction and storage temperature summary for a physical disk.
+///
+/// Note: Phase 1 queries Windows `IOCTL_STORAGE_PREDICT_FAILURE` (failure prediction flag only,
+/// not full SMART attribute tables) and `StorageDeviceTemperatureProperty` independently.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DiskHealthInfo {
+    /// `Some(true)` if storage driver predicts imminent failure, `Some(false)` if no failure predicted,
+    /// `None` if unsupported or inaccessible.
+    pub predict_failure: Option<bool>,
+    /// Drive temperature in Celsius if exposed via `StorageDeviceTemperatureProperty`.
+    pub temperature_celsius: Option<f64>,
+    /// Status of the SMART failure-prediction query (`IOCTL_STORAGE_PREDICT_FAILURE`).
+    pub predict_failure_status: ReadingStatus,
+    /// Status of the storage temperature query (`StorageDeviceTemperatureProperty`).
+    pub temperature_status: ReadingStatus,
+    /// Mirrors [`Self::predict_failure_status`] (never `Ok` unless `predict_failure` succeeded).
+    pub status: ReadingStatus,
+}
+
+/// Physical storage device information.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PhysicalDiskInfo {
+    /// Physical drive number (e.g., `0` for `\\.\PhysicalDrive0`).
+    pub index: u32,
+    /// OS device path.
+    pub device_path: String,
+    /// Model / product ID string.
+    pub model: String,
+    /// Vendor string, if reported.
+    pub vendor: Option<String>,
+    /// Serial number, if reported.
+    pub serial: Option<String>,
+    /// Firmware revision string, if reported.
+    pub firmware: Option<String>,
+    /// Storage bus type (e.g., `"NVMe"`, `"SATA"`, `"USB"`).
+    pub bus_type: String,
+    /// Disk capacity in bytes, if accessible.
+    pub capacity_bytes: Option<u64>,
+    /// Best-effort health and SMART probe results.
+    pub health: DiskHealthInfo,
+}
+
+/// Logical mounted volume/partition information.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LogicalVolumeInfo {
+    /// Mount point (e.g., `"C:\\"`).
+    pub mount_point: String,
+    /// Volume label.
+    pub label: String,
+    /// Filesystem name (e.g., `"NTFS"`, `"FAT32"`, `"exFAT"`).
+    pub filesystem: String,
+    /// Drive classification (e.g., `"Fixed"`, `"Removable"`, `"Network"`).
+    pub drive_type: String,
+    /// Total volume capacity in bytes.
+    pub total_bytes: u64,
+    /// Free bytes available to the caller.
+    pub free_bytes: u64,
+    /// Used bytes (`total - free`).
+    pub used_bytes: u64,
+    /// Space utilization percentage (`0.0..=100.0`).
+    pub utilization_percent: f64,
+}
+
+/// Storage telemetry snapshot.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct StorageSnapshot {
+    /// Physical disks discovered via documented storage interfaces.
+    pub physical_disks: Vec<PhysicalDiskInfo>,
+    /// Mounted logical volumes.
+    pub volumes: Vec<LogicalVolumeInfo>,
+    /// Individual storage sensor readings.
+    pub sensors: Vec<SensorReading>,
+}
+
+/// Operating system identification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct OsInfo {
+    /// Normalized OS product name (e.g., `"Windows 11 Pro"`).
+    pub name: String,
+    /// OS display version (e.g., `"24H2"`), if available.
+    pub display_version: Option<String>,
+    /// OS build number (e.g., `"26100"` or `"26100.2314"`).
+    pub build: String,
+    /// CPU architecture string (e.g., `"x86_64"`, `"aarch64"`).
+    pub architecture: String,
+    /// Machine hostname.
+    pub hostname: String,
+}
+
+/// System hardware / firmware identity from SMBIOS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct HardwareIdentity {
+    /// System manufacturer (SMBIOS Type 1), if exposed.
+    pub system_manufacturer: Option<String>,
+    /// System product/model name (SMBIOS Type 1), if exposed.
+    pub system_product: Option<String>,
+    /// Motherboard manufacturer (SMBIOS Type 2), if exposed.
+    pub baseboard_manufacturer: Option<String>,
+    /// Motherboard product name (SMBIOS Type 2), if exposed.
+    pub baseboard_product: Option<String>,
+    /// BIOS vendor (SMBIOS Type 0), if exposed.
+    pub bios_vendor: Option<String>,
+    /// BIOS version (SMBIOS Type 0), if exposed.
+    pub bios_version: Option<String>,
+}
+
+/// Summary of an active OS process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ProcessInfo {
+    /// Process identifier (PID).
+    pub pid: u32,
+    /// Parent process identifier.
+    pub parent_pid: u32,
+    /// Executable name.
+    pub name: String,
+    /// Thread count.
+    pub thread_count: u32,
+    /// Working set memory in bytes if accessible without elevation.
+    pub memory_bytes: Option<u64>,
+}
+
+/// General system snapshot.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SystemSnapshot {
+    /// Operating system metadata.
+    pub os: OsInfo,
+    /// Firmware and board identification.
+    pub hardware: HardwareIdentity,
+    /// Seconds elapsed since last boot.
+    pub uptime_seconds: u64,
+    /// Number of active processes, if enumerated.
+    pub process_count: Option<u32>,
+    /// Detailed process list when [`crate::MonitorConfig::include_processes`] is enabled.
+    pub processes: Option<Vec<ProcessInfo>>,
+    /// Individual system sensor readings.
+    pub sensors: Vec<SensorReading>,
+}
+
+/// Thermal telemetry snapshot.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ThermalSnapshot {
+    /// Thermal readings (ACPI thermal zones when exposed, or explicit unavailability records).
+    pub sensors: Vec<SensorReading>,
+}
+
+/// Complete snapshot across all hardware monitoring categories.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct HardwareSnapshot {
+    /// Snapshot capture timestamp.
+    pub timestamp: SystemTime,
+    /// CPU telemetry.
+    pub cpu: CpuSnapshot,
+    /// Physical and virtual memory telemetry.
+    pub memory: MemorySnapshot,
+    /// GPU telemetry.
+    pub gpu: GpuSnapshot,
+    /// Storage device and volume telemetry.
+    pub storage: StorageSnapshot,
+    /// System and OS telemetry.
+    pub system: SystemSnapshot,
+    /// Thermal telemetry.
+    pub thermal: ThermalSnapshot,
+    /// Flattened list of all sensor readings across every category.
+    pub sensors: Vec<SensorReading>,
+}

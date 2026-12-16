@@ -1,0 +1,620 @@
+//! Windows GPU provider: DXGI adapter enumeration + WDDM PDH GPU memory/engine counters.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
+    DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+    DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter1, IDXGIAdapter3, IDXGIFactory1,
+};
+use windows::core::Interface;
+
+use crate::error::ChlError;
+use crate::providers::GpuProvider;
+use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
+use crate::providers::windows::vendor::amd::AmdVendorProvider;
+use crate::providers::windows::vendor::nvidia::NvidiaVendorProvider;
+use crate::providers::windows::vendor::{
+    VendorGpuBackend, VendorGpuTelemetry, take_matching_vendor_telemetry,
+};
+use crate::sensors::gpu as gpu_sensors;
+use crate::types::{
+    DataSource, GpuAdapterInfo, GpuEngineUtilization, GpuSnapshot, HardwareCategory, ReadingStatus,
+    SensorReading, SensorUnit, SensorValue,
+};
+
+struct StaticAdapter {
+    adapter: IDXGIAdapter1,
+    name: String,
+    vendor_id: u32,
+    device_id: u32,
+    luid: u64,
+    is_software: bool,
+    dedicated_vram_total_bytes: u64,
+    shared_memory_total_bytes: u64,
+}
+
+/// Native Windows GPU monitoring provider using DXGI, WDDM PDH counters, and optional vendor DLLs.
+pub struct WindowsGpuProvider {
+    adapters: Vec<StaticAdapter>,
+    pdh: Option<PdhQuery>,
+    dedicated_counter: Option<PdhCounter>,
+    shared_counter: Option<PdhCounter>,
+    engine_counter: Option<PdhCounter>,
+    amd_backend: Option<Box<dyn VendorGpuBackend>>,
+    nvidia_backend: Option<Box<dyn VendorGpuBackend>>,
+}
+
+// SAFETY: `IDXGIAdapter1` COM pointers in `StaticAdapter` are free-threaded / apartment-safe
+// when accessed exclusively via `&mut self` inside `WindowsGpuProvider`.
+unsafe impl Send for WindowsGpuProvider {}
+
+impl WindowsGpuProvider {
+    /// Enumerates DXGI adapters, registers WDDM PDH GPU counters, and initializes optional vendor backends.
+    pub fn new(include_software_gpus: bool, enable_vendor_telemetry: bool) -> Result<Self, ChlError> {
+        let adapters = enumerate_dxgi_adapters(include_software_gpus)?;
+
+        let (pdh, dedicated_counter, shared_counter, engine_counter) = match PdhQuery::open() {
+            Ok(mut q) => {
+                let ded = q
+                    .add_english_counter(r"\GPU Adapter Memory(*)\Dedicated Usage")
+                    .ok();
+                let shr = q
+                    .add_english_counter(r"\GPU Adapter Memory(*)\Shared Usage")
+                    .ok();
+                let eng = q
+                    .add_english_counter(r"\GPU Engine(*)\Utilization Percentage")
+                    .ok();
+                if ded.is_some() || shr.is_some() || eng.is_some() {
+                    let _ = q.collect();
+                    (Some(q), ded, shr, eng)
+                } else {
+                    (None, None, None, None)
+                }
+            }
+            Err(_) => (None, None, None, None),
+        };
+
+        let amd_backend: Option<Box<dyn VendorGpuBackend>> =
+            enable_vendor_telemetry.then(|| Box::new(AmdVendorProvider::new()) as _);
+        let nvidia_backend: Option<Box<dyn VendorGpuBackend>> =
+            enable_vendor_telemetry.then(|| Box::new(NvidiaVendorProvider::new()) as _);
+
+        Ok(Self {
+            adapters,
+            pdh,
+            dedicated_counter,
+            shared_counter,
+            engine_counter,
+            amd_backend,
+            nvidia_backend,
+        })
+    }
+}
+
+impl GpuProvider for WindowsGpuProvider {
+    fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
+        let mut pdh_dedicated: HashMap<u64, u64> = HashMap::new();
+        let mut pdh_shared: HashMap<u64, u64> = HashMap::new();
+        let mut pdh_engines: HashMap<u64, BTreeMap<String, f64>> = HashMap::new();
+        let mut engine_rate_ready = false;
+
+        if let Some(pdh) = self.pdh.as_mut()
+            && pdh.collect().is_ok()
+        {
+            if let Some(counter) = self.dedicated_counter
+                && let Ok(items) = pdh.read_double_array(counter)
+            {
+                for item in items {
+                    if let Some(luid) = parse_pdh_luid(&item.instance_name) {
+                        *pdh_dedicated.entry(luid).or_insert(0) += item.value.max(0.0) as u64;
+                    }
+                }
+            }
+
+            if let Some(counter) = self.shared_counter
+                && let Ok(items) = pdh.read_double_array(counter)
+            {
+                for item in items {
+                    if let Some(luid) = parse_pdh_luid(&item.instance_name) {
+                        *pdh_shared.entry(luid).or_insert(0) += item.value.max(0.0) as u64;
+                    }
+                }
+            }
+
+            if pdh.samples_collected() >= 2
+                && let Some(counter) = self.engine_counter
+                && let Ok(items) = pdh.read_double_array(counter)
+            {
+                engine_rate_ready = true;
+                for item in items {
+                    if let Some((luid, eng_type)) = parse_pdh_gpu_engine_instance(&item.instance_name)
+                    {
+                        let entry = pdh_engines
+                            .entry(luid)
+                            .or_default()
+                            .entry(eng_type)
+                            .or_insert(0.0);
+                        *entry += item.value.max(0.0);
+                    }
+                }
+            }
+        }
+
+        let mut vendor_entries = Vec::new();
+        let mut amd_backend_status = ReadingStatus::Unavailable;
+        if let Some(amd) = self.amd_backend.as_mut() {
+            match amd.read_adapters() {
+                Ok(list) => {
+                    amd_backend_status = ReadingStatus::Ok;
+                    vendor_entries.extend(list);
+                }
+                Err(st) => amd_backend_status = st,
+            }
+        }
+        let mut nvidia_backend_status = ReadingStatus::Unavailable;
+        if let Some(nv) = self.nvidia_backend.as_mut() {
+            match nv.read_adapters() {
+                Ok(list) => {
+                    nvidia_backend_status = ReadingStatus::Ok;
+                    vendor_entries.extend(list);
+                }
+                Err(st) => nvidia_backend_status = st,
+            }
+        }
+
+        // Match adapters with active WDDM PDH presence first so virtual display clones do not steal
+        // physical hardware telemetry.
+        let mut matched_vendor: Vec<Option<VendorGpuTelemetry>> = vec![None; self.adapters.len()];
+        let pdh_flags: Vec<bool> = self
+            .adapters
+            .iter()
+            .map(|item| {
+                pdh_dedicated.contains_key(&item.luid)
+                    || pdh_shared.contains_key(&item.luid)
+                    || pdh_engines.contains_key(&item.luid)
+            })
+            .collect();
+
+        for (idx, item) in self.adapters.iter().enumerate() {
+            if pdh_flags[idx] && !item.is_software {
+                matched_vendor[idx] = take_matching_vendor_telemetry(
+                    &mut vendor_entries,
+                    item.vendor_id,
+                    item.device_id,
+                    &item.name,
+                );
+            }
+        }
+        for (idx, item) in self.adapters.iter().enumerate() {
+            if matched_vendor[idx].is_none() && !item.is_software {
+                matched_vendor[idx] = take_matching_vendor_telemetry(
+                    &mut vendor_entries,
+                    item.vendor_id,
+                    item.device_id,
+                    &item.name,
+                );
+            }
+        }
+
+        let mut adapter_infos = Vec::with_capacity(self.adapters.len());
+        let mut sensors = Vec::new();
+
+        for (idx, item) in self.adapters.iter().enumerate() {
+            let index = idx as u32;
+            let vendor = matched_vendor[idx].take();
+            let luid_in_pdh = pdh_flags[idx];
+
+            // Global adapter memory across all processes comes exclusively from WDDM PDH.
+            let dedicated_used = pdh_dedicated.get(&item.luid).copied();
+            let shared_used = pdh_shared.get(&item.luid).copied();
+
+            // Current-process memory comes from DXGI `IDXGIAdapter3::QueryVideoMemoryInfo`.
+            let (process_dedicated_used, process_shared_used) = query_dxgi_vram(&item.adapter);
+
+            let engines: Vec<GpuEngineUtilization> = pdh_engines
+                .get(&item.luid)
+                .map(|map| {
+                    map.iter()
+                        .map(|(engine_name, &val)| GpuEngineUtilization {
+                            engine_name: engine_name.clone(),
+                            utilization_percent: val.clamp(0.0, 100.0),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let pdh_utilization = if !engines.is_empty() {
+                engines
+                    .iter()
+                    .map(|e| e.utilization_percent)
+                    .reduce(f64::max)
+            } else if engine_rate_ready && luid_in_pdh {
+                // Rate counter was ready and WDDM PDH tracks this LUID with 0 active engine samples.
+                Some(0.0)
+            } else {
+                None
+            };
+
+            // Never overwrite valid Phase 1 PDH global utilization with vendor metrics.
+            let (utilization_percent, util_source) = match pdh_utilization {
+                Some(v) => (Some(v), DataSource::Pdh),
+                None => match vendor.as_ref().and_then(|v| v.utilization_percent) {
+                    Some(v) => (Some(v), vendor.as_ref().map_or(DataSource::Unknown, |x| x.source)),
+                    None => (None, DataSource::Pdh),
+                },
+            };
+
+            match utilization_percent {
+                Some(pct) => sensors.push(SensorReading::ok(
+                    gpu_sensors::utilization_id(index),
+                    format!("GPU {index} ({}) Utilization", item.name),
+                    HardwareCategory::Gpu,
+                    SensorValue::Float(pct),
+                    SensorUnit::Percent,
+                    util_source,
+                )),
+                None => sensors.push(SensorReading::unavailable(
+                    gpu_sensors::utilization_id(index),
+                    format!("GPU {index} ({}) Utilization", item.name),
+                    HardwareCategory::Gpu,
+                    SensorUnit::Percent,
+                    util_source,
+                )),
+            }
+
+            for eng in &engines {
+                sensors.push(SensorReading::ok(
+                    gpu_sensors::engine_utilization_id(index, &eng.engine_name),
+                    format!("GPU {index} Engine {} Utilization", eng.engine_name),
+                    HardwareCategory::Gpu,
+                    SensorValue::Float(eng.utilization_percent),
+                    SensorUnit::Percent,
+                    DataSource::Pdh,
+                ));
+            }
+
+            sensors.push(SensorReading::ok(
+                gpu_sensors::vram_total_id(index),
+                format!("GPU {index} Dedicated VRAM Total"),
+                HardwareCategory::Gpu,
+                SensorValue::Unsigned(item.dedicated_vram_total_bytes),
+                SensorUnit::Bytes,
+                DataSource::Dxgi,
+            ));
+            sensors.push(gpu_sensors::bytes_reading(
+                gpu_sensors::vram_used_id(index),
+                format!("GPU {index} Dedicated VRAM Used (Global)"),
+                dedicated_used,
+                DataSource::Pdh,
+            ));
+            sensors.push(SensorReading::ok(
+                gpu_sensors::shared_total_id(index),
+                format!("GPU {index} Shared Memory Total"),
+                HardwareCategory::Gpu,
+                SensorValue::Unsigned(item.shared_memory_total_bytes),
+                SensorUnit::Bytes,
+                DataSource::Dxgi,
+            ));
+            sensors.push(gpu_sensors::bytes_reading(
+                gpu_sensors::shared_used_id(index),
+                format!("GPU {index} Shared Memory Used (Global)"),
+                shared_used,
+                DataSource::Pdh,
+            ));
+            sensors.push(gpu_sensors::bytes_reading(
+                gpu_sensors::process_vram_used_id(index),
+                format!("GPU {index} Current-Process Dedicated VRAM Used"),
+                process_dedicated_used,
+                DataSource::Dxgi,
+            ));
+            sensors.push(gpu_sensors::bytes_reading(
+                gpu_sensors::process_shared_used_id(index),
+                format!("GPU {index} Current-Process Shared Memory Used"),
+                process_shared_used,
+                DataSource::Dxgi,
+            ));
+
+            let default_vendor_source = match item.vendor_id {
+                0x1002 => DataSource::AmdAdl,
+                0x10DE => DataSource::NvidiaNvml,
+                _ => DataSource::Dxgi,
+            };
+            let fallback_status = match item.vendor_id {
+                0x1002 if !amd_backend_status.is_ok() => amd_backend_status.clone(),
+                0x10DE if !nvidia_backend_status.is_ok() => nvidia_backend_status.clone(),
+                _ => ReadingStatus::Unsupported,
+            };
+
+            let v_src = vendor.as_ref().map_or(default_vendor_source, |v| v.source);
+
+            let (
+                temperature_celsius,
+                hotspot_temperature_celsius,
+                memory_temperature_celsius,
+                fan_speed_rpm,
+                fan_speed_percent,
+                core_clock_mhz,
+                memory_clock_mhz,
+                power_watts,
+            ) = if let Some(v) = &vendor {
+                sensors.push(vendor_float_sensor(
+                    gpu_sensors::temperature_id(index),
+                    format!("GPU {index} Temperature"),
+                    v.temperature_celsius,
+                    &v.temperature_status,
+                    SensorUnit::Celsius,
+                    v_src,
+                ));
+                sensors.push(vendor_float_sensor(
+                    gpu_sensors::hotspot_temperature_id(index),
+                    format!("GPU {index} Hotspot Temperature"),
+                    v.hotspot_temperature_celsius,
+                    &v.hotspot_temperature_status,
+                    SensorUnit::Celsius,
+                    v_src,
+                ));
+                sensors.push(vendor_float_sensor(
+                    gpu_sensors::memory_temperature_id(index),
+                    format!("GPU {index} Memory Temperature"),
+                    v.memory_temperature_celsius,
+                    &v.memory_temperature_status,
+                    SensorUnit::Celsius,
+                    v_src,
+                ));
+                sensors.push(vendor_u32_sensor(
+                    gpu_sensors::fan_rpm_id(index),
+                    format!("GPU {index} Fan Speed"),
+                    v.fan_speed_rpm,
+                    &v.fan_speed_rpm_status,
+                    SensorUnit::Rpm,
+                    v_src,
+                ));
+                sensors.push(vendor_float_sensor(
+                    gpu_sensors::fan_percent_id(index),
+                    format!("GPU {index} Fan Duty"),
+                    v.fan_speed_percent,
+                    &v.fan_speed_percent_status,
+                    SensorUnit::Percent,
+                    v_src,
+                ));
+                sensors.push(vendor_u32_sensor(
+                    gpu_sensors::core_clock_id(index),
+                    format!("GPU {index} Core Clock"),
+                    v.core_clock_mhz,
+                    &v.core_clock_status,
+                    SensorUnit::Megahertz,
+                    v_src,
+                ));
+                sensors.push(vendor_u32_sensor(
+                    gpu_sensors::memory_clock_id(index),
+                    format!("GPU {index} Memory Clock"),
+                    v.memory_clock_mhz,
+                    &v.memory_clock_status,
+                    SensorUnit::Megahertz,
+                    v_src,
+                ));
+                sensors.push(vendor_float_sensor(
+                    gpu_sensors::power_id(index),
+                    format!("GPU {index} Power Draw"),
+                    v.power_watts,
+                    &v.power_status,
+                    SensorUnit::Watts,
+                    v_src,
+                ));
+
+                (
+                    v.temperature_celsius,
+                    v.hotspot_temperature_celsius,
+                    v.memory_temperature_celsius,
+                    v.fan_speed_rpm,
+                    v.fan_speed_percent,
+                    v.core_clock_mhz,
+                    v.memory_clock_mhz,
+                    v.power_watts,
+                )
+            } else {
+                for (id, label, unit) in [
+                    (gpu_sensors::temperature_id(index), format!("GPU {index} Temperature"), SensorUnit::Celsius),
+                    (gpu_sensors::hotspot_temperature_id(index), format!("GPU {index} Hotspot Temperature"), SensorUnit::Celsius),
+                    (gpu_sensors::memory_temperature_id(index), format!("GPU {index} Memory Temperature"), SensorUnit::Celsius),
+                    (gpu_sensors::fan_rpm_id(index), format!("GPU {index} Fan Speed"), SensorUnit::Rpm),
+                    (gpu_sensors::fan_percent_id(index), format!("GPU {index} Fan Duty"), SensorUnit::Percent),
+                    (gpu_sensors::core_clock_id(index), format!("GPU {index} Core Clock"), SensorUnit::Megahertz),
+                    (gpu_sensors::memory_clock_id(index), format!("GPU {index} Memory Clock"), SensorUnit::Megahertz),
+                    (gpu_sensors::power_id(index), format!("GPU {index} Power Draw"), SensorUnit::Watts),
+                ] {
+                    sensors.push(vendor_float_sensor(id, label, None, &fallback_status, unit, v_src));
+                }
+                (None, None, None, None, None, None, None, None)
+            };
+
+            adapter_infos.push(GpuAdapterInfo {
+                index,
+                name: item.name.clone(),
+                vendor_id: item.vendor_id,
+                device_id: item.device_id,
+                luid: item.luid,
+                is_software: item.is_software,
+                dedicated_vram_total_bytes: item.dedicated_vram_total_bytes,
+                dedicated_vram_used_bytes: dedicated_used,
+                shared_memory_total_bytes: item.shared_memory_total_bytes,
+                shared_memory_used_bytes: shared_used,
+                process_dedicated_vram_used_bytes: process_dedicated_used,
+                process_shared_memory_used_bytes: process_shared_used,
+                utilization_percent,
+                engines,
+                temperature_celsius,
+                hotspot_temperature_celsius,
+                memory_temperature_celsius,
+                fan_speed_rpm,
+                fan_speed_percent,
+                core_clock_mhz,
+                memory_clock_mhz,
+                power_watts,
+            });
+        }
+
+        Ok(GpuSnapshot {
+            adapters: adapter_infos,
+            sensors,
+        })
+    }
+}
+
+fn vendor_float_sensor(
+    id: String,
+    name: String,
+    val: Option<f64>,
+    status: &ReadingStatus,
+    unit: SensorUnit,
+    source: DataSource,
+) -> SensorReading {
+    match (val, status) {
+        (Some(v), ReadingStatus::Ok) => {
+            SensorReading::ok(id, name, HardwareCategory::Gpu, SensorValue::Float(v), unit, source)
+        }
+        (_, ReadingStatus::Unsupported) => {
+            SensorReading::unsupported(id, name, HardwareCategory::Gpu, unit, source)
+        }
+        (_, ReadingStatus::AccessDenied) => {
+            SensorReading::access_denied(id, name, HardwareCategory::Gpu, unit, source)
+        }
+        (_, ReadingStatus::HardwareNotSupported) => {
+            SensorReading::hardware_not_supported(id, name, HardwareCategory::Gpu, unit, source)
+        }
+        (_, ReadingStatus::InitializationFailed(msg)) => {
+            SensorReading::initialization_failed(id, name, HardwareCategory::Gpu, unit, source, msg.clone())
+        }
+        (_, ReadingStatus::QueryFailed(msg)) => {
+            SensorReading::query_failed(id, name, HardwareCategory::Gpu, unit, source, msg.clone())
+        }
+        _ => SensorReading::unavailable(id, name, HardwareCategory::Gpu, unit, source),
+    }
+}
+
+fn vendor_u32_sensor(
+    id: String,
+    name: String,
+    val: Option<u32>,
+    status: &ReadingStatus,
+    unit: SensorUnit,
+    source: DataSource,
+) -> SensorReading {
+    match (val, status) {
+        (Some(v), ReadingStatus::Ok) => SensorReading::ok(
+            id,
+            name,
+            HardwareCategory::Gpu,
+            SensorValue::Unsigned(u64::from(v)),
+            unit,
+            source,
+        ),
+        _ => vendor_float_sensor(id, name, None, status, unit, source),
+    }
+}
+
+fn enumerate_dxgi_adapters(include_software: bool) -> Result<Vec<StaticAdapter>, ChlError> {
+    // SAFETY: `CreateDXGIFactory1` creates a standard user-mode DXGI factory interface.
+    let factory: IDXGIFactory1 =
+        unsafe { CreateDXGIFactory1() }.map_err(|e| ChlError::InitializationFailed(format!("CreateDXGIFactory1 failed: {e}")))?;
+
+    let mut adapters = Vec::new();
+    let mut seen_luids = HashSet::new();
+    let mut index = 0u32;
+
+    loop {
+        // SAFETY: `index` increments sequentially until `DXGI_ERROR_NOT_FOUND`.
+        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+            Ok(a) => a,
+            Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+            Err(_) => break,
+        };
+        index += 1;
+
+        // SAFETY: `GetDesc1` returns static adapter metadata.
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
+
+        let is_software = (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0;
+        if is_software && !include_software {
+            continue;
+        }
+
+        let name = crate::providers::windows::utf16_z_to_string(&desc.Description);
+        let luid = ((desc.AdapterLuid.HighPart as u32 as u64) << 32)
+            | u64::from(desc.AdapterLuid.LowPart);
+        if !seen_luids.insert(luid) {
+            continue;
+        }
+
+        adapters.push(StaticAdapter {
+            adapter,
+            name,
+            vendor_id: desc.VendorId,
+            device_id: desc.DeviceId,
+            luid,
+            is_software,
+            dedicated_vram_total_bytes: desc.DedicatedVideoMemory as u64,
+            shared_memory_total_bytes: desc.SharedSystemMemory as u64,
+        });
+    }
+
+    Ok(adapters)
+}
+
+fn query_dxgi_vram(adapter: &IDXGIAdapter1) -> (Option<u64>, Option<u64>) {
+    let Ok(adapter3) = adapter.cast::<IDXGIAdapter3>() else {
+        return (None, None);
+    };
+
+    let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+    // SAFETY: `local` is an initialized out-struct for node 0 local video memory.
+    let local_ok = unsafe {
+        adapter3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local)
+    }
+    .is_ok();
+
+    let mut non_local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+    // SAFETY: `non_local` is an initialized out-struct for node 0 non-local shared memory.
+    let non_local_ok = unsafe {
+        adapter3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut non_local)
+    }
+    .is_ok();
+
+    (
+        local_ok.then_some(local.CurrentUsage),
+        non_local_ok.then_some(non_local.CurrentUsage),
+    )
+}
+
+/// Extracts a packed LUID `u64` from a PDH GPU instance name such as
+/// `"pid_1234_luid_0x00000000_0x00010D4F_phys_0_eng_0_engtype_3D"` or `"luid_0x00000000_0x00010D4F_phys_0"`.
+pub(crate) fn parse_pdh_luid(instance_name: &str) -> Option<u64> {
+    let marker = "luid_0x";
+    let start = instance_name.to_ascii_lowercase().find(marker)?;
+    let rest = &instance_name[start + marker.len()..];
+    let (high_hex, after_high) = rest.split_once("_0x")?;
+    let low_hex = after_high.split('_').next().unwrap_or(after_high);
+
+    let high = u32::from_str_radix(high_hex, 16).ok()?;
+    let low = u32::from_str_radix(low_hex, 16).ok()?;
+    Some((u64::from(high) << 32) | u64::from(low))
+}
+
+/// Extracts `(luid, engine_type)` from a PDH `\GPU Engine(*)\Utilization Percentage` instance name.
+pub(crate) fn parse_pdh_gpu_engine_instance(instance_name: &str) -> Option<(u64, String)> {
+    let luid = parse_pdh_luid(instance_name)?;
+    let lower = instance_name.to_ascii_lowercase();
+    let marker = "engtype_";
+    let idx = lower.find(marker)?;
+    let eng_raw = &instance_name[idx + marker.len()..];
+    let engine = eng_raw.trim();
+    let name = if engine.is_empty() {
+        "Other".to_owned()
+    } else {
+        engine.to_owned()
+    };
+    Some((luid, name))
+}

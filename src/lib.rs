@@ -1,0 +1,51 @@
+//! # CHL — Chromatic Hardware Library
+//!
+//! Pure-Rust, user-mode hardware monitoring library for Windows 10/11 created by Chromatic Studios.
+//!
+//! ## Design Principles
+//! - **100% Pure Rust**: Uses only documented Windows user-mode APIs via the official `windows` crate.
+//! - **No custom drivers, kernel access, or external executables**.
+//! - **No fabricated metrics**: Unavailable or unsupported sensors report `value: None` with an explicit
+//!   [`ReadingStatus`].
+//! - **Partial failure isolation**: A failure in one sensor or provider never blocks reading other hardware.
+//!
+//! ## Quick Start
+//! ```no_run
+//! use chromatic_hardware::HardwareMonitor;
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let mut monitor = HardwareMonitor::new()?;
+//!     let snapshot = monitor.read_all()?;
+//!
+//!     for sensor in &snapshot.sensors {
+//!         println!("[{}] {}: {:?} ({})", sensor.category, sensor.name, sensor.value, sensor.status);
+//!     }
+//!
+//!     Ok(())
+//! }
+//! ```
+
+pub mod config;
+pub mod error;
+pub mod monitor;
+pub mod providers;
+pub mod sensors;
+pub mod types;
+
+#[cfg(test)]
+mod tests;
+
+pub use config::MonitorConfig;
+pub use error::ChlError;
+pub use monitor::HardwareMonitor;
+pub use providers::{
+    CpuProvider, GpuProvider, MemoryProvider, ProviderSet, StorageProvider, SystemProvider,
+    ThermalProvider,
+};
+pub use types::{
+    Availability, CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataSource, DiskHealthInfo,
+    GpuAdapterInfo, GpuEngineUtilization, GpuSnapshot, HardwareCategory, HardwareIdentity,
+    HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot, OsInfo, PhysicalDiskInfo, ProcessInfo,
+    ReadingStatus, SensorId, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
+    SystemSnapshot, ThermalSnapshot,
+};

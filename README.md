@@ -1,0 +1,119 @@
+# CHL — Chromatic Hardware Library (`chromatic-hardware`)
+
+**CHL (Chromatic Hardware Library)** is a pure-Rust, user-mode hardware monitoring library created by **Chromatic Studios**.
+
+It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C++ build steps, no custom kernel drivers (which reduces AV/Defender surface compared to unsigned/legacy Ring-0 drivers), no Windows services, and no external executables (`wmic`, `powershell`, etc.).
+
+## Installation & Integrating into a Rust App
+
+From crates.io (once published):
+```sh
+cargo add chromatic-hardware
+```
+
+Or directly from a local workspace path / Git repository while developing:
+```toml
+[dependencies]
+chromatic-hardware = { path = "../Chromatic Hardware Monitor" }
+# or with serde:
+# chromatic-hardware = { path = "../Chromatic Hardware Monitor", features = ["serde"] }
+```
+
+In a real application loop, create `HardwareMonitor` once, reuse it across ticks (so PDH, DXGI, and ADL2 sessions stay open with zero per-poll re-init), and set `min_refresh_interval` if multiple UI/API callers read snapshots concurrently:
+
+```rust
+use std::time::Duration;
+use chromatic_hardware::{HardwareMonitor, MonitorConfig, ReadingStatus};
+
+let config = MonitorConfig::new()
+    .with_min_refresh_interval(Some(Duration::from_millis(500)))
+    .with_include_processes(false);
+
+let mut monitor = HardwareMonitor::with_config(config)?;
+```
+
+## Quick Start
+
+```rust
+use std::thread;
+use std::time::Duration;
+use chromatic_hardware::HardwareMonitor;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut monitor = HardwareMonitor::new()?;
+
+    // Brief interval so rate counters (CPU/GPU utilization) have two samples.
+    thread::sleep(Duration::from_millis(300));
+
+    let snapshot = monitor.read_all()?;
+
+    println!("CPU: {}", snapshot.cpu.info.name);
+    println!(
+        "RAM: {} / {} bytes ({:.1}%)",
+        snapshot.memory.used_physical_bytes,
+        snapshot.memory.total_physical_bytes,
+        snapshot.memory.utilization_percent
+    );
+
+    for sensor in &snapshot.sensors {
+        println!(
+            "[{}] {} = {:?} {} ({})",
+            sensor.category, sensor.name, sensor.value, sensor.unit, sensor.status
+        );
+    }
+
+    Ok(())
+}
+```
+
+You can also query individual subsystems directly:
+- `monitor.cpu()`
+- `monitor.memory()`
+- `monitor.gpu()`
+- `monitor.storage()`
+- `monitor.system()`
+- `monitor.thermal()`
+- `monitor.processes()`
+
+## Phase 1 Capabilities (Windows 10 / 11 Native User-Mode)
+
+| Domain | Supported Metrics | Windows Interfaces Used |
+|---|---|---|
+| **CPU** | Brand/vendor, physical cores, logical processors, packages, cache hierarchy, hybrid efficiency classes, total & per-core utilization (%), OS-reported current & nominal max frequency (MHz) | `CPUID`, Registry, `GetLogicalProcessorInformationEx`, `GetSystemTimes`, PDH, `CallNtPowerInformation` |
+| **Memory** | Physical RAM total/available/used/load %, pagefile total/available, virtual memory total/available, commit total/limit | `GlobalMemoryStatusEx`, `GetPerformanceInfo` |
+| **GPU** | Adapter name, PCI vendor/device IDs, LUID, dedicated VRAM total, global VRAM/shared used (PDH), current-process VRAM/shared used (DXGI), per-engine utilization, plus vendor temperature, fan RPM/%, core/memory clocks, and power (W) when driver DLLs are installed | DXGI (`IDXGIFactory1` / `IDXGIAdapter3`), WDDM PDH, AMD ADL2 (`atiadlxx.dll`) / ADLX probe, NVIDIA NVML (`nvml.dll`) |
+| **Storage** | Physical disk model/vendor/serial/firmware/bus/capacity, logical volumes (mount, label, filesystem, free/used/total), independent best-effort SMART failure-prediction flag & storage temperature | `GetLogicalDriveStringsW`, `GetDiskFreeSpaceExW`, `GetVolumeInformationW`, `IOCTL_STORAGE_QUERY_PROPERTY`, `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX`, `IOCTL_STORAGE_PREDICT_FAILURE` |
+| **System** | OS name (with Windows 11 build normalization), version, build/UBR, architecture, hostname, uptime, SMBIOS BIOS/System/Baseboard identity, process count (`GetPerformanceInfo`) & on-demand process enumeration | Registry, `GetNativeSystemInfo`, `GetTickCount64`, `GetSystemFirmwareTable(RSMB)`, `GetPerformanceInfo`, `CreateToolhelp32Snapshot`, `GetProcessMemoryInfo` |
+| **Thermal** | ACPI Firmware Thermal Zones (motherboard/OEM firmware only, not CPU package) | PDH `\Thermal Zone Information(*)\Temperature` |
+
+## Phase 1 Limitations (By Design)
+
+CHL **never fabricates sensor values** and **never installs kernel drivers or accesses MSRs/I/O ports**. Because Windows 10/11 does not expose a universal user-mode API for motherboard/super-I/O or vendor thermal telemetry:
+
+- **CPU frequency (`CallNtPowerInformation`)**: Under modern Hardware-Controlled Performance States (HWP), Windows often reports nominal/base MHz rather than live per-core boost telemetry.
+- **GPU memory scope**: Global adapter VRAM/shared usage (`gpu.*.vram.used`, `gpu.*.shared.used`) comes strictly from WDDM PDH counters; DXGI `QueryVideoMemoryInfo` is current-process only and is exposed separately (`gpu.*.process.vram.used`, `gpu.*.process.shared.used`).
+- **CPU package/core temperatures** are explicitly reported as `ReadingStatus::Unsupported` (no universal user-mode Windows API without kernel/MSR access).
+- **GPU vendor telemetry (Phase 2)** reads already-installed `atiadlxx.dll` (AMD, hardware-verified on Radeon RX 570 8GB) or `nvml.dll` (NVIDIA, implemented and mock-tested, **not yet validated on physical NVIDIA hardware**; GeForce/RTX metric coverage also varies by model and driver). Missing vendor DLLs report `ReadingStatus::Unavailable` and never fail Phase 1 monitoring. Some GPUs (e.g., RX 570 Polaris) do not expose hotspot/memory temps or idle memory clocks via ADL and report `ReadingStatus::Unsupported` for those sensors.
+- **Validated hardware scope**: Real-hardware verification so far covers Windows 11 Pro (x86_64) with Intel Core i5-12600KF, 16 GiB DDR4, AMD Radeon RX 570 8GB, SATA/NVMe/USB drives, and ACPI `\_TZ.TZ00`. Other hardware combinations should be treated as ready for integration testing rather than universally validated.
+- **ACPI thermal zones** represent firmware/motherboard thermal zones (often absent or static stubs on desktops), never CPU package temperature, and report `ReadingStatus::Unavailable` when absent.
+- **Storage SMART probing** queries `IOCTL_STORAGE_PREDICT_FAILURE` (failure-prediction flag only, not full SMART attribute logs) independently from `StorageDeviceTemperatureProperty`; drivers/controllers may return `ReadingStatus::AccessDenied` or `ReadingStatus::HardwareNotSupported`.
+- **Rate counters** (CPU total/per-core utilization, GPU engine utilization) return `ReadingStatus::Unavailable` on the very first sample before a delta exists (`HardwareMonitor::new()` primes baseline CPU/GPU samples automatically; allow a short interval before `read_all()`).
+
+## Architecture & Docs
+
+- [Architecture Overview](docs/ARCHITECTURE.md)
+- [Phase 1 API Analysis Matrix](docs/PHASE1_API_ANALYSIS.md)
+- [Phase 1 Final Technical Audit](docs/PHASE1_FINAL_AUDIT.md)
+- [Phase 2 Compatibility Research](docs/PHASE2_COMPATIBILITY.md)
+- [Phase 2 Implementation Notes](docs/PHASE2_IMPLEMENTATION.md)
+
+## Roadmap
+
+1. **Phase 1 (Closed)**: Windows 10/11 native documented user-mode APIs.
+2. **Phase 2 (Current)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
+3. **Phase 3**: Expanded device coverage and telemetry refinement.
+4. **Phase 4**: Multiplatform providers (Linux, macOS) sharing the same public API.
+
+## License
+
+Dual-licensed under `MIT OR Apache-2.0`.

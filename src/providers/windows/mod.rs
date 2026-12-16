@@ -1,0 +1,71 @@
+//! Windows 10/11 native user-mode hardware providers.
+
+pub mod cpu;
+pub mod gpu;
+pub mod memory;
+pub mod pdh;
+pub mod storage;
+pub mod system;
+pub mod thermal;
+pub mod vendor;
+
+use std::ops::Deref;
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+
+use crate::config::MonitorConfig;
+use crate::error::ChlError;
+use crate::providers::ProviderSet;
+
+/// Creates the Windows [`ProviderSet`] for [`crate::HardwareMonitor`].
+pub fn create_provider_set(config: &MonitorConfig) -> Result<ProviderSet, ChlError> {
+    Ok(ProviderSet {
+        cpu: Box::new(cpu::WindowsCpuProvider::new()?),
+        memory: Box::new(memory::WindowsMemoryProvider::new()),
+        gpu: Box::new(gpu::WindowsGpuProvider::new(
+            config.include_software_gpus,
+            config.enable_vendor_telemetry,
+        )?),
+        storage: Box::new(storage::WindowsStorageProvider::new(config.enable_smart_probe)),
+        system: Box::new(system::WindowsSystemProvider::new()),
+        thermal: Box::new(thermal::WindowsThermalProvider::new(
+            config.enable_thermal_probe,
+        )),
+    })
+}
+
+/// RAII wrapper around a Win32 `HANDLE` that closes it on drop.
+pub(crate) struct OwnedWinHandle(pub(crate) HANDLE);
+
+impl OwnedWinHandle {
+    pub(crate) fn new(handle: HANDLE) -> Option<Self> {
+        if handle.is_invalid() || handle.0.is_null() {
+            None
+        } else {
+            Some(Self(handle))
+        }
+    }
+}
+
+impl Deref for OwnedWinHandle {
+    type Target = HANDLE;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for OwnedWinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: `self.0` is a valid non-null, non-invalid Win32 handle owned exclusively by this wrapper.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Converts a NUL-terminated UTF-16 buffer slice to a trimmed Rust `String`.
+pub(crate) fn utf16_z_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end]).trim().to_owned()
+}

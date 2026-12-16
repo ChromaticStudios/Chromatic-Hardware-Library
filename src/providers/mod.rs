@@ -1,0 +1,62 @@
+//! Hardware provider traits and OS-specific implementations.
+
+use crate::error::ChlError;
+use crate::types::{
+    CpuSnapshot, GpuSnapshot, MemorySnapshot, ProcessInfo, StorageSnapshot, SystemSnapshot,
+    ThermalSnapshot,
+};
+
+#[cfg(windows)]
+pub mod windows;
+
+/// Provider for CPU identification, topology, utilization, and frequency.
+pub trait CpuProvider: Send {
+    /// Captures a CPU telemetry snapshot.
+    fn read(&mut self) -> Result<CpuSnapshot, ChlError>;
+}
+
+/// Provider for physical and virtual memory metrics.
+pub trait MemoryProvider: Send {
+    /// Captures a memory telemetry snapshot.
+    fn read(&mut self) -> Result<MemorySnapshot, ChlError>;
+}
+
+/// Provider for GPU adapter identification, memory, and engine utilization.
+pub trait GpuProvider: Send {
+    /// Captures a GPU telemetry snapshot.
+    fn read(&mut self) -> Result<GpuSnapshot, ChlError>;
+}
+
+/// Provider for physical disks, logical volumes, and SMART health probes.
+pub trait StorageProvider: Send {
+    /// Captures a storage telemetry snapshot.
+    fn read(&mut self) -> Result<StorageSnapshot, ChlError>;
+}
+
+/// Provider for OS metadata, firmware identity, uptime, and process listings.
+pub trait SystemProvider: Send {
+    /// Captures a general system telemetry snapshot.
+    fn read(&mut self, include_processes: bool) -> Result<SystemSnapshot, ChlError>;
+
+    /// Enumerates active OS processes on demand.
+    fn read_processes(&mut self) -> Result<Vec<ProcessInfo>, ChlError>;
+}
+
+/// Provider for user-mode thermal sensors (e.g., ACPI thermal zones).
+pub trait ThermalProvider: Send {
+    /// Captures a thermal telemetry snapshot.
+    fn read(&mut self) -> Result<ThermalSnapshot, ChlError>;
+}
+
+/// Collection of hardware providers backing a [`crate::HardwareMonitor`].
+///
+/// Custom or mock providers can be injected via [`crate::HardwareMonitor::with_providers`]
+/// for testing or future platform extensions.
+pub struct ProviderSet {
+    pub cpu: Box<dyn CpuProvider>,
+    pub memory: Box<dyn MemoryProvider>,
+    pub gpu: Box<dyn GpuProvider>,
+    pub storage: Box<dyn StorageProvider>,
+    pub system: Box<dyn SystemProvider>,
+    pub thermal: Box<dyn ThermalProvider>,
+}

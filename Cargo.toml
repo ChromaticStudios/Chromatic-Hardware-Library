@@ -1,0 +1,38 @@
+[package]
+name = "chromatic-hardware"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["Chromatic Studios"]
+description = "CHL (Chromatic Hardware Library) — pure-Rust, user-mode hardware monitoring library for Windows 10/11"
+license = "MIT OR Apache-2.0"
+keywords = ["hardware", "monitoring", "sensors", "windows", "telemetry"]
+categories = ["os::windows-apis", "hardware-support"]
+readme = "README.md"
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+]

@@ -1,0 +1,109 @@
+//! Vendor GPU telemetry backends (Phase 2: AMD ADL/ADLX & NVIDIA NVML).
+
+pub mod amd;
+pub mod loader;
+pub mod nvidia;
+
+use crate::types::{DataSource, ReadingStatus};
+
+/// Normalized read-only telemetry for one physical GPU adapter reported by a vendor interface.
+#[derive(Debug, Clone)]
+pub(crate) struct VendorGpuTelemetry {
+    pub vendor_id: u32,
+    pub device_id: Option<u32>,
+    pub name: String,
+    pub source: DataSource,
+    pub temperature_celsius: Option<f64>,
+    pub temperature_status: ReadingStatus,
+    pub hotspot_temperature_celsius: Option<f64>,
+    pub hotspot_temperature_status: ReadingStatus,
+    pub memory_temperature_celsius: Option<f64>,
+    pub memory_temperature_status: ReadingStatus,
+    pub fan_speed_rpm: Option<u32>,
+    pub fan_speed_rpm_status: ReadingStatus,
+    pub fan_speed_percent: Option<f64>,
+    pub fan_speed_percent_status: ReadingStatus,
+    pub core_clock_mhz: Option<u32>,
+    pub core_clock_status: ReadingStatus,
+    pub memory_clock_mhz: Option<u32>,
+    pub memory_clock_status: ReadingStatus,
+    pub power_watts: Option<f64>,
+    pub power_status: ReadingStatus,
+    pub utilization_percent: Option<f64>,
+}
+
+impl VendorGpuTelemetry {
+    pub(crate) fn empty(vendor_id: u32, device_id: Option<u32>, name: String, source: DataSource) -> Self {
+        Self {
+            vendor_id,
+            device_id,
+            name,
+            source,
+            temperature_celsius: None,
+            temperature_status: ReadingStatus::Unsupported,
+            hotspot_temperature_celsius: None,
+            hotspot_temperature_status: ReadingStatus::Unsupported,
+            memory_temperature_celsius: None,
+            memory_temperature_status: ReadingStatus::Unsupported,
+            fan_speed_rpm: None,
+            fan_speed_rpm_status: ReadingStatus::Unsupported,
+            fan_speed_percent: None,
+            fan_speed_percent_status: ReadingStatus::Unsupported,
+            core_clock_mhz: None,
+            core_clock_status: ReadingStatus::Unsupported,
+            memory_clock_mhz: None,
+            memory_clock_status: ReadingStatus::Unsupported,
+            power_watts: None,
+            power_status: ReadingStatus::Unsupported,
+            utilization_percent: None,
+        }
+    }
+}
+
+/// Trait implemented by read-only vendor GPU telemetry backends.
+pub(crate) trait VendorGpuBackend: Send {
+    fn read_adapters(&mut self) -> Result<Vec<VendorGpuTelemetry>, ReadingStatus>;
+}
+
+/// Extracts a 16-bit PCI device ID from PnP/UDID strings like `PCI\VEN_1002&DEV_67DF&...` or `PCI_VEN_1002&DEV_67DF`.
+pub(crate) fn parse_pci_device_id(text: &str) -> Option<u32> {
+    let upper = text.to_ascii_uppercase();
+    let idx = upper.find("DEV_")?;
+    let rest = &upper[idx + 4..];
+    let hex: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    if hex.is_empty() {
+        None
+    } else {
+        u32::from_str_radix(&hex, 16).ok()
+    }
+}
+
+/// Matches a DXGI adapter (`vendor_id`, `device_id`, `name`) to an unclaimed vendor entry (1:1 consumption).
+pub(crate) fn take_matching_vendor_telemetry(
+    vendor_entries: &mut Vec<VendorGpuTelemetry>,
+    vendor_id: u32,
+    device_id: u32,
+    adapter_name: &str,
+) -> Option<VendorGpuTelemetry> {
+    // Pass 1: exact (vendor_id, device_id) match.
+    if let Some(pos) = vendor_entries
+        .iter()
+        .position(|v| v.vendor_id == vendor_id && v.device_id == Some(device_id))
+    {
+        return Some(vendor_entries.remove(pos));
+    }
+
+    // Pass 2: same vendor_id with fuzzy name match (for cases where device_id was unavailable).
+    let norm_dxgi = adapter_name.to_ascii_lowercase();
+    if let Some(pos) = vendor_entries.iter().position(|v| {
+        v.vendor_id == vendor_id
+            && v.device_id.is_none()
+            && !v.name.is_empty()
+            && (norm_dxgi.contains(&v.name.to_ascii_lowercase())
+                || v.name.to_ascii_lowercase().contains(&norm_dxgi))
+    }) {
+        return Some(vendor_entries.remove(pos));
+    }
+
+    None
+}
