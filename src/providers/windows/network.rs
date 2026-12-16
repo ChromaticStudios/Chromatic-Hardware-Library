@@ -1,0 +1,301 @@
+//! Windows native network interface provider using IP Helper API (`GetIfTable2`).
+
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use windows::Win32::Foundation::NO_ERROR;
+use windows::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
+};
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+
+use crate::error::ChlError;
+use crate::providers::NetworkProvider;
+use crate::providers::windows::utf16_z_to_string;
+use crate::sensors::network as net_sensors;
+use crate::types::{
+    DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkSnapshot, SensorReading, SensorUnit,
+    SensorValue,
+};
+
+const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+const IF_TYPE_TUNNEL: u32 = 131;
+
+struct OwnedMibTable(*mut MIB_IF_TABLE2);
+
+impl Drop for OwnedMibTable {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by `GetIfTable2` and is freed exactly once.
+            unsafe { FreeMibTable(self.0.cast()) };
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PrevNetCounters {
+    in_octets: u64,
+    out_octets: u64,
+    at: Instant,
+}
+
+/// Native Windows network provider backed by `GetIfTable2` (user-mode, zero-cost when disabled).
+pub struct WindowsNetworkProvider {
+    enabled: bool,
+    prev: HashMap<u64, PrevNetCounters>,
+}
+
+impl WindowsNetworkProvider {
+    /// Creates a new [`WindowsNetworkProvider`].
+    #[must_use]
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            prev: HashMap::new(),
+        }
+    }
+}
+
+/// Computes live byte/sec throughput from monotonic counter deltas (`None` on first sample or reset).
+#[must_use]
+pub(crate) fn compute_throughput_delta(prev: u64, curr: u64, elapsed_secs: f64) -> Option<u64> {
+    if elapsed_secs <= 0.0 || !elapsed_secs.is_finite() || curr < prev {
+        return None;
+    }
+    let delta = curr - prev;
+    let rate = (delta as f64) / elapsed_secs;
+    if rate.is_finite() && rate >= 0.0 {
+        Some(rate.round() as u64)
+    } else {
+        None
+    }
+}
+
+fn format_interface_type(if_type: u32) -> String {
+    match if_type {
+        6 => "Ethernet",
+        23 => "PPP",
+        71 => "Wi-Fi",
+        _ => "Other",
+    }
+    .to_owned()
+}
+
+fn clean_link_speed(bps: u64) -> Option<u64> {
+    if bps == 0 || bps == u64::MAX {
+        None
+    } else {
+        Some(bps)
+    }
+}
+
+impl NetworkProvider for WindowsNetworkProvider {
+    fn read(&mut self) -> Result<NetworkSnapshot, ChlError> {
+        if !self.enabled {
+            return Ok(NetworkSnapshot::default());
+        }
+
+        let mut table_ptr: *mut MIB_IF_TABLE2 = core::ptr::null_mut();
+        // SAFETY: `table_ptr` is a valid out-pointer for `GetIfTable2`; freed via `OwnedMibTable`.
+        let err = unsafe { GetIfTable2(&mut table_ptr) };
+        let _guard = OwnedMibTable(table_ptr);
+
+        if err != NO_ERROR || table_ptr.is_null() {
+            return Err(ChlError::ProviderFailed {
+                provider: "network",
+                message: format!("GetIfTable2 failed with Win32 error {}", err.0),
+            });
+        }
+
+        // SAFETY: `table_ptr` is non-null and `NumEntries` specifies valid array elements.
+        let rows: &[MIB_IF_ROW2] = unsafe {
+            let num = (*table_ptr).NumEntries as usize;
+            core::slice::from_raw_parts((*table_ptr).Table.as_ptr(), num)
+        };
+
+        let now = Instant::now();
+        let mut interfaces = Vec::with_capacity(rows.len());
+        let mut sensors = Vec::new();
+        let mut total_rx_bps: u64 = 0;
+        let mut total_tx_bps: u64 = 0;
+        let mut any_delta = false;
+        let mut seen_up_luids = HashSet::with_capacity(rows.len());
+
+        for row in rows {
+            if row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL {
+                continue;
+            }
+            // Skip NDIS lightweight filter interfaces (bit 1 of `InterfaceAndOperStatusFlags`).
+            if (row.InterfaceAndOperStatusFlags._bitfield & 0x2) != 0 {
+                continue;
+            }
+
+            // SAFETY: Accessing union field `Value` (fixed `u64`) of `NET_LUID_LH`.
+            let luid = unsafe { row.InterfaceLuid.Value };
+            let alias = utf16_z_to_string(&row.Alias);
+            let description = utf16_z_to_string(&row.Description);
+            let is_up = row.OperStatus == IfOperStatusUp;
+            let tx_speed = clean_link_speed(row.TransmitLinkSpeed);
+            let rx_speed = clean_link_speed(row.ReceiveLinkSpeed);
+            let bytes_received = row.InOctets;
+            let bytes_sent = row.OutOctets;
+            let packets_received = row.InUcastPkts.saturating_add(row.InNUcastPkts);
+            let packets_sent = row.OutUcastPkts.saturating_add(row.OutNUcastPkts);
+
+            let (dl_bps, ul_bps) = if is_up {
+                seen_up_luids.insert(luid);
+                let rates = if let Some(prev) = self.prev.get(&luid) {
+                    let elapsed = now.duration_since(prev.at).as_secs_f64();
+                    let dl = compute_throughput_delta(prev.in_octets, bytes_received, elapsed);
+                    let ul = compute_throughput_delta(prev.out_octets, bytes_sent, elapsed);
+                    if dl.is_some() || ul.is_some() {
+                        any_delta = true;
+                    }
+                    (dl, ul)
+                } else {
+                    (None, None)
+                };
+                self.prev.insert(
+                    luid,
+                    PrevNetCounters {
+                        in_octets: bytes_received,
+                        out_octets: bytes_sent,
+                        at: now,
+                    },
+                );
+                rates
+            } else {
+                // Drop counters while interface is Down so reconnects start with a clean baseline.
+                self.prev.remove(&luid);
+                (None, None)
+            };
+
+            if is_up {
+                if let Some(dl) = dl_bps {
+                    total_rx_bps = total_rx_bps.saturating_add(dl);
+                    sensors.push(SensorReading::ok(
+                        net_sensors::iface_download_bps_id(luid),
+                        format!("Network {alias} Download"),
+                        HardwareCategory::Network,
+                        SensorValue::Unsigned(dl),
+                        SensorUnit::BytesPerSecond,
+                        DataSource::IpHelper,
+                    ));
+                } else {
+                    sensors.push(SensorReading::unavailable(
+                        net_sensors::iface_download_bps_id(luid),
+                        format!("Network {alias} Download"),
+                        HardwareCategory::Network,
+                        SensorUnit::BytesPerSecond,
+                        DataSource::IpHelper,
+                    ));
+                }
+
+                if let Some(ul) = ul_bps {
+                    total_tx_bps = total_tx_bps.saturating_add(ul);
+                    sensors.push(SensorReading::ok(
+                        net_sensors::iface_upload_bps_id(luid),
+                        format!("Network {alias} Upload"),
+                        HardwareCategory::Network,
+                        SensorValue::Unsigned(ul),
+                        SensorUnit::BytesPerSecond,
+                        DataSource::IpHelper,
+                    ));
+                } else {
+                    sensors.push(SensorReading::unavailable(
+                        net_sensors::iface_upload_bps_id(luid),
+                        format!("Network {alias} Upload"),
+                        HardwareCategory::Network,
+                        SensorUnit::BytesPerSecond,
+                        DataSource::IpHelper,
+                    ));
+                }
+
+                if let Some(speed) = tx_speed {
+                    sensors.push(SensorReading::ok(
+                        net_sensors::iface_link_speed_id(luid),
+                        format!("Network {alias} Link Speed"),
+                        HardwareCategory::Network,
+                        SensorValue::Unsigned(speed),
+                        SensorUnit::BitsPerSecond,
+                        DataSource::IpHelper,
+                    ));
+                }
+
+                let total_errs = row.InErrors.saturating_add(row.OutErrors);
+                sensors.push(SensorReading::ok(
+                    net_sensors::iface_errors_id(luid),
+                    format!("Network {alias} Errors"),
+                    HardwareCategory::Network,
+                    SensorValue::Unsigned(total_errs),
+                    SensorUnit::Count,
+                    DataSource::IpHelper,
+                ));
+            }
+
+            interfaces.push(NetworkInterfaceInfo {
+                luid,
+                alias,
+                description,
+                interface_type: format_interface_type(row.Type),
+                is_up,
+                transmit_link_speed_bps: tx_speed,
+                receive_link_speed_bps: rx_speed,
+                bytes_received,
+                bytes_sent,
+                packets_received,
+                packets_sent,
+                in_errors: row.InErrors,
+                out_errors: row.OutErrors,
+                download_bytes_per_sec: dl_bps,
+                upload_bytes_per_sec: ul_bps,
+            });
+        }
+
+        // Prevent unbounded map growth when virtual or hotplug interfaces disappear.
+        self.prev.retain(|luid, _| seen_up_luids.contains(luid));
+
+        let (total_download_bytes_per_sec, total_upload_bytes_per_sec) = if any_delta {
+            sensors.push(SensorReading::ok(
+                net_sensors::ID_TOTAL_DOWNLOAD_BPS,
+                "Network Total Download",
+                HardwareCategory::Network,
+                SensorValue::Unsigned(total_rx_bps),
+                SensorUnit::BytesPerSecond,
+                DataSource::IpHelper,
+            ));
+            sensors.push(SensorReading::ok(
+                net_sensors::ID_TOTAL_UPLOAD_BPS,
+                "Network Total Upload",
+                HardwareCategory::Network,
+                SensorValue::Unsigned(total_tx_bps),
+                SensorUnit::BytesPerSecond,
+                DataSource::IpHelper,
+            ));
+            (Some(total_rx_bps), Some(total_tx_bps))
+        } else {
+            sensors.push(SensorReading::unavailable(
+                net_sensors::ID_TOTAL_DOWNLOAD_BPS,
+                "Network Total Download",
+                HardwareCategory::Network,
+                SensorUnit::BytesPerSecond,
+                DataSource::IpHelper,
+            ));
+            sensors.push(SensorReading::unavailable(
+                net_sensors::ID_TOTAL_UPLOAD_BPS,
+                "Network Total Upload",
+                HardwareCategory::Network,
+                SensorUnit::BytesPerSecond,
+                DataSource::IpHelper,
+            ));
+            (None, None)
+        };
+
+        Ok(NetworkSnapshot {
+            interfaces,
+            total_download_bytes_per_sec,
+            total_upload_bytes_per_sec,
+            sensors,
+        })
+    }
+}

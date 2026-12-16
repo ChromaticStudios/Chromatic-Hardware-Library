@@ -48,6 +48,7 @@ pub enum HardwareCategory {
     Memory,
     Gpu,
     Storage,
+    Network,
     System,
     Thermal,
 }
@@ -59,6 +60,7 @@ impl fmt::Display for HardwareCategory {
             Self::Memory => "Memory",
             Self::Gpu => "GPU",
             Self::Storage => "Storage",
+            Self::Network => "Network",
             Self::System => "System",
             Self::Thermal => "Thermal",
         };
@@ -72,11 +74,15 @@ impl fmt::Display for HardwareCategory {
 pub enum SensorUnit {
     Percent,
     Bytes,
+    BytesPerSecond,
+    BitsPerSecond,
     Megahertz,
     Celsius,
     Watts,
     Rpm,
     Seconds,
+    Milliseconds,
+    Iops,
     Count,
     Unitless,
 }
@@ -86,11 +92,15 @@ impl fmt::Display for SensorUnit {
         let symbol = match self {
             Self::Percent => "%",
             Self::Bytes => "B",
+            Self::BytesPerSecond => "B/s",
+            Self::BitsPerSecond => "bps",
             Self::Megahertz => "MHz",
             Self::Celsius => "°C",
             Self::Watts => "W",
             Self::Rpm => "RPM",
             Self::Seconds => "s",
+            Self::Milliseconds => "ms",
+            Self::Iops => "IOPS",
             Self::Count => "count",
             Self::Unitless => "",
         };
@@ -151,6 +161,7 @@ pub enum DataSource {
     Pdh,
     Dxgi,
     StorageIoctl,
+    IpHelper,
     Smbios,
     Cpuid,
     WindowsRegistry,
@@ -167,6 +178,7 @@ impl fmt::Display for DataSource {
             Self::Pdh => "PDH",
             Self::Dxgi => "DXGI",
             Self::StorageIoctl => "Storage IOCTL",
+            Self::IpHelper => "IP Helper API",
             Self::Smbios => "SMBIOS",
             Self::Cpuid => "CPUID",
             Self::WindowsRegistry => "Windows Registry",
@@ -189,6 +201,18 @@ pub enum Availability {
     Unavailable,
     /// Sensor is not supported by the current OS interface or Phase 1 feature set.
     Unsupported,
+}
+
+/// Freshness state of a returned snapshot so callers never mistake cached data for newly measured readings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum DataFreshness {
+    /// Newly measured from hardware/OS providers during this call.
+    Fresh,
+    /// Returned from a valid, non-expired cache (`min_refresh_interval` or `category_cache_ttl`).
+    Cached,
+    /// Returned from cache after a refresh failure or expiration fallback.
+    Stale,
 }
 
 /// Exact outcome of attempting to read an individual sensor.

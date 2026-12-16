@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
 };
@@ -24,8 +25,8 @@ use crate::providers::SystemProvider;
 use crate::providers::windows::{OwnedWinHandle, utf16_z_to_string};
 use crate::sensors::system as sys_sensors;
 use crate::types::{
-    DataSource, HardwareCategory, HardwareIdentity, OsInfo, ProcessInfo, SensorReading, SensorUnit,
-    SensorValue, SystemSnapshot,
+    BatteryInfo, DataSource, HardwareCategory, HardwareIdentity, OsInfo, ProcessInfo,
+    SensorReading, SensorUnit, SensorValue, SystemSnapshot,
 };
 
 /// Native Windows system information provider.
@@ -91,10 +92,13 @@ impl SystemProvider for WindowsSystemProvider {
             )),
         }
 
+        let battery = query_battery_info();
+
         Ok(SystemSnapshot {
             os: self.os.clone(),
             hardware: self.hardware.clone(),
             uptime_seconds,
+            battery,
             process_count,
             processes,
             sensors,
@@ -108,9 +112,10 @@ impl SystemProvider for WindowsSystemProvider {
 
 fn query_os_info() -> OsInfo {
     let subkey = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-    let raw_product = read_reg_sz(subkey, w!("ProductName")).unwrap_or_else(|| "Windows".to_owned());
-    let display_version = read_reg_sz(subkey, w!("DisplayVersion"))
-        .or_else(|| read_reg_sz(subkey, w!("ReleaseId")));
+    let raw_product =
+        read_reg_sz(subkey, w!("ProductName")).unwrap_or_else(|| "Windows".to_owned());
+    let display_version =
+        read_reg_sz(subkey, w!("DisplayVersion")).or_else(|| read_reg_sz(subkey, w!("ReleaseId")));
     let current_build =
         read_reg_sz(subkey, w!("CurrentBuildNumber")).unwrap_or_else(|| "0".to_owned());
     let ubr = read_reg_dword(subkey, w!("UBR"));
@@ -169,7 +174,15 @@ fn query_hostname() -> String {
 
     let mut buf = vec![0u16; len as usize];
     // SAFETY: `buf` is allocated to `len` UTF-16 code units.
-    if unsafe { GetComputerNameExW(ComputerNameDnsHostname, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len) }.is_ok() {
+    if unsafe {
+        GetComputerNameExW(
+            ComputerNameDnsHostname,
+            Some(windows::core::PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    }
+    .is_ok()
+    {
         let name = utf16_z_to_string(&buf);
         if !name.is_empty() {
             return name;
@@ -379,6 +392,40 @@ pub(crate) fn parse_smbios_rsmb(buf: &[u8]) -> HardwareIdentity {
     }
 
     id
+}
+
+fn query_battery_info() -> BatteryInfo {
+    let mut sps = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `sps` is an initialized out-struct for `GetSystemPowerStatus`.
+    if unsafe { GetSystemPowerStatus(&mut sps) }.is_err() {
+        return BatteryInfo {
+            has_battery: false,
+            ac_online: None,
+            charge_percent: None,
+            is_charging: false,
+            remaining_seconds: None,
+        };
+    }
+
+    let has_battery = sps.BatteryFlag != 128 && sps.BatteryFlag != 255;
+    let ac_online = match sps.ACLineStatus {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    let charge_percent =
+        (has_battery && sps.BatteryLifePercent <= 100).then_some(sps.BatteryLifePercent);
+    let is_charging = has_battery && (sps.BatteryFlag & 8) != 0;
+    let remaining_seconds =
+        (has_battery && sps.BatteryLifeTime != u32::MAX).then_some(sps.BatteryLifeTime);
+
+    BatteryInfo {
+        has_battery,
+        ac_online,
+        charge_percent,
+        is_charging,
+        remaining_seconds,
+    }
 }
 
 fn query_process_count() -> Option<u32> {

@@ -36,6 +36,23 @@ pub struct MonitorConfig {
     ///
     /// Never installs or downloads drivers; gracefully degrades when absent. Defaults to `true`.
     pub enable_vendor_telemetry: bool,
+    /// Minimum interval between re-scanning physical drive topology (`\\.\PhysicalDrive0..15`).
+    ///
+    /// Defaults to `Some(Duration::from_secs(30))`. Set to `None` to re-scan on every `storage()` call.
+    pub storage_topology_refresh_interval: Option<Duration>,
+    /// Minimum interval between re-probing SMART failure prediction and physical disk temperatures.
+    ///
+    /// Defaults to `Some(Duration::from_secs(5))`. Set to `None` to re-probe on every `storage()` call.
+    pub storage_health_refresh_interval: Option<Duration>,
+    /// Coalescing micro-cache TTL for individual category queries (`cpu()`, `memory()`, `gpu()`, etc.).
+    ///
+    /// When two calls hit the same category within `category_cache_ttl` (default `1 ms`), CHL
+    /// returns the cached snapshot without sending duplicate syscalls to the OS/kernel.
+    pub category_cache_ttl: Option<Duration>,
+    /// Whether to collect network interface counters and link throughput.
+    ///
+    /// When `false`, network querying adds zero overhead. Defaults to `true`.
+    pub enable_network: bool,
 }
 
 impl Default for MonitorConfig {
@@ -47,6 +64,10 @@ impl Default for MonitorConfig {
             enable_smart_probe: true,
             enable_thermal_probe: true,
             enable_vendor_telemetry: true,
+            storage_topology_refresh_interval: Some(Duration::from_secs(30)),
+            storage_health_refresh_interval: Some(Duration::from_secs(5)),
+            category_cache_ttl: Some(Duration::from_millis(1)),
+            enable_network: true,
         }
     }
 }
@@ -97,6 +118,34 @@ impl MonitorConfig {
     #[must_use]
     pub fn with_vendor_telemetry(mut self, enable: bool) -> Self {
         self.enable_vendor_telemetry = enable;
+        self
+    }
+
+    /// Sets the refresh interval for physical drive topology discovery (`\\.\PhysicalDrive0..15`).
+    #[must_use]
+    pub fn with_storage_topology_refresh_interval(mut self, interval: Option<Duration>) -> Self {
+        self.storage_topology_refresh_interval = interval;
+        self
+    }
+
+    /// Sets the refresh interval for SMART failure-prediction and drive temperature IOCTL probes.
+    #[must_use]
+    pub fn with_storage_health_refresh_interval(mut self, interval: Option<Duration>) -> Self {
+        self.storage_health_refresh_interval = interval;
+        self
+    }
+
+    /// Sets the per-category micro-cache TTL to coalesce duplicate calls within milliseconds.
+    #[must_use]
+    pub fn with_category_cache_ttl(mut self, ttl: Option<Duration>) -> Self {
+        self.category_cache_ttl = ttl;
+        self
+    }
+
+    /// Configures whether native network interface monitoring is enabled.
+    #[must_use]
+    pub fn with_network(mut self, enable: bool) -> Self {
+        self.enable_network = enable;
         self
     }
 }

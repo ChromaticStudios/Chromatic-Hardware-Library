@@ -26,18 +26,12 @@ type NvmlDeviceGetNameFn =
     unsafe extern "C" fn(device: NvmlDevice, name: *mut c_char, length: c_uint) -> c_uint;
 type NvmlDeviceGetPciInfoFn =
     unsafe extern "C" fn(device: NvmlDevice, pci: *mut NvmlPciInfo) -> c_uint;
-type NvmlDeviceGetTemperatureFn = unsafe extern "C" fn(
-    device: NvmlDevice,
-    sensor_type: c_uint,
-    temp: *mut c_uint,
-) -> c_uint;
+type NvmlDeviceGetTemperatureFn =
+    unsafe extern "C" fn(device: NvmlDevice, sensor_type: c_uint, temp: *mut c_uint) -> c_uint;
 type NvmlDeviceGetFanSpeedFn =
     unsafe extern "C" fn(device: NvmlDevice, speed: *mut c_uint) -> c_uint;
-type NvmlDeviceGetClockInfoFn = unsafe extern "C" fn(
-    device: NvmlDevice,
-    clock_type: c_uint,
-    clock: *mut c_uint,
-) -> c_uint;
+type NvmlDeviceGetClockInfoFn =
+    unsafe extern "C" fn(device: NvmlDevice, clock_type: c_uint, clock: *mut c_uint) -> c_uint;
 type NvmlDeviceGetPowerUsageFn =
     unsafe extern "C" fn(device: NvmlDevice, power: *mut c_uint) -> c_uint;
 type NvmlDeviceGetUtilizationRatesFn =
@@ -188,7 +182,8 @@ impl NvmlSession {
                 .and_then(|f| {
                     let mut buf = [0 as c_char; 96];
                     // SAFETY: `buf` is 96 bytes writable.
-                    let ok = unsafe { f(dev, buf.as_mut_ptr(), buf.len() as c_uint) } == NVML_SUCCESS;
+                    let ok =
+                        unsafe { f(dev, buf.as_mut_ptr(), buf.len() as c_uint) } == NVML_SUCCESS;
                     ok.then(|| {
                         if buf.contains(&0) {
                             // SAFETY: `buf` contains a NUL byte.

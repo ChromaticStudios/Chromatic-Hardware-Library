@@ -37,7 +37,10 @@ pub(crate) fn probe_adlx_runtime() -> Option<AdlxRuntimeInfo> {
         let res = unsafe { func(&mut ver_ptr) };
         if res == 0 && !ver_ptr.is_null() {
             // SAFETY: Returned static C-string pointer is NUL-terminated for the lifetime of `dll`.
-            let s = unsafe { CStr::from_ptr(ver_ptr) }.to_string_lossy().trim().to_owned();
+            let s = unsafe { CStr::from_ptr(ver_ptr) }
+                .to_string_lossy()
+                .trim()
+                .to_owned();
             if s.is_empty() { None } else { Some(s) }
         } else {
             None

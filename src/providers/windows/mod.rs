@@ -3,6 +3,7 @@
 pub mod cpu;
 pub mod gpu;
 pub mod memory;
+pub mod network;
 pub mod pdh;
 pub mod storage;
 pub mod system;
@@ -20,13 +21,18 @@ use crate::providers::ProviderSet;
 /// Creates the Windows [`ProviderSet`] for [`crate::HardwareMonitor`].
 pub fn create_provider_set(config: &MonitorConfig) -> Result<ProviderSet, ChlError> {
     Ok(ProviderSet {
-        cpu: Box::new(cpu::WindowsCpuProvider::new()?),
+        cpu: Box::new(cpu::WindowsCpuProvider::new(config)?),
         memory: Box::new(memory::WindowsMemoryProvider::new()),
         gpu: Box::new(gpu::WindowsGpuProvider::new(
             config.include_software_gpus,
             config.enable_vendor_telemetry,
         )?),
-        storage: Box::new(storage::WindowsStorageProvider::new(config.enable_smart_probe)),
+        storage: Box::new(storage::WindowsStorageProvider::new(
+            config.enable_smart_probe,
+            config.storage_topology_refresh_interval,
+            config.storage_health_refresh_interval,
+        )),
+        network: Box::new(network::WindowsNetworkProvider::new(config.enable_network)),
         system: Box::new(system::WindowsSystemProvider::new()),
         thermal: Box::new(thermal::WindowsThermalProvider::new(
             config.enable_thermal_probe,

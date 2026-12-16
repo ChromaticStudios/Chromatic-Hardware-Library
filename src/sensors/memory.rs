@@ -12,6 +12,10 @@ pub const ID_VIRTUAL_TOTAL: &str = "memory.virtual.total";
 pub const ID_VIRTUAL_AVAILABLE: &str = "memory.virtual.available";
 pub const ID_COMMIT_TOTAL: &str = "memory.commit.total";
 pub const ID_COMMIT_LIMIT: &str = "memory.commit.limit";
+pub const ID_KERNEL_PAGED: &str = "memory.kernel.paged";
+pub const ID_KERNEL_NONPAGED: &str = "memory.kernel.nonpaged";
+pub const ID_KERNEL_TOTAL: &str = "memory.kernel.total";
+pub const ID_SYSTEM_CACHE: &str = "memory.system_cache";
 
 /// Builds a byte-valued memory sensor reading.
 #[must_use]

@@ -1,6 +1,6 @@
 [package]
 name = "chromatic-hardware"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 authors = ["Chromatic Studios"]
@@ -25,6 +25,8 @@ features = [
     "Win32_Foundation",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
@@ -38,3 +40,8 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

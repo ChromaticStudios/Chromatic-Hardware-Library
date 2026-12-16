@@ -12,8 +12,10 @@ pub const ID_MAX_FREQUENCY: &str = "cpu.frequency.max";
 pub const ID_PHYSICAL_CORES: &str = "cpu.topology.physical_cores";
 /// Logical processor count sensor ID.
 pub const ID_LOGICAL_PROCESSORS: &str = "cpu.topology.logical_processors";
-/// CPU package temperature sensor ID (unsupported in Phase 1).
+/// CPU package temperature sensor ID (`ReadingStatus::Unsupported` under standard Windows user-mode APIs).
 pub const ID_PACKAGE_TEMPERATURE: &str = "cpu.temperature.package";
+/// CPU package power draw sensor ID (`ReadingStatus::Unsupported` under standard Windows user-mode APIs).
+pub const ID_PACKAGE_POWER: &str = "cpu.power.package";
 
 /// Formats a per-logical-processor utilization sensor ID.
 #[must_use]
@@ -46,13 +48,9 @@ pub fn utilization_reading(
             SensorUnit::Percent,
             source,
         ),
-        None => SensorReading::unavailable(
-            id,
-            name,
-            HardwareCategory::Cpu,
-            SensorUnit::Percent,
-            source,
-        ),
+        None => {
+            SensorReading::unavailable(id, name, HardwareCategory::Cpu, SensorUnit::Percent, source)
+        }
     }
 }
 
