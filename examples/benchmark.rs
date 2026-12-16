@@ -7,8 +7,10 @@ use chromatic_hardware::{HardwareMonitor, MonitorConfig};
 
 struct Stats {
     min_ms: f64,
+    p50_ms: f64,
     avg_ms: f64,
     p95_ms: f64,
+    p99_ms: f64,
     max_ms: f64,
 }
 
@@ -24,20 +26,24 @@ fn bench<F: FnMut()>(warmup: usize, iters: usize, mut f: F) -> Stats {
     }
     samples.sort_by(f64::total_cmp);
     let sum: f64 = samples.iter().sum();
-    let p95_idx = ((samples.len() as f64) * 0.95).ceil() as usize;
-    let p95 = samples[p95_idx.saturating_sub(1).min(samples.len() - 1)];
+    let pct = |p: f64| -> f64 {
+        let idx = ((samples.len() as f64) * p).ceil() as usize;
+        samples[idx.saturating_sub(1).min(samples.len() - 1)]
+    };
     Stats {
         min_ms: samples[0],
+        p50_ms: pct(0.50),
         avg_ms: sum / samples.len() as f64,
-        p95_ms: p95,
+        p95_ms: pct(0.95),
+        p99_ms: pct(0.99),
         max_ms: *samples.last().unwrap(),
     }
 }
 
 fn print_stats(label: &str, s: &Stats) {
     println!(
-        "{label:<22} | min: {:>7.3} ms | avg: {:>7.3} ms | p95: {:>7.3} ms | max: {:>7.3} ms",
-        s.min_ms, s.avg_ms, s.p95_ms, s.max_ms
+        "{label:<22} | min: {:>6.3} | p50: {:>6.3} | avg: {:>6.3} | p95: {:>6.3} | p99: {:>6.3} | max: {:>6.3} ms",
+        s.min_ms, s.p50_ms, s.avg_ms, s.p95_ms, s.p99_ms, s.max_ms
     );
 }
 
@@ -88,6 +94,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s_storage = bench(2, 20, || {
         black_box(monitor.storage());
     });
+    let s_net = bench(5, 50, || {
+        black_box(monitor.network());
+    });
     let s_sys = bench(5, 100, || {
         black_box(monitor.system());
     });
@@ -103,9 +112,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     print_stats("monitor.memory()", &s_mem);
     print_stats("monitor.gpu()", &s_gpu);
     print_stats("monitor.storage()", &s_storage);
+    print_stats("monitor.network()", &s_net);
     print_stats("monitor.system()", &s_sys);
     print_stats("monitor.thermal()", &s_therm);
     print_stats("monitor.read_all()", &s_all);
+
+    let m = monitor.metrics();
+    println!(
+        "\nInternal Metrics (read_all): calls={}, misses={}, hits={}, p95={:.3} ms",
+        m.read_all.calls,
+        m.read_all.cache_misses,
+        m.read_all.cache_hits,
+        m.read_all.p95_us().unwrap_or(0.0) / 1000.0
+    );
 
     if let Some(rss) = current_rss_mib(&mut monitor) {
         println!("\nProcess Working Set (after benchmarks): {rss:.2} MiB");

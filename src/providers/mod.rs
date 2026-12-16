@@ -2,8 +2,8 @@
 
 use crate::error::ChlError;
 use crate::types::{
-    CpuSnapshot, GpuProcessMemory, GpuSnapshot, MemorySnapshot, ProcessInfo, StorageSnapshot,
-    SystemSnapshot, ThermalSnapshot,
+    CpuSnapshot, GpuProcessMemory, GpuSnapshot, MemorySnapshot, NetworkSnapshot, ProcessInfo,
+    StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
 
 #[cfg(windows)]
@@ -38,6 +38,12 @@ pub trait StorageProvider: Send {
     fn read(&mut self) -> Result<StorageSnapshot, ChlError>;
 }
 
+/// Provider for network interface statistics and throughput rates.
+pub trait NetworkProvider: Send {
+    /// Captures a network telemetry snapshot.
+    fn read(&mut self) -> Result<NetworkSnapshot, ChlError>;
+}
+
 /// Provider for OS metadata, firmware identity, uptime, and process listings.
 pub trait SystemProvider: Send {
     /// Captures a general system telemetry snapshot.
@@ -62,6 +68,7 @@ pub struct ProviderSet {
     pub memory: Box<dyn MemoryProvider>,
     pub gpu: Box<dyn GpuProvider>,
     pub storage: Box<dyn StorageProvider>,
+    pub network: Box<dyn NetworkProvider>,
     pub system: Box<dyn SystemProvider>,
     pub thermal: Box<dyn ThermalProvider>,
 }

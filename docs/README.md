@@ -17,8 +17,8 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 
 ## Branches & Versions
 
-- **`main` (`v0.2.0`)**: Stable, strictly user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel access, `0` C/C++).
-- **`beta` (`v0.3.0-beta.3`)**: Includes release LTO tuning, 30 s/5 s storage topology & health caching, zero-alloc steady-state PDH buffers, and the opt-in `experimental-pawnio` feature.
+- **`stable` (`v0.2.0`)**: Strictly user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel access, `0` C/C++).
+- **`beta` (`v0.3.0-beta.5`)**: Adds `DataFreshness` & `MonitorMetrics` (`p50`/`p95`/`p99`), native `NetworkSnapshot` (`GetIfTable2`), NVMe SMART/Health log + disk IOPS/latency/queue length, evidence-graded `HardwareAlert`s, RAMMap kernel pool breakdown, battery telemetry, 30 s/5 s storage topology & health caching, 1 ms micro-cache, release LTO tuning, and opt-in `experimental-pawnio`.
 
 ---
 

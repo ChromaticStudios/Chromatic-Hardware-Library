@@ -7,15 +7,15 @@ use crate::error::ChlError;
 use crate::history::{MetricHistory, RingBuffer};
 use crate::monitor::{HardwareMonitor, collect_hardware_alerts};
 use crate::providers::{
-    CpuProvider, GpuProvider, MemoryProvider, ProviderSet, StorageProvider, SystemProvider,
-    ThermalProvider,
+    CpuProvider, GpuProvider, MemoryProvider, NetworkProvider, ProviderSet, StorageProvider,
+    SystemProvider, ThermalProvider,
 };
 use crate::sensors::gpu as gpu_sensors;
 use crate::types::{
-    AlertSeverity, Availability, BatteryInfo, CpuInfo, CpuSnapshot, DataSource, DiskHealthInfo,
-    GpuSnapshot, HardwareCategory, HardwareIdentity, MemorySnapshot, OsInfo, PhysicalDiskInfo,
-    ProcessInfo, ReadingStatus, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
-    SystemSnapshot, ThermalSnapshot,
+    AlertEvidence, AlertSeverity, Availability, BatteryInfo, CpuInfo, CpuSnapshot, DataFreshness,
+    DataSource, DiskHealthInfo, GpuSnapshot, HardwareCategory, HardwareIdentity, MemorySnapshot,
+    NetworkSnapshot, NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo, ReadingStatus,
+    SensorReading, SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
 
 #[test]
@@ -260,6 +260,24 @@ impl SystemProvider for MockSystemProvider {
     }
 }
 
+struct MockNetworkProvider;
+impl NetworkProvider for MockNetworkProvider {
+    fn read(&mut self) -> Result<NetworkSnapshot, ChlError> {
+        Ok(NetworkSnapshot {
+            interfaces: Vec::new(),
+            total_download_bytes_per_sec: None,
+            total_upload_bytes_per_sec: None,
+            sensors: vec![SensorReading::unavailable(
+                "network.total.download_bps",
+                "Network Total Download",
+                HardwareCategory::Network,
+                SensorUnit::BytesPerSecond,
+                DataSource::IpHelper,
+            )],
+        })
+    }
+}
+
 struct MockThermalProvider;
 impl ThermalProvider for MockThermalProvider {
     fn read(&mut self) -> Result<ThermalSnapshot, ChlError> {
@@ -309,6 +327,7 @@ fn partial_provider_failure_does_not_abort_other_providers() {
         }),
         gpu: Box::new(MockGpuProvider),
         storage: Box::new(MockStorageProvider),
+        network: Box::new(MockNetworkProvider),
         system: Box::new(MockSystemProvider),
         thermal: Box::new(MockThermalProvider),
     };
@@ -316,6 +335,7 @@ fn partial_provider_failure_does_not_abort_other_providers() {
     let mut monitor = HardwareMonitor::with_providers(MonitorConfig::default(), providers);
     let snap = monitor.read_all().expect("read_all isolates failed provider");
 
+    assert_eq!(snap.freshness, DataFreshness::Fresh);
     assert_eq!(snap.cpu.sensors.len(), 1);
     assert!(matches!(snap.cpu.sensors[0].status, ReadingStatus::QueryFailed(_)));
     assert!(snap.cpu.sensors[0].value.is_none());
@@ -337,6 +357,7 @@ fn min_refresh_interval_returns_cached_snapshot() {
         }),
         gpu: Box::new(MockGpuProvider),
         storage: Box::new(MockStorageProvider),
+        network: Box::new(MockNetworkProvider),
         system: Box::new(MockSystemProvider),
         thermal: Box::new(MockThermalProvider),
     };
@@ -347,8 +368,12 @@ fn min_refresh_interval_returns_cached_snapshot() {
     let first = monitor.read_all().unwrap();
     let second = monitor.read_all().unwrap();
 
-    // Cached snapshot preserves exact timestamp without re-polling.
+    // Cached snapshot preserves exact timestamp without re-polling and exposes DataFreshness::Cached.
+    assert_eq!(first.freshness, DataFreshness::Fresh);
+    assert_eq!(second.freshness, DataFreshness::Cached);
     assert_eq!(first.timestamp, second.timestamp);
+    assert_eq!(monitor.metrics().read_all.cache_misses, 1);
+    assert_eq!(monitor.metrics().read_all.cache_hits, 1);
 }
 
 #[test]
@@ -356,6 +381,7 @@ fn disk_health_and_gpu_sensor_ids_preserve_independent_statuses() {
     let health = DiskHealthInfo {
         predict_failure: None,
         temperature_celsius: Some(55.0),
+        nvme_health: None,
         predict_failure_status: ReadingStatus::HardwareNotSupported,
         temperature_status: ReadingStatus::Ok,
         status: ReadingStatus::HardwareNotSupported,
@@ -586,6 +612,7 @@ fn category_micro_cache_coalesces_back_to_back_calls() {
         }),
         gpu: Box::new(MockGpuProvider),
         storage: Box::new(MockStorageProvider),
+        network: Box::new(MockNetworkProvider),
         system: Box::new(MockSystemProvider),
         thermal: Box::new(MockThermalProvider),
     };
@@ -596,6 +623,8 @@ fn category_micro_cache_coalesces_back_to_back_calls() {
     let _ = monitor.memory();
     let _ = monitor.memory();
     assert_eq!(calls.get(), 1);
+    assert_eq!(monitor.metrics().memory.cache_misses, 1);
+    assert_eq!(monitor.metrics().memory.cache_hits, 2);
 }
 
 #[test]
@@ -631,9 +660,21 @@ fn hardware_alerts_detect_nonpaged_leak_and_sata_faults() {
             capacity_bytes: Some(1_000_000_000_000),
             read_bytes_per_sec: None,
             write_bytes_per_sec: None,
+            read_iops: None,
+            write_iops: None,
+            avg_latency_ms: None,
+            queue_length: None,
             health: DiskHealthInfo {
                 predict_failure: Some(true),
                 temperature_celsius: Some(82.0),
+                nvme_health: Some(NvmeHealthInfo {
+                    critical_warning: 0x01,
+                    temperature_celsius: Some(45.0),
+                    available_spare_percent: 5,
+                    available_spare_threshold_percent: 10,
+                    percentage_used: 95,
+                    media_errors: 3,
+                }),
                 predict_failure_status: ReadingStatus::Ok,
                 temperature_status: ReadingStatus::QueryFailed(
                     "Hardware I/O fault (Win32 error 23 — check SATA/power cable or controller)"
@@ -648,27 +689,83 @@ fn hardware_alerts_detect_nonpaged_leak_and_sata_faults() {
 
     let alerts = collect_hardware_alerts(&mem, &storage);
     assert!(alerts.iter().any(|a| {
-        a.severity == AlertSeverity::Critical && a.source_id == "memory.kernel.nonpaged"
+        a.severity == AlertSeverity::Critical
+            && a.evidence == AlertEvidence::StrongIndicator
+            && a.source_id == "memory.kernel.nonpaged"
     }));
     assert!(alerts.iter().any(|a| {
-        a.severity == AlertSeverity::Critical && a.message.contains("imminent hardware failure")
+        a.severity == AlertSeverity::Critical
+            && a.evidence == AlertEvidence::Confirmed
+            && a.message.contains("imminent hardware failure")
     }));
     assert!(alerts.iter().any(|a| {
-        a.severity == AlertSeverity::Critical && a.message.contains("I/O fault")
+        a.severity == AlertSeverity::Critical
+            && a.evidence == AlertEvidence::Confirmed
+            && a.source_id.ends_with(".nvme.critical_warning")
+    }));
+    assert!(alerts.iter().any(|a| {
+        a.severity == AlertSeverity::Warning
+            && a.evidence == AlertEvidence::StrongIndicator
+            && a.source_id.ends_with(".nvme.media_errors")
+    }));
+    assert!(alerts.iter().any(|a| {
+        a.severity == AlertSeverity::Critical
+            && a.evidence == AlertEvidence::PossibleCause
+            && a.message.contains("I/O fault")
     }));
     assert!(alerts.iter().any(|a| {
         a.severity == AlertSeverity::Critical && a.message.contains("82.0 °C")
     }));
 }
 
+#[test]
+fn metric_history_percentiles_compute_p50_p95_p99() {
+    let mut hist = MetricHistory::with_capacity(100);
+    for v in 1..=100 {
+        hist.push(f64::from(v));
+    }
+    assert_eq!(hist.p50(), Some(50.0));
+    assert_eq!(hist.p95(), Some(95.0));
+    assert_eq!(hist.p99(), Some(99.0));
+    assert_eq!(hist.percentile(0.0), Some(1.0));
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_pdh_disk_and_pid_parsers() {
-    use crate::providers::windows::{gpu::parse_pdh_pid, storage::parse_pdh_disk_index};
+    use crate::providers::windows::{
+        gpu::parse_pdh_pid,
+        network::compute_throughput_delta,
+        storage::{parse_nvme_smart_log, parse_pdh_disk_index},
+    };
 
     assert_eq!(parse_pdh_disk_index("0 C: D:"), Some(0));
     assert_eq!(parse_pdh_disk_index("2"), Some(2));
     assert_eq!(parse_pdh_disk_index("_Total"), None);
     assert_eq!(parse_pdh_pid("pid_4812_luid_0x00000000_0x00034156_phys_0"), Some(4812));
     assert_eq!(parse_pdh_pid("luid_0x00000000_0x00034156"), None);
+
+    // Network throughput delta helper
+    assert_eq!(compute_throughput_delta(1000, 3000, 2.0), Some(1000));
+    assert_eq!(compute_throughput_delta(5000, 1000, 1.0), None);
+    assert_eq!(compute_throughput_delta(0, 1000, 0.0), None);
+
+    // Synthetic NVMe SMART/Health Log page (512 bytes)
+    let mut log = [0u8; 512];
+    log[0] = 0x02; // Critical warning
+    let kelvin = (315u16).to_le_bytes(); // 41.85 °C
+    log[1] = kelvin[0];
+    log[2] = kelvin[1];
+    log[3] = 98; // spare %
+    log[4] = 10; // threshold %
+    log[5] = 4; // percentage used
+    log[160..176].copy_from_slice(&7u128.to_le_bytes());
+
+    let parsed = parse_nvme_smart_log(&log).expect("512B log parses");
+    assert_eq!(parsed.critical_warning, 0x02);
+    assert!((parsed.temperature_celsius.unwrap() - 41.85).abs() < 0.01);
+    assert_eq!(parsed.available_spare_percent, 98);
+    assert_eq!(parsed.available_spare_threshold_percent, 10);
+    assert_eq!(parsed.percentage_used, 4);
+    assert_eq!(parsed.media_errors, 7);
 }

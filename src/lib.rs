@@ -28,6 +28,7 @@
 pub mod config;
 pub mod error;
 pub mod history;
+pub mod metrics;
 pub mod monitor;
 pub mod providers;
 pub mod sensors;
@@ -39,16 +40,18 @@ mod tests;
 pub use config::MonitorConfig;
 pub use error::ChlError;
 pub use history::{MetricHistory, RingBuffer};
+pub use metrics::{MonitorMetrics, ProviderMetrics};
 pub use monitor::HardwareMonitor;
 pub use providers::{
-    CpuProvider, GpuProvider, MemoryProvider, ProviderSet, StorageProvider, SystemProvider,
-    ThermalProvider,
+    CpuProvider, GpuProvider, MemoryProvider, NetworkProvider, ProviderSet, StorageProvider,
+    SystemProvider, ThermalProvider,
 };
 pub use types::{
-    AlertSeverity, Availability, BatteryInfo, CacheInfo, CacheType, CpuInfo, CpuSnapshot,
-    DataSource, DiskHealthInfo, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory,
-    GpuSnapshot, HardwareAlert, HardwareCategory, HardwareIdentity, HardwareSnapshot,
-    LogicalVolumeInfo, MemorySnapshot, OsInfo, PhysicalDiskInfo, ProcessInfo, ReadingStatus,
+    AlertEvidence, AlertSeverity, Availability, BatteryInfo, CacheInfo, CacheType, CpuInfo,
+    CpuSnapshot, DataFreshness, DataSource, DiskHealthInfo, GpuAdapterInfo,
+    GpuEngineUtilization, GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCategory,
+    HardwareIdentity, HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot, NetworkInterfaceInfo,
+    NetworkSnapshot, NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo, ReadingStatus,
     SensorId, SensorReading, SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot,
     ThermalSnapshot,
 };

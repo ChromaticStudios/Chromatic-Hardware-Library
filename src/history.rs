@@ -115,6 +115,41 @@ impl MetricHistory {
         }
     }
 
+    /// Nearest-rank percentile (`p` clamped to `0.0..=100.0`) over stored samples.
+    #[must_use]
+    pub fn percentile(&self, p: f64) -> Option<f64> {
+        if self.samples.is_empty() || !p.is_finite() {
+            return None;
+        }
+        let mut sorted: Vec<f64> = self.samples.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        let clamped = p.clamp(0.0, 100.0);
+        if clamped == 0.0 {
+            return Some(sorted[0]);
+        }
+        let rank = ((clamped / 100.0) * (sorted.len() as f64)).ceil() as usize;
+        let idx = rank.saturating_sub(1).min(sorted.len() - 1);
+        Some(sorted[idx])
+    }
+
+    /// Median (50th percentile) over stored samples.
+    #[must_use]
+    pub fn p50(&self) -> Option<f64> {
+        self.percentile(50.0)
+    }
+
+    /// 95th percentile over stored samples.
+    #[must_use]
+    pub fn p95(&self) -> Option<f64> {
+        self.percentile(95.0)
+    }
+
+    /// 99th percentile over stored samples.
+    #[must_use]
+    pub fn p99(&self) -> Option<f64> {
+        self.percentile(99.0)
+    }
+
     /// Number of stored samples.
     #[must_use]
     pub fn len(&self) -> usize {

@@ -21,7 +21,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     thread::sleep(Duration::from_millis(500));
     let snap = monitor.read_all()?;
 
-    println!("=== SYSTEM ===");
+    println!(
+        "=== SYSTEM (Freshness: {:?}) ===",
+        snap.freshness
+    );
     println!(
         "OS: {} {} (Build {}, {})",
         snap.system.os.name,
@@ -165,18 +168,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for disk in &snap.storage.physical_disks {
         let r_mb = disk.read_bytes_per_sec.map_or_else(|| "-".to_owned(), |b| format!("{:.2} MB/s", b as f64 / MIB));
         let w_mb = disk.write_bytes_per_sec.map_or_else(|| "-".to_owned(), |b| format!("{:.2} MB/s", b as f64 / MIB));
+        let iops = match (disk.read_iops, disk.write_iops) {
+            (Some(r), Some(w)) => format!("R:{r:.0} W:{w:.0} IOPS"),
+            _ => "-".to_owned(),
+        };
+        let lat = disk.avg_latency_ms.map_or_else(|| "-".to_owned(), |ms| format!("{ms:.2} ms"));
         println!(
-            "Disk {}: {} [{}] — {} (R: {r_mb}, W: {w_mb}, PredictFailure: {:?} [{}], Temp: {:?} [{}])",
+            "Disk {}: {} [{}] — {} (R: {r_mb}, W: {w_mb}, {iops}, Lat: {lat}, Q: {:?}, PredictFailure: {:?} [{}], Temp: {:?} [{}])",
             disk.index,
             disk.model,
             disk.bus_type,
             disk.capacity_bytes
                 .map_or_else(|| "Unknown size".to_owned(), |b| format!("{:.1} GiB", b as f64 / GIB)),
+            disk.queue_length,
             disk.health.predict_failure,
             disk.health.predict_failure_status,
             disk.health.temperature_celsius,
             disk.health.temperature_status
         );
+        if let Some(nvme) = &disk.health.nvme_health {
+            println!(
+                "  NVMe Health: Spare {}% (thresh {}%) | Wear {}% | MediaErrors {} | Warn 0x{:02X}",
+                nvme.available_spare_percent,
+                nvme.available_spare_threshold_percent,
+                nvme.percentage_used,
+                nvme.media_errors,
+                nvme.critical_warning
+            );
+        }
     }
     for vol in &snap.storage.volumes {
         println!(
@@ -187,6 +206,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             vol.free_bytes as f64 / GIB,
             vol.total_bytes as f64 / GIB,
             vol.utilization_percent
+        );
+    }
+
+    println!("\n=== NETWORK ===");
+    for iface in &snap.network.interfaces {
+        if !iface.is_up {
+            continue;
+        }
+        let dl = iface
+            .download_bytes_per_sec
+            .map_or_else(|| "-".to_owned(), |b| format!("{:.2} KB/s", b as f64 / 1024.0));
+        let ul = iface
+            .upload_bytes_per_sec
+            .map_or_else(|| "-".to_owned(), |b| format!("{:.2} KB/s", b as f64 / 1024.0));
+        let link = iface
+            .transmit_link_speed_bps
+            .map_or_else(|| "-".to_owned(), |b| format!("{:.0} Mbps", b as f64 / 1_000_000.0));
+        println!(
+            "Net [{}] {} ({}) — Link: {link} | DL: {dl} | UL: {ul} | Err: {}/{}",
+            iface.interface_type, iface.alias, iface.description, iface.in_errors, iface.out_errors
         );
     }
 
@@ -218,7 +257,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !snap.alerts.is_empty() {
         println!("\n=== HARDWARE ALERTS ===");
         for alert in &snap.alerts {
-            println!("[{:?}] [{}] {}", alert.severity, alert.source_id, alert.message);
+            println!(
+                "[{:?} | {:?}] [{}] {}",
+                alert.severity, alert.evidence, alert.source_id, alert.message
+            );
         }
     }
 

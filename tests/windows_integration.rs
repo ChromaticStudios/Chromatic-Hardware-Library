@@ -41,6 +41,9 @@ fn monitor_initializes_and_reads_live_hardware_without_admin() {
         .expect("CPU utilization should be available on 2nd sample");
     assert!((0.0..=100.0).contains(&cpu_util));
 
+    // Metrics tracking must record fresh polls accurately.
+    assert!(monitor.metrics().read_all.cache_misses >= 2);
+
     // Never fabricate values on non-Ok sensors, and never report SMART OK when predict_failure is None
     for disk in &second.storage.physical_disks {
         if disk.health.predict_failure.is_none() {

@@ -55,6 +55,10 @@ pub struct MonitorConfig {
     /// When two calls hit the same category within `category_cache_ttl` (default `1 ms`), CHL
     /// returns the cached snapshot without sending duplicate syscalls to the OS/kernel.
     pub category_cache_ttl: Option<Duration>,
+    /// Whether to collect network interface counters and link throughput.
+    ///
+    /// When `false`, network querying adds zero overhead. Defaults to `true`.
+    pub enable_network: bool,
 }
 
 impl Default for MonitorConfig {
@@ -70,6 +74,7 @@ impl Default for MonitorConfig {
             storage_topology_refresh_interval: Some(Duration::from_secs(30)),
             storage_health_refresh_interval: Some(Duration::from_secs(5)),
             category_cache_ttl: Some(Duration::from_millis(1)),
+            enable_network: true,
         }
     }
 }
@@ -148,6 +153,13 @@ impl MonitorConfig {
     #[must_use]
     pub fn with_category_cache_ttl(mut self, ttl: Option<Duration>) -> Self {
         self.category_cache_ttl = ttl;
+        self
+    }
+
+    /// Configures whether native network interface monitoring is enabled.
+    #[must_use]
+    pub fn with_network(mut self, enable: bool) -> Self {
+        self.enable_network = enable;
         self
     }
 }

@@ -14,9 +14,11 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
     DISK_GEOMETRY_EX, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IOCTL_STORAGE_PREDICT_FAILURE,
-    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    IOCTL_STORAGE_QUERY_PROPERTY, NVMeDataTypeLogPage, PropertyStandardQuery, ProtocolTypeNvme,
     STORAGE_DEVICE_DESCRIPTOR, STORAGE_PREDICT_FAILURE, STORAGE_PROPERTY_QUERY,
-    STORAGE_TEMPERATURE_DATA_DESCRIPTOR, StorageDeviceProperty, StorageDeviceTemperatureProperty,
+    STORAGE_PROTOCOL_DATA_DESCRIPTOR, STORAGE_PROTOCOL_SPECIFIC_DATA,
+    STORAGE_TEMPERATURE_DATA_DESCRIPTOR, StorageAdapterProtocolSpecificProperty,
+    StorageDeviceProperty, StorageDeviceTemperatureProperty,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -26,8 +28,8 @@ use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
 use crate::providers::windows::{OwnedWinHandle, utf16_z_to_string};
 use crate::sensors::storage as storage_sensors;
 use crate::types::{
-    DataSource, DiskHealthInfo, HardwareCategory, LogicalVolumeInfo, PhysicalDiskInfo,
-    ReadingStatus, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
+    DataSource, DiskHealthInfo, HardwareCategory, LogicalVolumeInfo, NvmeHealthInfo,
+    PhysicalDiskInfo, ReadingStatus, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
 };
 
 const MAX_PHYSICAL_DRIVES: u32 = 16;
@@ -44,6 +46,10 @@ pub struct WindowsStorageProvider {
     pdh: Option<PdhQuery>,
     read_counter: Option<PdhCounter>,
     write_counter: Option<PdhCounter>,
+    read_iops_counter: Option<PdhCounter>,
+    write_iops_counter: Option<PdhCounter>,
+    latency_counter: Option<PdhCounter>,
+    queue_len_counter: Option<PdhCounter>,
 }
 
 impl WindowsStorageProvider {
@@ -53,7 +59,15 @@ impl WindowsStorageProvider {
         topology_refresh_interval: Option<Duration>,
         health_refresh_interval: Option<Duration>,
     ) -> Self {
-        let (pdh, read_counter, write_counter) = match PdhQuery::open() {
+        let (
+            pdh,
+            read_counter,
+            write_counter,
+            read_iops_counter,
+            write_iops_counter,
+            latency_counter,
+            queue_len_counter,
+        ) = match PdhQuery::open() {
             Ok(mut q) => {
                 let r = q
                     .add_english_counter(r"\PhysicalDisk(*)\Disk Read Bytes/sec")
@@ -61,14 +75,32 @@ impl WindowsStorageProvider {
                 let w = q
                     .add_english_counter(r"\PhysicalDisk(*)\Disk Write Bytes/sec")
                     .ok();
-                if r.is_some() || w.is_some() {
+                let ri = q
+                    .add_english_counter(r"\PhysicalDisk(*)\Disk Reads/sec")
+                    .ok();
+                let wi = q
+                    .add_english_counter(r"\PhysicalDisk(*)\Disk Writes/sec")
+                    .ok();
+                let lat = q
+                    .add_english_counter(r"\PhysicalDisk(*)\Avg. Disk sec/Transfer")
+                    .ok();
+                let ql = q
+                    .add_english_counter(r"\PhysicalDisk(*)\Current Disk Queue Length")
+                    .ok();
+                if r.is_some()
+                    || w.is_some()
+                    || ri.is_some()
+                    || wi.is_some()
+                    || lat.is_some()
+                    || ql.is_some()
+                {
                     let _ = q.collect();
-                    (Some(q), r, w)
+                    (Some(q), r, w, ri, wi, lat, ql)
                 } else {
-                    (None, None, None)
+                    (None, None, None, None, None, None, None)
                 }
             }
-            Err(_) => (None, None, None),
+            Err(_) => (None, None, None, None, None, None, None),
         };
 
         Self {
@@ -82,6 +114,10 @@ impl WindowsStorageProvider {
             pdh,
             read_counter,
             write_counter,
+            read_iops_counter,
+            write_iops_counter,
+            latency_counter,
+            queue_len_counter,
         }
     }
 }
@@ -124,13 +160,17 @@ impl StorageProvider for WindowsStorageProvider {
             && is_refresh_due(self.last_health_scan, self.health_refresh_interval)
         {
             for disk in &mut self.cached_disks {
-                disk.health = refresh_disk_health(&disk.device_path);
+                disk.health = refresh_disk_health(&disk.device_path, disk.bus_type == "NVMe");
             }
             self.last_health_scan = Some(Instant::now());
         }
 
         let mut read_bps_map: HashMap<u32, u64> = HashMap::new();
         let mut write_bps_map: HashMap<u32, u64> = HashMap::new();
+        let mut read_iops_map: HashMap<u32, f64> = HashMap::new();
+        let mut write_iops_map: HashMap<u32, f64> = HashMap::new();
+        let mut latency_ms_map: HashMap<u32, f64> = HashMap::new();
+        let mut queue_len_map: HashMap<u32, f64> = HashMap::new();
         if let Some(pdh) = self.pdh.as_mut()
             && pdh.collect().is_ok()
             && pdh.samples_collected() >= 2
@@ -153,11 +193,51 @@ impl StorageProvider for WindowsStorageProvider {
                     }
                 }
             }
+            if let Some(c) = self.read_iops_counter
+                && let Ok(items) = pdh.read_double_array(c)
+            {
+                for item in items {
+                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
+                        read_iops_map.insert(idx, item.value.max(0.0));
+                    }
+                }
+            }
+            if let Some(c) = self.write_iops_counter
+                && let Ok(items) = pdh.read_double_array(c)
+            {
+                for item in items {
+                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
+                        write_iops_map.insert(idx, item.value.max(0.0));
+                    }
+                }
+            }
+            if let Some(c) = self.latency_counter
+                && let Ok(items) = pdh.read_double_array(c)
+            {
+                for item in items {
+                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
+                        latency_ms_map.insert(idx, item.value.max(0.0) * 1000.0);
+                    }
+                }
+            }
+            if let Some(c) = self.queue_len_counter
+                && let Ok(items) = pdh.read_double_array(c)
+            {
+                for item in items {
+                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
+                        queue_len_map.insert(idx, item.value.max(0.0));
+                    }
+                }
+            }
         }
 
         for disk in &mut self.cached_disks {
             disk.read_bytes_per_sec = read_bps_map.get(&disk.index).copied();
             disk.write_bytes_per_sec = write_bps_map.get(&disk.index).copied();
+            disk.read_iops = read_iops_map.get(&disk.index).copied();
+            disk.write_iops = write_iops_map.get(&disk.index).copied();
+            disk.avg_latency_ms = latency_ms_map.get(&disk.index).copied();
+            disk.queue_length = queue_len_map.get(&disk.index).copied();
         }
 
         let physical_disks = self.cached_disks.clone();
@@ -219,6 +299,46 @@ impl StorageProvider for WindowsStorageProvider {
                     DataSource::Pdh,
                 ));
             }
+            if let Some(riops) = disk.read_iops {
+                sensors.push(SensorReading::ok(
+                    storage_sensors::disk_read_iops_id(disk.index),
+                    format!("Disk {} ({}) Read IOPS", disk.index, disk.model),
+                    HardwareCategory::Storage,
+                    SensorValue::Float(riops),
+                    SensorUnit::Iops,
+                    DataSource::Pdh,
+                ));
+            }
+            if let Some(wiops) = disk.write_iops {
+                sensors.push(SensorReading::ok(
+                    storage_sensors::disk_write_iops_id(disk.index),
+                    format!("Disk {} ({}) Write IOPS", disk.index, disk.model),
+                    HardwareCategory::Storage,
+                    SensorValue::Float(wiops),
+                    SensorUnit::Iops,
+                    DataSource::Pdh,
+                ));
+            }
+            if let Some(lat) = disk.avg_latency_ms {
+                sensors.push(SensorReading::ok(
+                    storage_sensors::disk_latency_ms_id(disk.index),
+                    format!("Disk {} ({}) Avg Latency", disk.index, disk.model),
+                    HardwareCategory::Storage,
+                    SensorValue::Float(lat),
+                    SensorUnit::Milliseconds,
+                    DataSource::Pdh,
+                ));
+            }
+            if let Some(ql) = disk.queue_length {
+                sensors.push(SensorReading::ok(
+                    storage_sensors::disk_queue_length_id(disk.index),
+                    format!("Disk {} ({}) Queue Length", disk.index, disk.model),
+                    HardwareCategory::Storage,
+                    SensorValue::Float(ql),
+                    SensorUnit::Count,
+                    DataSource::Pdh,
+                ));
+            }
 
             if self.enable_smart_probe {
                 let pred_id = storage_sensors::disk_predict_failure_id(disk.index);
@@ -259,6 +379,34 @@ impl StorageProvider for WindowsStorageProvider {
                         status,
                     ),
                 });
+
+                if let Some(nvme) = &disk.health.nvme_health {
+                    sensors.push(SensorReading::ok(
+                        storage_sensors::disk_nvme_spare_id(disk.index),
+                        format!("Disk {} ({}) NVMe Available Spare", disk.index, disk.model),
+                        HardwareCategory::Storage,
+                        SensorValue::Unsigned(u64::from(nvme.available_spare_percent)),
+                        SensorUnit::Percent,
+                        DataSource::StorageIoctl,
+                    ));
+                    sensors.push(SensorReading::ok(
+                        storage_sensors::disk_nvme_percentage_used_id(disk.index),
+                        format!("Disk {} ({}) NVMe Wear Used", disk.index, disk.model),
+                        HardwareCategory::Storage,
+                        SensorValue::Unsigned(u64::from(nvme.percentage_used)),
+                        SensorUnit::Percent,
+                        DataSource::StorageIoctl,
+                    ));
+                    let errs = u64::try_from(nvme.media_errors).unwrap_or(u64::MAX);
+                    sensors.push(SensorReading::ok(
+                        storage_sensors::disk_nvme_media_errors_id(disk.index),
+                        format!("Disk {} ({}) NVMe Media Errors", disk.index, disk.model),
+                        HardwareCategory::Storage,
+                        SensorValue::Unsigned(errs),
+                        SensorUnit::Count,
+                        DataSource::StorageIoctl,
+                    ));
+                }
             }
         }
 
@@ -461,11 +609,12 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> Vec<PhysicalDiskInfo> {
         let capacity_bytes = query_disk_capacity(&handle);
 
         let health = if enable_smart_probe {
-            probe_disk_health(&handle, &wide_path)
+            probe_disk_health(&handle, &wide_path, bus_type == "NVMe")
         } else {
             DiskHealthInfo {
                 predict_failure: None,
                 temperature_celsius: None,
+                nvme_health: None,
                 predict_failure_status: ReadingStatus::Unavailable,
                 temperature_status: ReadingStatus::Unavailable,
                 status: ReadingStatus::Unavailable,
@@ -483,6 +632,10 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> Vec<PhysicalDiskInfo> {
             capacity_bytes,
             read_bytes_per_sec: None,
             write_bytes_per_sec: None,
+            read_iops: None,
+            write_iops: None,
+            avg_latency_ms: None,
+            queue_length: None,
             health,
         });
     }
@@ -666,7 +819,7 @@ fn status_to_reading(
     }
 }
 
-fn refresh_disk_health(device_path: &str) -> DiskHealthInfo {
+fn refresh_disk_health(device_path: &str, is_nvme: bool) -> DiskHealthInfo {
     let wide_path = HSTRING::from(device_path);
     // SAFETY: `wide_path` is NUL-terminated UTF-16 and uses metadata-only access first.
     let handle_res = unsafe {
@@ -682,10 +835,11 @@ fn refresh_disk_health(device_path: &str) -> DiskHealthInfo {
     };
     match handle_res {
         Ok(raw) => match OwnedWinHandle::new(raw) {
-            Some(owned) => probe_disk_health(&owned, &wide_path),
+            Some(owned) => probe_disk_health(&owned, &wide_path, is_nvme),
             None => DiskHealthInfo {
                 predict_failure: None,
                 temperature_celsius: None,
+                nvme_health: None,
                 predict_failure_status: ReadingStatus::Unavailable,
                 temperature_status: ReadingStatus::Unavailable,
                 status: ReadingStatus::Unavailable,
@@ -696,6 +850,7 @@ fn refresh_disk_health(device_path: &str) -> DiskHealthInfo {
             DiskHealthInfo {
                 predict_failure: None,
                 temperature_celsius: None,
+                nvme_health: None,
                 predict_failure_status: status.clone(),
                 temperature_status: status.clone(),
                 status,
@@ -704,12 +859,22 @@ fn refresh_disk_health(device_path: &str) -> DiskHealthInfo {
     }
 }
 
-fn probe_disk_health(meta_handle: &OwnedWinHandle, wide_path: &HSTRING) -> DiskHealthInfo {
+fn probe_disk_health(
+    meta_handle: &OwnedWinHandle,
+    wide_path: &HSTRING,
+    is_nvme: bool,
+) -> DiskHealthInfo {
     let mut temp_res = query_storage_temperature(meta_handle);
     let mut pred_res = query_predict_failure(meta_handle);
+    let mut nvme_health = if is_nvme {
+        probe_nvme_health(meta_handle)
+    } else {
+        None
+    };
 
     let need_rw = matches!(pred_res, Err(c) if c == ERROR_ACCESS_DENIED.0)
-        || matches!(temp_res, Err(c) if c == ERROR_ACCESS_DENIED.0);
+        || matches!(temp_res, Err(c) if c == ERROR_ACCESS_DENIED.0)
+        || (is_nvme && nvme_health.is_none());
 
     if need_rw {
         // Retry with `GENERIC_READ` only when permitted; never force elevation.
@@ -733,6 +898,9 @@ fn probe_disk_health(meta_handle: &OwnedWinHandle, wide_path: &HSTRING) -> DiskH
                     if matches!(pred_res, Err(c) if c == ERROR_ACCESS_DENIED.0) {
                         pred_res = query_predict_failure(&owned);
                     }
+                    if is_nvme && nvme_health.is_none() {
+                        nvme_health = probe_nvme_health(&owned);
+                    }
                 }
             }
             Err(e) => {
@@ -752,21 +920,130 @@ fn probe_disk_health(meta_handle: &OwnedWinHandle, wide_path: &HSTRING) -> DiskH
         Err(code) => (None, map_ioctl_error_to_status(code)),
     };
 
-    let (temperature_celsius, temperature_status) = match temp_res {
+    let (mut temperature_celsius, mut temperature_status) = match temp_res {
         Ok(Some(temp)) => (Some(temp), ReadingStatus::Ok),
         Ok(None) => (None, ReadingStatus::HardwareNotSupported),
         Err(code) => (None, map_ioctl_error_to_status(code)),
     };
+
+    if temperature_celsius.is_none()
+        && let Some(nvme_temp) = nvme_health.as_ref().and_then(|n| n.temperature_celsius)
+    {
+        temperature_celsius = Some(nvme_temp);
+        temperature_status = ReadingStatus::Ok;
+    }
 
     let status = predict_failure_status.clone();
 
     DiskHealthInfo {
         predict_failure,
         temperature_celsius,
+        nvme_health,
         predict_failure_status,
         temperature_status,
         status,
     }
+}
+
+/// Parses a 512-byte NVMe SMART / Health Information Log page (`Log Page ID 0x02`).
+pub(crate) fn parse_nvme_smart_log(buf: &[u8]) -> Option<NvmeHealthInfo> {
+    if buf.len() < 176 {
+        return None;
+    }
+    let critical_warning = buf[0];
+    let kelvin = u16::from_le_bytes([buf[1], buf[2]]);
+    let temperature_celsius = (200..=450)
+        .contains(&kelvin)
+        .then(|| f64::from(kelvin) - 273.15);
+    let available_spare_percent = buf[3];
+    let available_spare_threshold_percent = buf[4];
+    let percentage_used = buf[5];
+    let mut media_err_bytes = [0u8; 16];
+    media_err_bytes.copy_from_slice(&buf[160..176]);
+    let media_errors = u128::from_le_bytes(media_err_bytes);
+
+    Some(NvmeHealthInfo {
+        critical_warning,
+        temperature_celsius,
+        available_spare_percent,
+        available_spare_threshold_percent,
+        percentage_used,
+        media_errors,
+    })
+}
+
+fn probe_nvme_health(handle: &OwnedWinHandle) -> Option<NvmeHealthInfo> {
+    const NVME_LOG_PAGE_SMART_HEALTH: u32 = 0x02;
+    const NVME_LOG_LEN: usize = 512;
+
+    let header_size = core::mem::offset_of!(STORAGE_PROPERTY_QUERY, AdditionalParameters);
+    let proto_size = size_of::<STORAGE_PROTOCOL_SPECIFIC_DATA>();
+    let total_size = header_size + proto_size + NVME_LOG_LEN;
+    let mut buf = vec![0u8; total_size];
+
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageAdapterProtocolSpecificProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let proto = STORAGE_PROTOCOL_SPECIFIC_DATA {
+        ProtocolType: ProtocolTypeNvme,
+        DataType: NVMeDataTypeLogPage.0 as u32,
+        ProtocolDataRequestValue: NVME_LOG_PAGE_SMART_HEALTH,
+        ProtocolDataRequestSubValue: 0,
+        ProtocolDataOffset: proto_size as u32,
+        ProtocolDataLength: NVME_LOG_LEN as u32,
+        FixedProtocolReturnData: 0,
+        ProtocolDataRequestSubValue2: 0,
+        ProtocolDataRequestSubValue3: 0,
+        ProtocolDataRequestSubValue4: 0,
+    };
+
+    // SAFETY: Writing aligned POD structs via `write_unaligned` into `buf` of length `header_size + proto_size + 512`.
+    unsafe {
+        buf.as_mut_ptr()
+            .cast::<STORAGE_PROPERTY_QUERY>()
+            .write_unaligned(query);
+        buf.as_mut_ptr()
+            .add(header_size)
+            .cast::<STORAGE_PROTOCOL_SPECIFIC_DATA>()
+            .write_unaligned(proto);
+    }
+
+    let mut bytes_returned: u32 = 0;
+    // SAFETY: `buf` serves as both input query descriptor and output data buffer for `IOCTL_STORAGE_QUERY_PROPERTY`.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle.0,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(buf.as_ptr().cast()),
+            total_size as u32,
+            Some(buf.as_mut_ptr().cast()),
+            total_size as u32,
+            Some(&mut bytes_returned),
+            None,
+        )
+    }
+    .is_ok();
+
+    if !ok || (bytes_returned as usize) < size_of::<STORAGE_PROTOCOL_DATA_DESCRIPTOR>() {
+        return None;
+    }
+
+    // SAFETY: Response size verified to hold `STORAGE_PROTOCOL_DATA_DESCRIPTOR`.
+    let desc = unsafe {
+        buf.as_ptr()
+            .cast::<STORAGE_PROTOCOL_DATA_DESCRIPTOR>()
+            .read_unaligned()
+    };
+    let data_start = core::mem::offset_of!(STORAGE_PROTOCOL_DATA_DESCRIPTOR, ProtocolSpecificData)
+        + desc.ProtocolSpecificData.ProtocolDataOffset as usize;
+    let data_len = desc.ProtocolSpecificData.ProtocolDataLength as usize;
+    if data_len == 0 || data_start + data_len > buf.len() {
+        return None;
+    }
+
+    parse_nvme_smart_log(&buf[data_start..data_start + data_len])
 }
 
 fn query_storage_temperature(handle: &OwnedWinHandle) -> Result<Option<f64>, u32> {

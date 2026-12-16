@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use super::sensor::{HardwareCategory, ReadingStatus, SensorReading};
+use super::sensor::{DataFreshness, HardwareCategory, ReadingStatus, SensorReading};
 
 /// Type of processor cache reported by the operating system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -186,21 +186,41 @@ pub struct GpuSnapshot {
     pub sensors: Vec<SensorReading>,
 }
 
+/// NVMe SMART / Health Log telemetry read via `StorageAdapterProtocolSpecificProperty`.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct NvmeHealthInfo {
+    /// Controller critical warning bitmask (`0` = healthy).
+    pub critical_warning: u8,
+    /// Composite NVMe controller temperature in Celsius.
+    pub temperature_celsius: Option<f64>,
+    /// Remaining normalized spare capacity percentage (`0..=100`).
+    pub available_spare_percent: u8,
+    /// Vendor-defined threshold below which available spare triggers a warning (`0..=100`).
+    pub available_spare_threshold_percent: u8,
+    /// Estimated percentage of NVM life used (`0..=255`, may exceed `100`).
+    pub percentage_used: u8,
+    /// Total unrecovered data integrity / media errors recorded by controller.
+    pub media_errors: u128,
+}
+
 /// SMART failure-prediction and storage temperature summary for a physical disk.
 ///
-/// Note: Phase 1 queries Windows `IOCTL_STORAGE_PREDICT_FAILURE` (failure prediction flag only,
-/// not full SMART attribute tables) and `StorageDeviceTemperatureProperty` independently.
+/// Note: Queries Windows `IOCTL_STORAGE_PREDICT_FAILURE` (failure prediction flag only),
+/// `StorageDeviceTemperatureProperty`, and (for NVMe drives) NVMe Health Log independently.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiskHealthInfo {
     /// `Some(true)` if storage driver predicts imminent failure, `Some(false)` if no failure predicted,
     /// `None` if unsupported or inaccessible.
     pub predict_failure: Option<bool>,
-    /// Drive temperature in Celsius if exposed via `StorageDeviceTemperatureProperty`.
+    /// Drive temperature in Celsius if exposed via `StorageDeviceTemperatureProperty` or NVMe health log.
     pub temperature_celsius: Option<f64>,
+    /// Detailed NVMe SMART/Health log when queried on an NVMe adapter.
+    pub nvme_health: Option<NvmeHealthInfo>,
     /// Status of the SMART failure-prediction query (`IOCTL_STORAGE_PREDICT_FAILURE`).
     pub predict_failure_status: ReadingStatus,
-    /// Status of the storage temperature query (`StorageDeviceTemperatureProperty`).
+    /// Status of the storage temperature query (`StorageDeviceTemperatureProperty` / NVMe log).
     pub temperature_status: ReadingStatus,
     /// Mirrors [`Self::predict_failure_status`] (never `Ok` unless `predict_failure` succeeded).
     pub status: ReadingStatus,
@@ -230,6 +250,14 @@ pub struct PhysicalDiskInfo {
     pub read_bytes_per_sec: Option<u64>,
     /// Live write throughput in bytes/sec (from PDH `\PhysicalDisk(*)\Disk Write Bytes/sec`).
     pub write_bytes_per_sec: Option<u64>,
+    /// Live read operations per second (from PDH `\PhysicalDisk(*)\Disk Reads/sec`).
+    pub read_iops: Option<f64>,
+    /// Live write operations per second (from PDH `\PhysicalDisk(*)\Disk Writes/sec`).
+    pub write_iops: Option<f64>,
+    /// Average transfer latency in milliseconds (from PDH `\PhysicalDisk(*)\Avg. Disk sec/Transfer`).
+    pub avg_latency_ms: Option<f64>,
+    /// Current I/O request queue depth (from PDH `\PhysicalDisk(*)\Current Disk Queue Length`).
+    pub queue_length: Option<f64>,
     /// Best-effort health and SMART probe results.
     pub health: DiskHealthInfo,
 }
@@ -367,6 +395,57 @@ pub struct SystemSnapshot {
 }
 
 /// Severity level for an automated [`HardwareAlert`].
+/// Active network interface metadata, byte/packet counters, and live throughput.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct NetworkInterfaceInfo {
+    /// Persistent `NET_LUID` integer value.
+    pub luid: u64,
+    /// Friendly OS interface alias (e.g., `"Ethernet"`, `"Wi-Fi"`).
+    pub alias: String,
+    /// Hardware adapter description.
+    pub description: String,
+    /// Interface media type classification (e.g., `"Ethernet"`, `"Wi-Fi"`).
+    pub interface_type: String,
+    /// Whether the operational link state is Up.
+    pub is_up: bool,
+    /// Negotiated transmit link speed in bits/sec, if reported.
+    pub transmit_link_speed_bps: Option<u64>,
+    /// Negotiated receive link speed in bits/sec, if reported.
+    pub receive_link_speed_bps: Option<u64>,
+    /// Cumulative received bytes.
+    pub bytes_received: u64,
+    /// Cumulative transmitted bytes.
+    pub bytes_sent: u64,
+    /// Cumulative received packets (unicast + non-unicast).
+    pub packets_received: u64,
+    /// Cumulative transmitted packets (unicast + non-unicast).
+    pub packets_sent: u64,
+    /// Cumulative receive error count.
+    pub in_errors: u64,
+    /// Cumulative transmit error count.
+    pub out_errors: u64,
+    /// Computed live download rate in bytes/sec (`None` on first sample).
+    pub download_bytes_per_sec: Option<u64>,
+    /// Computed live upload rate in bytes/sec (`None` on first sample).
+    pub upload_bytes_per_sec: Option<u64>,
+}
+
+/// Network subsystem telemetry snapshot across active physical/virtual adapters.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct NetworkSnapshot {
+    /// Enumerated non-loopback network interfaces.
+    pub interfaces: Vec<NetworkInterfaceInfo>,
+    /// Aggregate live download throughput across interfaces in bytes/sec (`None` until delta exists).
+    pub total_download_bytes_per_sec: Option<u64>,
+    /// Aggregate live upload throughput across interfaces in bytes/sec (`None` until delta exists).
+    pub total_upload_bytes_per_sec: Option<u64>,
+    /// Individual network sensor readings.
+    pub sensors: Vec<SensorReading>,
+}
+
+/// Severity level for automated diagnostic hardware/kernel alerts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AlertSeverity {
@@ -375,12 +454,28 @@ pub enum AlertSeverity {
     Critical,
 }
 
+/// Confidence / evidence grade attached to a [`HardwareAlert`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AlertEvidence {
+    /// Hardware/firmware explicitly reported a verified fault flag (e.g., SMART predict failure or NVMe CriticalWarning).
+    Confirmed,
+    /// Strong quantitative indicator (e.g., high Nonpaged Pool, elevated NVMe wear, or controller media errors).
+    StrongIndicator,
+    /// Indirect OS symptom (e.g., controller/device disappearance or I/O error status; cannot isolate physical cable vs controller).
+    PossibleCause,
+    /// Anomaly detected without sufficient telemetry to classify root cause.
+    InsufficientEvidence,
+}
+
 /// Diagnostic hardware or system anomaly detected during polling (e.g., SMART failure, I/O fault, pool leak).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HardwareAlert {
     /// Alert severity.
     pub severity: AlertSeverity,
+    /// Confidence grade backing this alert.
+    pub evidence: AlertEvidence,
     /// Affected hardware domain.
     pub category: HardwareCategory,
     /// Associated sensor or device identifier.
@@ -403,6 +498,8 @@ pub struct ThermalSnapshot {
 pub struct HardwareSnapshot {
     /// Snapshot capture timestamp.
     pub timestamp: SystemTime,
+    /// Whether this snapshot is freshly measured, cached, or stale.
+    pub freshness: DataFreshness,
     /// CPU telemetry.
     pub cpu: CpuSnapshot,
     /// Physical and virtual memory telemetry.
@@ -411,6 +508,8 @@ pub struct HardwareSnapshot {
     pub gpu: GpuSnapshot,
     /// Storage device and volume telemetry.
     pub storage: StorageSnapshot,
+    /// Network interface telemetry.
+    pub network: NetworkSnapshot,
     /// System and OS telemetry.
     pub system: SystemSnapshot,
     /// Thermal telemetry.
