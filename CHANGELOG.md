@@ -2,6 +2,87 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.0] — Pure User-Mode `stable` Release (`stable` branch)
+
+Promotes the full `0.5.0-beta.1`..`0.5.0-beta.8` cycle cleanly to `stable` with `default = []` (pure user-mode Windows 10/11 & Linux, zero kernel drivers or PawnIO active by default):
+- **Architecture, Performance & Lifecycle**: `MonitorState::{Inactive, Waiting, Active}` (near-`0 B` dormant mode, trimmed `Waiting` standby, `Active` default + parallel cold initialization), zero-clone `read_all_shared() -> Arc<HardwareSnapshot>`, `SharedMonitor`, `read_selected`, `CategoryCacheTtls`, lazy Storage/Thermal/GPU-Engine PDH init, `trim_memory()`, `low_memory_profile()`, ultra-lean `with_flatten_sensors(false)` & `with_gpu_engine_pdh(false)`.
+- **Ergonomics, Observability & Safety**: `prelude::*`, `QuickSummary` (`monitor.quick_summary()`), 1-liner accessors (`gpu_power_watts()`, `measured_power_watts()`, etc.), zero-dep Prometheus export (`to_prometheus()`), no-lies provider status (`is_ok()`, `is_degraded()`, `Option<f64>` memory helpers), typed `ReadingStatus::IoFault`, configurable `AlertThresholds`, per-provider circuit breaker (`provider_failure_backoff`), hardened PawnIO elevated module resolution, `ThermalSamplingMode::Exact2`, extended GPU specs (`subsys_id`, `revision`, `vram_type`, `vram_bandwidth_mbps`), `[package.metadata.docs.rs]` Windows+Linux docs, `README.es.md`, creator note, and `examples/{dump_hardware,endurance_stress}.rs`.
+
+## [0.5.0-beta.8] — Prometheus Export, Doctests & FFI ABI Layout Tests (`beta` branch)
+
+### Added
+- **Zero-Dependency Prometheus Exposition Format ([src/types/hardware.rs](src/types/hardware.rs))**: Added `QuickSummary::to_prometheus()` and `HardwareSnapshot::to_prometheus()` outputting valid Prometheus text gauges (`chl_snapshot_degraded`, `chl_alerts_active`, `chl_provider_ok{category=...}`, CPU/RAM/kernel-pool/GPU/network gauges) while omitting `None` metrics instead of fabricating `0`.
+- **Executable Doctests ([src/lib.rs](src/lib.rs), [src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs), [src/types/hardware.rs](src/types/hardware.rs))**: Added doctests across `prelude`, `AlertThresholds`, `MonitorState`, `QuickSummary`, and `SharedMonitor` verified by `cargo test --doc`.
+- **FFI ABI Layout & Size Tests ([adl.rs](src/providers/windows/vendor/amd/adl.rs), [nvml.rs](src/providers/windows/vendor/nvidia/nvml.rs))**: Verified `size_of` / `align_of` invariants across AMD ADL2 and NVIDIA NVML FFI structs alongside Prometheus unit tests in [src/tests.rs](src/tests.rs).
+
+## [0.5.0-beta.7] — Honest Failure Statuses, `QuickSummary`, Circuit Breaker, `prelude` & Security Hardening (`beta` branch)
+
+### Fixed & Hardened
+- **No-Lies Provider Status (`is_ok()` / `is_degraded()` + `Option<f64>` Memory Helpers) ([src/types/hardware.rs](src/types/hardware.rs), [src/monitor.rs](src/monitor.rs))**: Added `provider_status()` and `is_ok()` on all 7 category snapshots plus `HardwareSnapshot::is_degraded()`, and updated `memory_usage_percent()`, `memory_used_gib()`, and `memory_total_gib()` to return `Option<f64>` (`None` when the memory provider fails instead of reporting a misleading `0.0%`).
+- **Typed Storage I/O Fault Status ([src/types/sensor.rs](src/types/sensor.rs), [src/providers/windows/storage.rs](src/providers/windows/storage.rs))**: Added `ReadingStatus::IoFault(String)` for Win32 `ERROR_CRC` / `ERROR_IO_DEVICE` errors and replaced fragile `msg.contains("Hardware I/O fault")` alert checks with typed matching.
+- **PawnIO Elevated Path Hardening ([src/providers/windows/vendor/pawnio.rs](src/providers/windows/vendor/pawnio.rs))**: Removed implicit `CHL_PAWNIO_*` environment variable and user-writable `%LOCALAPPDATA%` module fallback when resolving signed `.bin` modules; CHL now loads only explicit `MonitorConfig` paths or Admin-protected `C:\Program Files\PawnIO\modules\`.
+- **`docs.rs` Multi-Target Metadata ([Cargo.toml](Cargo.toml))**: Configured `[package.metadata.docs.rs]` with `default-target = "x86_64-pc-windows-msvc"` and both Windows/Linux targets so Windows APIs render cleanly on docs.rs.
+
+### Added
+- **Configurable `AlertThresholds` ([src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs))**: Made Nonpaged Pool warning/critical GiB, disk temperature warning/critical °C, and NVMe endurance wear % configurable (or disableable via `AlertThresholds::disabled()` / `MonitorConfig::with_alerts(false)`).
+- **Per-Provider Circuit Breaker ([src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs))**: After 3 consecutive failures, failing providers back off for `provider_failure_backoff` (default `5 s`) without stalling the rest of the snapshot.
+- **`QuickSummary` & `prelude` ([src/types/hardware.rs](src/types/hardware.rs), [src/lib.rs](src/lib.rs))**: Added `monitor.quick_summary()` (polls only CPU + RAM + GPU for HUDs/overlays) and `use chromatic_hardware::prelude::*;`.
+
+## [0.5.0-beta.6] — Ergonomic 1-Liners (`gpu_power_watts()`, `measured_power_watts()`, Snapshot Helpers) (`beta` branch)
+
+### Added
+- **Ergonomic 1-Liner Accessors ([src/types/hardware.rs](src/types/hardware.rs), [src/monitor.rs](src/monitor.rs))**:
+  - Added `GpuSnapshot::{primary_adapter, power_watts, total_power_watts, temperature_celsius, utilization_percent}` (skips software/WARP adapters by default when selecting the primary physical GPU and never fabricates `0.0 W` when unavailable).
+  - Added `HardwareSnapshot` convenience methods: `cpu_usage_percent()`, `cpu_temp_celsius()`, `cpu_power_watts()`, `memory_usage_percent()`, `memory_used_gib()`, `memory_total_gib()`, `gpu_temp_celsius()`, `gpu_power_watts()`, `total_gpu_power_watts()`, `gpu_usage_percent()`, `measured_power_watts()`, `battery_percent()`, `download_mbps()`, and `upload_mbps()`.
+  - Added direct single-subsystem 1-liners on `HardwareMonitor` & `SharedMonitor`: `gpu_power_watts()`, `total_gpu_power_watts()`, `gpu_temp_celsius()`, `gpu_usage_percent()`, `cpu_power_watts()`, `cpu_temp_celsius()`, `cpu_usage_percent()`, `memory_usage_percent()`, and `measured_power_watts()`.
+
+## [0.5.0-beta.5] — 3-Mode Lifecycle (`Inactive` / `Waiting` / `Active`), Exponential Endurance & Organized Docs (`beta` branch)
+
+### Added & Changed
+- **Lifecycle Operating Modes ([config.rs](src/config.rs), [monitor.rs](src/monitor.rs), [lib.rs](src/lib.rs))**: Added `MonitorState::{Inactive, Waiting, Active}` plus `new_inactive()`, `with_state()`, `state()`, and `set_state()` on both `HardwareMonitor` and `SharedMonitor`:
+  - `Inactive`: tears down native providers (`providers = None`, zero OS handles/PDH/DXGI/vendor DLLs) and trims memory for near-`0 B` overhead; querying while `Inactive` lazily wakes to `Active` on demand (explicitly incurring cold-init latency on that wake call).
+  - `Waiting`: keeps providers initialized and armed for instant response while clearing caches and calling `EmptyWorkingSet` on Windows.
+  - `Active`: normal active polling (default).
+- **Exponential Multi-Thread Stress & 3-Mode Verification ([examples/endurance_stress.rs](examples/endurance_stress.rs))**: Expanded into a 4-part endurance suite verifying `Inactive`/`Waiting`/`Active` memory & wake timings plus `2 -> 4 -> 8 -> 16 -> 32 -> 64`-thread exponential load waves, mixed uncached bursts, 8,000 fresh polls, and 63 `Inactive <-> Active` churn cycles.
+- **Documentation & Creator Note ([docs/NOTE_FROM_CREATOR.md](docs/NOTE_FROM_CREATOR.md), [docs/LIFECYCLE_AND_MODES.md](docs/LIFECYCLE_AND_MODES.md), [docs/README.md](docs/README.md))**: Added a personal creator note apologizing for any edge-case bugs (solo developer working with AI + thank-you), documented the 3 lifecycle modes and wake latency tradeoffs, and indexed every guide under `docs/`.
+
+## [0.5.0-beta.4] — Lazy PDH Initialization, `trim_memory()` & `low_memory_profile()` (`beta` branch)
+
+### Added & Changed (Memory & Cold-Init Optimization)
+- **Lazy PDH Initialization ([storage.rs](src/providers/windows/storage.rs), [thermal.rs](src/providers/windows/thermal.rs), [gpu.rs](src/providers/windows/gpu.rs))**: Deferred `\PhysicalDisk(*)`, `\Thermal Zone Information(*)`, and `\GPU Engine(*)` PDH handle creation until first query of those subsystems, reducing cold `HardwareMonitor::new()` work and avoiding unused PDH allocations in selective/low-memory profiles.
+- **Working-Set Trimming & Low-Memory Preset ([monitor.rs](src/monitor.rs), [config.rs](src/config.rs))**: Added `HardwareMonitor::trim_memory()` / `SharedMonitor::trim_memory()` (clears internal caches and calls Win32 `EmptyWorkingSet(GetCurrentProcess())`) plus `MonitorConfig::low_memory_profile()`.
+- **Active Post-Trim Memory Benchmark ([examples/benchmark.rs](examples/benchmark.rs))**: Added pre-trim vs post-trim + 30 live-poll Working Set and Private Bytes measurements for both `Default` and `MonitorConfig::low_memory_profile()`.
+
+## [0.5.0-beta.3] — Ultra-Lean Mode, Linux `Exact2` Fix & Sustained CPU/RAM Profiling (`beta` branch)
+
+### Fixed (Cross-Platform CI)
+- **Ubuntu Clippy `dead_code` Fix ([linux/cpu.rs](src/providers/linux/cpu.rs), [linux/gpu.rs](src/providers/linux/gpu.rs), [linux/mod.rs](src/providers/linux/mod.rs))**: Wired `ThermalSamplingMode::Exact2` cleanly into `LinuxCpuProvider` and `LinuxGpuProvider` (`with_thermal_sampling`), fixing the `-D warnings` error on `average_exact2` on Linux targets.
+
+### Added & Changed (Performance & Low-Memory)
+- **Ultra-Lean Configuration Flags ([config.rs](src/config.rs), [monitor.rs](src/monitor.rs), [gpu.rs](src/providers/windows/gpu.rs))**: Added `MonitorConfig::with_flatten_sensors(bool)` (skips cloning all readings into `HardwareSnapshot::sensors` when typed snapshots suffice) and `MonitorConfig::with_gpu_engine_pdh(bool)` (skips opening PDH `\GPU Engine(*)\Utilization Percentage` when vendor telemetry or ultra-low RAM/CPU footprint is preferred).
+- **Zero-Alloc Sensor Builders & ADL2 Overdrive5 Memoization ([sensors/cpu.rs](src/sensors/cpu.rs), [sensors/gpu.rs](src/sensors/gpu.rs), [adl.rs](src/providers/windows/vendor/amd/adl.rs))**: Changed sensor helpers to accept `impl Into<SensorId>` without allocating on `&'static str`, and memoized unsupported legacy Overdrive5 fan-percentage probes per AMD adapter.
+- **Sustained CPU % & Commit RAM Benchmark ([examples/benchmark.rs](examples/benchmark.rs))**: Added live sustained 10 Hz / 60 Hz CPU % (`GetProcessTimes`), Working Set & Private Bytes (`GetProcessMemoryInfo`), and Ultra-Lean profile timings.
+
+## [0.5.0-beta.2] — `ThermalSamplingMode::Exact2` & GPU Memory/Revision Specs (`beta` branch)
+
+### Added
+- **2-Sample `Exact2` Thermal Averaging ([config.rs](src/config.rs), [cpu.rs](src/providers/windows/cpu.rs), [gpu.rs](src/providers/windows/gpu.rs))**: Added `ThermalSamplingMode` (`Standard` | `Exact2`) and `MonitorConfig::with_exact2_thermal(bool)`. When enabled, takes two thermal samples 1 ms apart and averages them for steadier CPU package and GPU readings.
+- **Full GPU Board & VRAM Specs ([hardware.rs](src/types/hardware.rs), [adl.rs](src/providers/windows/vendor/amd/adl.rs), [gpu.rs](src/providers/windows/gpu.rs))**: Added DXGI `subsys_id` and `revision` plus cached AMD ADL2 `ADL2_Adapter_MemoryInfo_Get` fields (`vram_type`, e.g., `"GDDR5"`, and `vram_bandwidth_mbps`).
+
+## [0.5.0-beta.1] — Zero-Clone `Arc` Cache, `SharedMonitor`, Adaptive TTLs & GPU PDH Split (`beta` branch)
+
+### Added
+- **Zero-Clone Shared Snapshots & Single-Flight Concurrency ([monitor.rs](src/monitor.rs), [lib.rs](src/lib.rs))**: Added `HardwareMonitor::read_all_shared() -> Result<Arc<HardwareSnapshot>, ChlError>` returning zero-copy `Arc` hits with `DataFreshness::Cached`, plus thread-safe `SharedMonitor` coalescing concurrent polling across threads cleanly.
+- **Selective Category Polling ([monitor.rs](src/monitor.rs))**: Added `HardwareMonitor::read_selected(&[HardwareCategory])` and `SharedMonitor::read_selected` so callers querying specific subsystems (e.g., CPU + Memory + GPU) skip unselected OS/IOCTL/network probes completely.
+- **Adaptive Per-Category Cache TTLs ([config.rs](src/config.rs))**: Added `CategoryCacheTtls`, `MonitorConfig::with_category_ttls()`, `MonitorConfig::with_smart_cache_defaults()` (`cpu`/`memory`/`gpu`/`network`: `100 ms`, `thermal`: `500 ms`, `storage`: `2 s`, `system`: `30 s`), and `MonitorConfig::with_gpu_engine_refresh_interval(Option<Duration>)` (default `250 ms`).
+- **Anonymized Diagnostic Dumper ([examples/dump_hardware.rs](examples/dump_hardware.rs))**: Added zero-dependency JSON hardware/status diagnostic example omitting hostnames and drive serials for bug reports.
+- **Multi-GPU, Ryzen Math & Cache Tests ([src/tests.rs](src/tests.rs))**: Added unit tests for `Arc::ptr_eq` cache hits, 4-thread `SharedMonitor` single-flight coalescing, `read_selected` skipping unrequested providers, `CategoryCacheTtls`, simulated RTX 4070 / Optimus / Intel Arc setups, and AMD Ryzen SMN/RAPL math.
+- **Dual-License Files ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE))**: Added explicit repository license files matching `Cargo.toml` (`MIT OR Apache-2.0`).
+
+### Changed (Performance)
+- **GPU PDH Engine Split ([gpu.rs](src/providers/windows/gpu.rs), [windows/mod.rs](src/providers/windows/mod.rs))**: Decoupled `\GPU Engine(*)\Utilization Percentage` polling into a dedicated `engine_pdh` refreshed on `gpu_engine_refresh_interval` (`250 ms` default) while keeping global VRAM counters and ADL2/NVML telemetry live every poll.
+- **Zero-Alloc `SensorId` ([sensor.rs](src/types/sensor.rs))**: Changed `SensorId` from `String` to `Cow<'static, str>` with `From<&'static str>`, avoiding heap allocations for static sensor IDs.
+
 ## [0.4.0] — Cross-Platform Linux Support, High-Speed Polling & SemVer Hardening (`stable` release)
 
 Promotes all validated user-mode, cross-platform, security, and performance work from `v0.4.0-beta.1` through `v0.4.0-beta.7` to `stable` (with `default = []` keeping PawnIO strictly opt-in so default `stable` remains 100% pure user-mode).

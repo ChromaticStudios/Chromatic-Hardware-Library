@@ -8,7 +8,7 @@ pub use hardware::{
     DiskHealthInfo, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory, GpuSnapshot,
     HardwareAlert, HardwareIdentity, HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot,
     NetworkInterfaceInfo, NetworkSnapshot, NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo,
-    StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    QuickSummary, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
 pub use sensor::{
     Availability, DataFreshness, DataSource, HardwareCategory, ReadingStatus, SensorId,

@@ -1,5 +1,6 @@
 //! Strongly typed hardware snapshots returned by [`crate::HardwareMonitor`].
 
+use std::fmt::Write as _;
 use std::time::SystemTime;
 
 use super::sensor::{DataFreshness, HardwareCategory, ReadingStatus, SensorReading};
@@ -175,6 +176,14 @@ pub struct GpuAdapterInfo {
     pub memory_clock_mhz: Option<u32>,
     /// Current GPU power draw in Watts when supported.
     pub power_watts: Option<f64>,
+    /// PCI Subsystem Vendor/Device ID (`SubSysId`) when exposed by DXGI (helps distinguish board revisions).
+    pub subsys_id: Option<u32>,
+    /// Silicon stepping/revision identifier (`Revision`) when exposed by DXGI.
+    pub revision: Option<u32>,
+    /// VRAM memory type (e.g., `"GDDR5"`, `"GDDR6"`) when exposed by vendor telemetry.
+    pub vram_type: Option<String>,
+    /// VRAM memory bandwidth in MB/s when exposed by vendor telemetry.
+    pub vram_bandwidth_mbps: Option<u64>,
 }
 
 /// GPU telemetry snapshot across all detected adapters.
@@ -185,6 +194,52 @@ pub struct GpuSnapshot {
     pub adapters: Vec<GpuAdapterInfo>,
     /// Individual GPU sensor readings.
     pub sensors: Vec<SensorReading>,
+}
+
+impl GpuSnapshot {
+    /// Returns the primary physical GPU adapter (falling back to the first adapter if only
+    /// software/virtual adapters exist).
+    #[must_use]
+    pub fn primary_adapter(&self) -> Option<&GpuAdapterInfo> {
+        self.adapters
+            .iter()
+            .find(|a| !a.is_software)
+            .or_else(|| self.adapters.first())
+    }
+
+    /// Returns the primary GPU adapter's power draw in Watts, if available.
+    #[must_use]
+    pub fn power_watts(&self) -> Option<f64> {
+        self.primary_adapter().and_then(|g| g.power_watts)
+    }
+
+    /// Sums available power draw in Watts across all physical (non-software) GPU adapters.
+    ///
+    /// Returns `None` if no physical adapter reported power (never fabricates `0.0`).
+    #[must_use]
+    pub fn total_power_watts(&self) -> Option<f64> {
+        let mut total = 0.0;
+        let mut any = false;
+        for adapter in self.adapters.iter().filter(|a| !a.is_software) {
+            if let Some(w) = adapter.power_watts {
+                total += w;
+                any = true;
+            }
+        }
+        any.then_some(total)
+    }
+
+    /// Returns the primary GPU adapter's core/edge temperature in Celsius, if available.
+    #[must_use]
+    pub fn temperature_celsius(&self) -> Option<f64> {
+        self.primary_adapter().and_then(|g| g.temperature_celsius)
+    }
+
+    /// Returns the primary GPU adapter's utilization percentage, if available.
+    #[must_use]
+    pub fn utilization_percent(&self) -> Option<f64> {
+        self.primary_adapter().and_then(|g| g.utilization_percent)
+    }
 }
 
 /// NVMe SMART / Health Log telemetry read via `StorageAdapterProtocolSpecificProperty`.
@@ -526,10 +581,390 @@ pub struct HardwareSnapshot {
     pub sensors: Vec<SensorReading>,
 }
 
+/// Minimal flat summary tailored for lightweight overlays, status bars, and HUDs.
+///
+/// # Example
+/// ```no_run
+/// use chromatic_hardware::prelude::*;
+///
+/// let mut monitor = HardwareMonitor::new()?;
+/// let summary = monitor.quick_summary();
+/// print!("{}", summary.to_prometheus());
+/// # Ok::<(), ChlError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct QuickSummary {
+    pub cpu_usage_percent: Option<f64>,
+    pub cpu_temp_celsius: Option<f64>,
+    pub cpu_power_watts: Option<f64>,
+    pub memory_usage_percent: Option<f64>,
+    pub memory_used_gib: Option<f64>,
+    pub gpu_usage_percent: Option<f64>,
+    pub gpu_temp_celsius: Option<f64>,
+    pub gpu_power_watts: Option<f64>,
+    pub measured_power_watts: Option<f64>,
+}
+
+impl QuickSummary {
+    /// Formats available summary metrics in Prometheus text exposition format (`0.0.4`).
+    ///
+    /// Unavailable (`None`) metrics are omitted cleanly instead of emitting fabricated zeros.
+    #[must_use]
+    pub fn to_prometheus(&self) -> String {
+        let mut out = String::with_capacity(512);
+        push_prom_opt(
+            &mut out,
+            "chl_cpu_utilization_percent",
+            "Total CPU utilization percentage.",
+            self.cpu_usage_percent,
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_cpu_temperature_celsius",
+            "CPU package temperature in Celsius.",
+            self.cpu_temp_celsius,
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_cpu_power_watts",
+            "CPU package power draw in Watts.",
+            self.cpu_power_watts,
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_memory_utilization_percent",
+            "Physical RAM utilization percentage.",
+            self.memory_usage_percent,
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_memory_used_gib",
+            "Used physical RAM in GiB.",
+            self.memory_used_gib,
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_gpu_utilization_percent",
+            "Primary physical GPU utilization percentage.",
+            self.gpu_usage_percent,
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_gpu_temperature_celsius",
+            "Primary physical GPU temperature in Celsius.",
+            self.gpu_temp_celsius,
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_gpu_power_watts",
+            "Primary physical GPU power draw in Watts.",
+            self.gpu_power_watts,
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_measured_power_watts",
+            "Combined directly measured CPU + GPU power draw in Watts.",
+            self.measured_power_watts,
+        );
+        out
+    }
+}
+
+fn snapshot_provider_status(sensors: &[SensorReading]) -> ReadingStatus {
+    sensors
+        .iter()
+        .find(|s| s.id.as_str().ends_with(".provider.status") && !s.status.is_ok())
+        .map_or(ReadingStatus::Ok, |s| s.status.clone())
+}
+
+macro_rules! impl_snapshot_status {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl $ty {
+                /// Returns [`ReadingStatus::Ok`] when this subsystem queried cleanly, or the
+                /// provider-level failure status (`AccessDenied`, `QueryFailed`, `IoFault`, etc.).
+                #[must_use]
+                pub fn provider_status(&self) -> ReadingStatus {
+                    snapshot_provider_status(&self.sensors)
+                }
+
+                /// Returns `true` when no provider-level failure is recorded on this snapshot.
+                #[must_use]
+                pub fn is_ok(&self) -> bool {
+                    self.provider_status().is_ok()
+                }
+            }
+        )+
+    };
+}
+
+impl_snapshot_status!(
+    CpuSnapshot,
+    MemorySnapshot,
+    GpuSnapshot,
+    StorageSnapshot,
+    NetworkSnapshot,
+    SystemSnapshot,
+    ThermalSnapshot,
+);
+
 impl HardwareSnapshot {
     /// Looks up a sensor reading by its stable dot-separated identifier (e.g., `"cpu.utilization.total"`).
     #[must_use]
     pub fn sensor(&self, id: &str) -> Option<&SensorReading> {
         self.sensors.iter().find(|s| s.id.as_str() == id)
+    }
+
+    /// Returns `true` if any hardware category recorded a provider-level error in this snapshot.
+    #[must_use]
+    pub fn is_degraded(&self) -> bool {
+        !(self.cpu.is_ok()
+            && self.memory.is_ok()
+            && self.gpu.is_ok()
+            && self.storage.is_ok()
+            && self.network.is_ok()
+            && self.system.is_ok()
+            && self.thermal.is_ok())
+    }
+
+    /// Returns total CPU utilization percentage (`0.0..=100.0`), if available.
+    #[must_use]
+    pub fn cpu_usage_percent(&self) -> Option<f64> {
+        self.cpu.total_utilization_percent
+    }
+
+    /// Returns CPU package temperature in Celsius (`experimental-pawnio` + PawnIO), if available.
+    #[must_use]
+    pub fn cpu_temp_celsius(&self) -> Option<f64> {
+        self.cpu.package_temperature_celsius
+    }
+
+    /// Returns CPU package power draw in Watts via RAPL (`experimental-pawnio` + PawnIO), if available.
+    #[must_use]
+    pub fn cpu_power_watts(&self) -> Option<f64> {
+        self.cpu.package_power_watts
+    }
+
+    /// Returns physical RAM utilization percentage (`0.0..=100.0`), or `None` if memory telemetry failed.
+    #[must_use]
+    pub fn memory_usage_percent(&self) -> Option<f64> {
+        (self.memory.is_ok() && self.memory.total_physical_bytes > 0)
+            .then_some(self.memory.utilization_percent)
+    }
+
+    /// Returns used physical RAM in GiB (`1024^3` bytes), or `None` if memory telemetry failed.
+    #[must_use]
+    pub fn memory_used_gib(&self) -> Option<f64> {
+        (self.memory.is_ok() && self.memory.total_physical_bytes > 0)
+            .then_some(self.memory.used_physical_bytes as f64 / 1_073_741_824.0)
+    }
+
+    /// Returns total physical RAM in GiB (`1024^3` bytes), or `None` if memory telemetry failed.
+    #[must_use]
+    pub fn memory_total_gib(&self) -> Option<f64> {
+        (self.memory.is_ok() && self.memory.total_physical_bytes > 0)
+            .then_some(self.memory.total_physical_bytes as f64 / 1_073_741_824.0)
+    }
+
+    /// Returns the primary GPU adapter's core/edge temperature in Celsius, if available.
+    #[must_use]
+    pub fn gpu_temp_celsius(&self) -> Option<f64> {
+        self.gpu.temperature_celsius()
+    }
+
+    /// Returns the primary GPU adapter's power draw in Watts, if available.
+    #[must_use]
+    pub fn gpu_power_watts(&self) -> Option<f64> {
+        self.gpu.power_watts()
+    }
+
+    /// Sums available power draw in Watts across all physical GPU adapters.
+    #[must_use]
+    pub fn total_gpu_power_watts(&self) -> Option<f64> {
+        self.gpu.total_power_watts()
+    }
+
+    /// Returns the primary GPU adapter's utilization percentage, if available.
+    #[must_use]
+    pub fn gpu_usage_percent(&self) -> Option<f64> {
+        self.gpu.utilization_percent()
+    }
+
+    /// Sums currently available hardware power draw in Watts (`cpu_power_watts() + total_gpu_power_watts()`).
+    ///
+    /// Represents only directly measured CPU/GPU component power (excludes motherboard, drives, fans,
+    /// and PSU efficiency losses), and returns `None` when neither subsystem reports power.
+    #[must_use]
+    pub fn measured_power_watts(&self) -> Option<f64> {
+        sum_opt_watts(self.cpu_power_watts(), self.total_gpu_power_watts())
+    }
+
+    /// Returns battery charge percentage (`0..=100`), if a battery is present.
+    #[must_use]
+    pub fn battery_percent(&self) -> Option<u8> {
+        self.system.battery.charge_percent
+    }
+
+    /// Returns aggregate network download throughput in decimal Mbps (`bytes/s * 8 / 1e6`), if available.
+    #[must_use]
+    pub fn download_mbps(&self) -> Option<f64> {
+        self.network
+            .total_download_bytes_per_sec
+            .map(|b| (b as f64 * 8.0) / 1_000_000.0)
+    }
+
+    /// Returns aggregate network upload throughput in decimal Mbps (`bytes/s * 8 / 1e6`), if available.
+    #[must_use]
+    pub fn upload_mbps(&self) -> Option<f64> {
+        self.network
+            .total_upload_bytes_per_sec
+            .map(|b| (b as f64 * 8.0) / 1_000_000.0)
+    }
+
+    /// Formats snapshot health, provider status, and available telemetry in Prometheus exposition format.
+    ///
+    /// Unavailable metrics are omitted instead of emitting fabricated zero values.
+    #[must_use]
+    pub fn to_prometheus(&self) -> String {
+        let mut out = String::with_capacity(1024);
+        let degraded = u8::from(self.is_degraded());
+        let _ = writeln!(
+            out,
+            "# HELP chl_snapshot_degraded Whether any hardware provider failed (1 = degraded, 0 = healthy).\n# TYPE chl_snapshot_degraded gauge\nchl_snapshot_degraded {degraded}"
+        );
+        let _ = writeln!(
+            out,
+            "# HELP chl_alerts_active Number of active hardware diagnostic alerts.\n# TYPE chl_alerts_active gauge\nchl_alerts_active {}",
+            self.alerts.len()
+        );
+        let _ = writeln!(
+            out,
+            "# HELP chl_provider_ok Per-category provider health status (1 = ok, 0 = failed).\n# TYPE chl_provider_ok gauge"
+        );
+        for (cat, ok) in [
+            ("cpu", self.cpu.is_ok()),
+            ("memory", self.memory.is_ok()),
+            ("gpu", self.gpu.is_ok()),
+            ("storage", self.storage.is_ok()),
+            ("network", self.network.is_ok()),
+            ("system", self.system.is_ok()),
+            ("thermal", self.thermal.is_ok()),
+        ] {
+            let _ = writeln!(
+                out,
+                "chl_provider_ok{{category=\"{cat}\"}} {}",
+                u8::from(ok)
+            );
+        }
+
+        push_prom_opt(
+            &mut out,
+            "chl_cpu_utilization_percent",
+            "Total CPU utilization percentage.",
+            self.cpu_usage_percent(),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_cpu_temperature_celsius",
+            "CPU package temperature in Celsius.",
+            self.cpu_temp_celsius(),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_cpu_power_watts",
+            "CPU package power draw in Watts.",
+            self.cpu_power_watts(),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_memory_utilization_percent",
+            "Physical RAM utilization percentage.",
+            self.memory_usage_percent(),
+        );
+        if self.memory.is_ok() && self.memory.total_physical_bytes > 0 {
+            push_prom_opt(
+                &mut out,
+                "chl_memory_used_bytes",
+                "Used physical RAM in bytes.",
+                Some(self.memory.used_physical_bytes as f64),
+            );
+            push_prom_opt(
+                &mut out,
+                "chl_memory_total_bytes",
+                "Total installed physical RAM in bytes.",
+                Some(self.memory.total_physical_bytes as f64),
+            );
+        }
+        push_prom_opt(
+            &mut out,
+            "chl_memory_kernel_nonpaged_bytes",
+            "Kernel nonpaged pool size in bytes.",
+            self.memory.kernel_nonpaged_bytes.map(|v| v as f64),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_gpu_utilization_percent",
+            "Primary physical GPU utilization percentage.",
+            self.gpu_usage_percent(),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_gpu_temperature_celsius",
+            "Primary physical GPU temperature in Celsius.",
+            self.gpu_temp_celsius(),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_gpu_power_watts",
+            "Primary physical GPU power draw in Watts.",
+            self.gpu_power_watts(),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_gpu_total_power_watts",
+            "Combined power draw across physical GPUs in Watts.",
+            self.total_gpu_power_watts(),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_measured_power_watts",
+            "Combined directly measured CPU + GPU power draw in Watts.",
+            self.measured_power_watts(),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_network_download_bytes_per_sec",
+            "Aggregate network download throughput in bytes/sec.",
+            self.network.total_download_bytes_per_sec.map(|v| v as f64),
+        );
+        push_prom_opt(
+            &mut out,
+            "chl_network_upload_bytes_per_sec",
+            "Aggregate network upload throughput in bytes/sec.",
+            self.network.total_upload_bytes_per_sec.map(|v| v as f64),
+        );
+        out
+    }
+}
+
+fn push_prom_opt(out: &mut String, metric: &str, help: &str, val: Option<f64>) {
+    if let Some(v) = val
+        && v.is_finite()
+    {
+        let _ = writeln!(
+            out,
+            "# HELP {metric} {help}\n# TYPE {metric} gauge\n{metric} {v}"
+        );
+    }
+}
+
+#[must_use]
+pub(crate) fn sum_opt_watts(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x + y),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
     }
 }

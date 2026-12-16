@@ -19,24 +19,51 @@ use crate::error::ChlError;
 use crate::providers::ProviderSet;
 
 /// Creates the Windows [`ProviderSet`] for [`crate::HardwareMonitor`].
+///
+/// Parallelizes the independent CPU and GPU initialization paths via `std::thread::scope`
+/// so cold startup / waking from `MonitorState::Inactive` finishes faster with zero
+/// persistent threads or extra RAM.
 pub fn create_provider_set(config: &MonitorConfig) -> Result<ProviderSet, ChlError> {
-    Ok(ProviderSet {
-        cpu: Box::new(cpu::WindowsCpuProvider::new(config)?),
-        memory: Box::new(memory::WindowsMemoryProvider::new()),
-        gpu: Box::new(gpu::WindowsGpuProvider::new(
-            config.include_software_gpus,
-            config.enable_vendor_telemetry,
-        )?),
-        storage: Box::new(storage::WindowsStorageProvider::new(
+    std::thread::scope(|s| {
+        let cpu_handle = s.spawn(|| cpu::WindowsCpuProvider::new(config));
+        let gpu_handle = s.spawn(|| {
+            gpu::WindowsGpuProvider::new(
+                config.include_software_gpus,
+                config.enable_vendor_telemetry,
+                config.gpu_engine_refresh_interval,
+                config.thermal_sampling,
+                config.enable_gpu_engine_pdh,
+            )
+        });
+
+        let memory = Box::new(memory::WindowsMemoryProvider::new());
+        let storage = Box::new(storage::WindowsStorageProvider::new(
             config.enable_smart_probe,
             config.storage_topology_refresh_interval,
             config.storage_health_refresh_interval,
-        )),
-        network: Box::new(network::WindowsNetworkProvider::new(config.enable_network)),
-        system: Box::new(system::WindowsSystemProvider::new()),
-        thermal: Box::new(thermal::WindowsThermalProvider::new(
+        ));
+        let network = Box::new(network::WindowsNetworkProvider::new(config.enable_network));
+        let system = Box::new(system::WindowsSystemProvider::new());
+        let thermal = Box::new(thermal::WindowsThermalProvider::new(
             config.enable_thermal_probe,
-        )),
+        ));
+
+        let cpu = cpu_handle
+            .join()
+            .map_err(|_| ChlError::InitializationFailed("CPU init thread panicked".into()))??;
+        let gpu = gpu_handle
+            .join()
+            .map_err(|_| ChlError::InitializationFailed("GPU init thread panicked".into()))??;
+
+        Ok(ProviderSet {
+            cpu: Box::new(cpu),
+            memory,
+            gpu: Box::new(gpu),
+            storage,
+            network,
+            system,
+            thermal,
+        })
     })
 }
 

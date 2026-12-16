@@ -529,6 +529,8 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
         power_watts: Some(120.5),
         power_status: ReadingStatus::Ok,
         utilization_percent: Some(40.0),
+        vram_type: None,
+        vram_bandwidth_mbps: None,
     }];
 
     struct MockVendorBackend(Result<Vec<VendorGpuTelemetry>, ReadingStatus>);
@@ -706,9 +708,8 @@ fn hardware_alerts_detect_nonpaged_leak_and_sata_faults() {
                     media_errors: 3,
                 }),
                 predict_failure_status: ReadingStatus::Ok,
-                temperature_status: ReadingStatus::QueryFailed(
-                    "Hardware I/O fault (Win32 error 23 — check SATA/power cable or controller)"
-                        .to_owned(),
+                temperature_status: ReadingStatus::IoFault(
+                    "Win32 error 23 — check SATA/power cable or controller".to_owned(),
                 ),
                 status: ReadingStatus::Ok,
             },
@@ -717,7 +718,7 @@ fn hardware_alerts_detect_nonpaged_leak_and_sata_faults() {
         sensors: Vec::new(),
     };
 
-    let alerts = collect_hardware_alerts(&mem, &storage);
+    let alerts = collect_hardware_alerts(&mem, &storage, &crate::AlertThresholds::default());
     assert!(alerts.iter().any(|a| {
         a.severity == AlertSeverity::Critical
             && a.evidence == AlertEvidence::StrongIndicator
@@ -806,6 +807,7 @@ fn hardware_alerts_detect_nonpaged_leak_and_sata_faults() {
             sensors: Vec::new(),
         },
         &zero_thresh_storage,
+        &crate::AlertThresholds::default(),
     );
     assert!(
         !clean_alerts
@@ -1136,8 +1138,8 @@ fn windows_storage_ioctl_error_mapping_and_non_bool_descriptor() {
     );
     for code in [23, 1117] {
         match map_ioctl_error_to_status(code) {
-            ReadingStatus::QueryFailed(msg) => assert!(msg.contains("Hardware I/O fault")),
-            other => panic!("expected QueryFailed, got {other:?}"),
+            ReadingStatus::IoFault(msg) => assert!(msg.contains("SATA/power cable")),
+            other => panic!("expected IoFault, got {other:?}"),
         }
     }
 
@@ -1219,6 +1221,10 @@ fn edge_case_igpu_only_and_no_gpu_degrade_cleanly() {
                     core_clock_mhz: None,
                     memory_clock_mhz: None,
                     power_watts: None,
+                    subsys_id: None,
+                    revision: None,
+                    vram_type: None,
+                    vram_bandwidth_mbps: None,
                 }],
                 sensors: vec![SensorReading::unsupported(
                     gpu_sensors::temperature_id(0),
@@ -1404,4 +1410,857 @@ fn edge_case_access_denied_provider_isolates_error_without_panic() {
         .expect("storage status sensor must record AccessDenied");
     assert_eq!(storage_err.status, ReadingStatus::AccessDenied);
     assert!(storage_err.value.is_none());
+}
+
+#[test]
+fn read_all_shared_reuses_arc_with_zero_clones_and_marks_cached() {
+    let calls = Rc::new(Cell::new(0));
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::new()
+            .with_min_refresh_interval(Some(Duration::from_secs(10)))
+            .with_category_cache_ttl(Some(Duration::from_secs(10))),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::clone(&calls),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let first = monitor.read_all_shared().expect("1st shared read ok");
+    assert_eq!(first.freshness, DataFreshness::Fresh);
+    assert_eq!(calls.get(), 1);
+
+    let second = monitor.read_all_shared().expect("2nd shared read ok");
+    assert_eq!(second.freshness, DataFreshness::Cached);
+    assert_eq!(calls.get(), 1);
+
+    let third = monitor.read_all_shared().expect("3rd shared read ok");
+    assert_eq!(third.freshness, DataFreshness::Cached);
+    assert!(std::sync::Arc::ptr_eq(&second, &third));
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn shared_monitor_coalesces_concurrent_threads_single_flight() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct AtomicCpuProvider(Arc<AtomicUsize>);
+    impl CpuProvider for AtomicCpuProvider {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            OkCpuProvider.read()
+        }
+    }
+    struct AtomicMemoryProvider;
+    impl MemoryProvider for AtomicMemoryProvider {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }
+            .read()
+        }
+    }
+
+    let cpu_calls = Arc::new(AtomicUsize::new(0));
+    let shared = Arc::new(crate::SharedMonitor::with_providers(
+        MonitorConfig::new().with_min_refresh_interval(Some(Duration::from_secs(10))),
+        ProviderSet {
+            cpu: Box::new(AtomicCpuProvider(Arc::clone(&cpu_calls))),
+            memory: Box::new(AtomicMemoryProvider),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    ));
+
+    // Prime one poll, then blast from 4 worker threads concurrently.
+    let first = shared.read_all().expect("primed shared read ok");
+    assert_eq!(first.freshness, DataFreshness::Fresh);
+
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let m = Arc::clone(&shared);
+        handles.push(std::thread::spawn(move || {
+            m.read_all().expect("thread read ok")
+        }));
+    }
+    let snaps: Vec<_> = handles
+        .into_iter()
+        .map(|h| h.join().expect("worker joined"))
+        .collect();
+
+    assert_eq!(cpu_calls.load(Ordering::SeqCst), 1);
+    for snap in &snaps {
+        assert_eq!(snap.freshness, DataFreshness::Cached);
+        assert!(Arc::ptr_eq(&snaps[0], snap));
+    }
+}
+
+#[test]
+fn read_selected_polls_only_requested_categories() {
+    let mem_calls = Rc::new(Cell::new(0));
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::clone(&mem_calls),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let cpu_only = monitor
+        .read_selected(&[HardwareCategory::Cpu])
+        .expect("read_selected Cpu ok");
+    assert_eq!(mem_calls.get(), 0);
+    assert_eq!(cpu_only.cpu.info.name, "Mock CPU");
+    assert!(
+        cpu_only
+            .sensors
+            .iter()
+            .all(|s| s.category == HardwareCategory::Cpu)
+    );
+    assert_eq!(cpu_only.memory.total_physical_bytes, 0);
+
+    let mem_too = monitor
+        .read_selected(&[HardwareCategory::Memory])
+        .expect("read_selected Memory ok");
+    assert_eq!(mem_calls.get(), 1);
+    assert!(mem_too.memory.total_physical_bytes > 0);
+    assert!(
+        !mem_too.sensors.is_empty()
+            && mem_too
+                .sensors
+                .iter()
+                .all(|s| s.category == HardwareCategory::Memory)
+    );
+}
+
+#[test]
+fn category_cache_ttls_smart_defaults_and_overrides() {
+    use crate::config::CategoryCacheTtls;
+
+    let smart = MonitorConfig::new().with_smart_cache_defaults();
+    assert_eq!(
+        smart.effective_category_ttl(HardwareCategory::System),
+        Some(Duration::from_secs(30))
+    );
+    assert_eq!(
+        smart.effective_category_ttl(HardwareCategory::Storage),
+        Some(Duration::from_secs(2))
+    );
+    assert_eq!(
+        smart.effective_category_ttl(HardwareCategory::Cpu),
+        Some(Duration::from_millis(100))
+    );
+
+    let custom = MonitorConfig::new()
+        .with_category_cache_ttl(Some(Duration::from_millis(5)))
+        .with_category_ttls(CategoryCacheTtls::new().with_gpu(Some(Duration::from_millis(400))));
+    assert_eq!(
+        custom.effective_category_ttl(HardwareCategory::Gpu),
+        Some(Duration::from_millis(400))
+    );
+    assert_eq!(
+        custom.effective_category_ttl(HardwareCategory::Memory),
+        Some(Duration::from_millis(5))
+    );
+}
+
+#[test]
+fn mock_multi_gpu_rtx4070_optimus_laptop_and_intel_arc() {
+    use crate::types::GpuAdapterInfo;
+
+    struct MultiVendorGpuMock;
+    impl GpuProvider for MultiVendorGpuMock {
+        fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
+            Ok(GpuSnapshot {
+                adapters: vec![
+                    // Adapter 0: Intel iGPU (Optimus / Arc-class 0x8086)
+                    GpuAdapterInfo {
+                        index: 0,
+                        name: "Intel(R) Arc(TM) A770 / UHD Graphics".to_owned(),
+                        vendor_id: 0x8086,
+                        device_id: 0x56A0,
+                        luid: 0x0001_1001,
+                        is_software: false,
+                        dedicated_vram_total_bytes: 128 * 1024 * 1024,
+                        dedicated_vram_used_bytes: Some(48 * 1024 * 1024),
+                        shared_memory_total_bytes: 8 * 1024 * 1024 * 1024,
+                        shared_memory_used_bytes: Some(256 * 1024 * 1024),
+                        process_dedicated_vram_used_bytes: Some(0),
+                        process_shared_memory_used_bytes: Some(0),
+                        utilization_percent: Some(6.0),
+                        engines: Vec::new(),
+                        temperature_celsius: None,
+                        hotspot_temperature_celsius: None,
+                        memory_temperature_celsius: None,
+                        fan_speed_rpm: None,
+                        fan_speed_percent: None,
+                        core_clock_mhz: None,
+                        memory_clock_mhz: None,
+                        power_watts: None,
+                        subsys_id: None,
+                        revision: None,
+                        vram_type: None,
+                        vram_bandwidth_mbps: None,
+                    },
+                    // Adapter 1: NVIDIA RTX 4070 active / or Optimus sleeping dGPU (0x10DE)
+                    GpuAdapterInfo {
+                        index: 1,
+                        name: "NVIDIA GeForce RTX 4070".to_owned(),
+                        vendor_id: 0x10DE,
+                        device_id: 0x2786,
+                        luid: 0x0001_2002,
+                        is_software: false,
+                        dedicated_vram_total_bytes: 12 * 1024 * 1024 * 1024,
+                        dedicated_vram_used_bytes: Some(2 * 1024 * 1024 * 1024),
+                        shared_memory_total_bytes: 8 * 1024 * 1024 * 1024,
+                        shared_memory_used_bytes: Some(0),
+                        process_dedicated_vram_used_bytes: Some(0),
+                        process_shared_memory_used_bytes: Some(0),
+                        utilization_percent: Some(58.0),
+                        engines: Vec::new(),
+                        temperature_celsius: Some(61.0),
+                        hotspot_temperature_celsius: None,
+                        memory_temperature_celsius: None,
+                        fan_speed_rpm: Some(1420),
+                        fan_speed_percent: Some(42.0),
+                        core_clock_mhz: Some(2520),
+                        memory_clock_mhz: Some(10501),
+                        power_watts: Some(184.5),
+                        subsys_id: Some(0x1462_5111),
+                        revision: Some(0xA1),
+                        vram_type: Some("GDDR6X".to_owned()),
+                        vram_bandwidth_mbps: Some(504_000),
+                    },
+                ],
+                sensors: vec![
+                    SensorReading::unsupported(
+                        gpu_sensors::temperature_id(0),
+                        "GPU 0 Temperature",
+                        HardwareCategory::Gpu,
+                        SensorUnit::Celsius,
+                        DataSource::Dxgi,
+                    ),
+                    SensorReading::ok(
+                        gpu_sensors::power_id(1),
+                        "GPU 1 Power Draw",
+                        HardwareCategory::Gpu,
+                        SensorValue::Float(184.5),
+                        SensorUnit::Watts,
+                        DataSource::NvidiaNvml,
+                    ),
+                ],
+            })
+        }
+    }
+
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MultiVendorGpuMock),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let snap = monitor.read_all().expect("multi-gpu mock read ok");
+    assert_eq!(snap.gpu.adapters.len(), 2);
+    assert_eq!(snap.gpu.adapters[0].vendor_id, 0x8086);
+    assert_eq!(snap.gpu.adapters[1].vendor_id, 0x10DE);
+    assert_ne!(snap.gpu.adapters[0].luid, snap.gpu.adapters[1].luid);
+    assert_eq!(snap.gpu.adapters[1].power_watts, Some(184.5));
+    assert!(snap.gpu.adapters[0].temperature_celsius.is_none());
+}
+
+#[cfg(all(windows, feature = "experimental-pawnio"))]
+#[test]
+fn pawnio_amd_ryzen_zen_smn_and_rapl_math() {
+    use crate::providers::windows::vendor::pawnio::{
+        compute_rapl_watts, decode_amd_f17h_tctl_temp, decode_rapl_energy_unit,
+    };
+
+    // Standard positive encoding: 52.5 C -> bits 31:21 = 420 (420 * 0.125 = 52.5)
+    assert_eq!(decode_amd_f17h_tctl_temp(420 << 21), Some(52.5));
+    // Tctl -49C offset bit 19 set (e.g., X-suffix Ryzen): 900 * 0.125 - 49.0 = 63.5 C
+    assert_eq!(
+        decode_amd_f17h_tctl_temp((900 << 21) | (1 << 19)),
+        Some(63.5)
+    );
+    // Out-of-bounds temperature safely rejected (> 125C)
+    assert_eq!(decode_amd_f17h_tctl_temp(1500 << 21), None);
+
+    // AMD RAPL ESU=16 -> 0.5^16 ~= 15.2588 uJ/tick; 4_250_000 ticks in 1.0s ~= 64.85 W
+    let unit = decode_rapl_energy_unit(16 << 8).expect("valid ESU");
+    let watts = compute_rapl_watts(u32::MAX - 999_999, 3_250_000, unit, 1.0)
+        .expect("wrap-around RAPL power ok");
+    assert!((watts - 64.85).abs() < 0.05);
+}
+
+#[test]
+fn thermal_sampling_exact2_averages_and_falls_back() {
+    use crate::config::{ThermalSamplingMode, average_exact2};
+
+    assert_eq!(average_exact2(Some(41.0), Some(42.0)), Some(41.5));
+    assert_eq!(average_exact2(Some(37.25), Some(38.0)), Some(37.63));
+    assert_eq!(average_exact2(Some(44.0), None), Some(44.0));
+    assert_eq!(average_exact2(None, Some(45.0)), Some(45.0));
+    assert_eq!(average_exact2(None, None), None);
+
+    let cfg = MonitorConfig::new().with_exact2_thermal(true);
+    assert_eq!(cfg.thermal_sampling, ThermalSamplingMode::Exact2);
+    let cfg_off = cfg.with_exact2_thermal(false);
+    assert_eq!(cfg_off.thermal_sampling, ThermalSamplingMode::Standard);
+}
+
+#[cfg(windows)]
+#[test]
+fn adl_memory_info_abi_size_matches_amd_sdk() {
+    use crate::providers::windows::vendor::amd::adl::AdlMemoryInfo;
+    assert_eq!(std::mem::size_of::<AdlMemoryInfo>(), 272);
+}
+
+#[test]
+fn flatten_sensors_disabled_skips_cloning_but_keeps_typed_snapshots() {
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::new().with_flatten_sensors(false),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let snap = monitor.read_all_shared().expect("read_all_shared ok");
+    assert!(snap.sensors.is_empty());
+    assert_eq!(snap.cpu.info.name, "Mock CPU");
+    assert!(snap.memory.total_physical_bytes > 0);
+
+    let sel = monitor
+        .read_selected(&[HardwareCategory::Memory])
+        .expect("read_selected ok");
+    assert!(sel.sensors.is_empty());
+    assert!(sel.memory.total_physical_bytes > 0);
+}
+
+#[test]
+fn ultra_lean_config_and_linux_exact2_constructors() {
+    use crate::config::ThermalSamplingMode;
+    use crate::providers::linux::{cpu::LinuxCpuProvider, gpu::LinuxGpuProvider};
+
+    let cfg = MonitorConfig::new()
+        .with_flatten_sensors(false)
+        .with_gpu_engine_pdh(false);
+    assert!(!cfg.flatten_sensors);
+    assert!(!cfg.enable_gpu_engine_pdh);
+
+    let mut l_cpu = LinuxCpuProvider::with_thermal_sampling(ThermalSamplingMode::Exact2);
+    let mut l_gpu = LinuxGpuProvider::with_thermal_sampling(ThermalSamplingMode::Exact2);
+    assert!(l_cpu.read().is_ok());
+    assert!(l_gpu.read().is_ok());
+}
+
+#[test]
+fn low_memory_profile_and_trim_memory_clear_caches() {
+    let calls = Rc::new(Cell::new(0));
+    let low = MonitorConfig::low_memory_profile();
+    assert!(!low.flatten_sensors);
+    assert!(!low.enable_gpu_engine_pdh);
+    assert!(!low.enable_thermal_probe);
+    assert_eq!(low.min_refresh_interval, Some(Duration::from_millis(100)));
+
+    let mut monitor = HardwareMonitor::with_providers(
+        low,
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::clone(&calls),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let first = monitor.read_all_shared().expect("1st poll ok");
+    assert_eq!(first.freshness, DataFreshness::Fresh);
+    assert_eq!(calls.get(), 1);
+
+    let cached = monitor.read_all_shared().expect("2nd poll cached");
+    assert_eq!(cached.freshness, DataFreshness::Cached);
+    assert_eq!(calls.get(), 1);
+
+    monitor.trim_memory();
+    let after_trim = monitor.read_all_shared().expect("post-trim poll fresh");
+    assert_eq!(after_trim.freshness, DataFreshness::Fresh);
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn monitor_lifecycle_states_inactive_waiting_active() {
+    use crate::{MonitorState, SharedMonitor};
+
+    let cfg = MonitorConfig::new()
+        .with_initial_state(MonitorState::Inactive)
+        .with_min_refresh_interval(Some(Duration::from_secs(10)));
+    assert_eq!(cfg.initial_state, MonitorState::Inactive);
+
+    let mut inactive = HardwareMonitor::with_config(cfg).expect("inactive monitor creates");
+    assert_eq!(inactive.state(), MonitorState::Inactive);
+
+    // Calling set_state(Waiting) warms up providers without leaving Waiting.
+    inactive
+        .set_state(MonitorState::Waiting)
+        .expect("transition to Waiting ok");
+    assert_eq!(inactive.state(), MonitorState::Waiting);
+
+    // Issuing a query while Waiting promotes cleanly to Active.
+    let _snap = inactive.read_all_shared().expect("read from Waiting ok");
+    assert_eq!(inactive.state(), MonitorState::Active);
+
+    // Returning to Inactive tears down caches & returns state to Inactive, then lazy wake works.
+    inactive
+        .set_state(MonitorState::Inactive)
+        .expect("back to Inactive ok");
+    assert_eq!(inactive.state(), MonitorState::Inactive);
+
+    let woke = inactive.memory();
+    assert!(woke.total_physical_bytes > 0);
+    assert_eq!(inactive.state(), MonitorState::Active);
+
+    let shared = SharedMonitor::new_inactive().expect("shared inactive creates");
+    assert_eq!(shared.state(), MonitorState::Inactive);
+    let shared_snap = shared.read_all().expect("shared lazy wake ok");
+    assert!(shared_snap.memory.total_physical_bytes > 0);
+    assert_eq!(shared.state(), MonitorState::Active);
+    shared
+        .set_state(MonitorState::Waiting)
+        .expect("shared set_state Waiting ok");
+    assert_eq!(shared.state(), MonitorState::Waiting);
+}
+
+#[test]
+fn waiting_mode_clears_caches_and_preserves_providers() {
+    use crate::MonitorState;
+
+    let calls = Rc::new(Cell::new(0));
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::new().with_min_refresh_interval(Some(Duration::from_secs(30))),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::clone(&calls),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    assert_eq!(monitor.state(), MonitorState::Active);
+    assert_eq!(
+        monitor.read_all_shared().unwrap().freshness,
+        DataFreshness::Fresh
+    );
+    assert_eq!(calls.get(), 1);
+    assert_eq!(
+        monitor.read_all_shared().unwrap().freshness,
+        DataFreshness::Cached
+    );
+    assert_eq!(calls.get(), 1);
+
+    // Waiting clears snapshot cache so the next poll queries fresh without cold-init overhead.
+    monitor
+        .set_state(MonitorState::Waiting)
+        .expect("Waiting transition ok");
+    assert_eq!(monitor.state(), MonitorState::Waiting);
+
+    let next = monitor.read_all_shared().expect("post-waiting poll ok");
+    assert_eq!(next.freshness, DataFreshness::Fresh);
+    assert_eq!(monitor.state(), MonitorState::Active);
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn snapshot_and_monitor_ergonomic_one_liners_work() {
+    use crate::SharedMonitor;
+    use crate::types::GpuAdapterInfo;
+
+    struct OneLinerMemoryProvider;
+    impl MemoryProvider for OneLinerMemoryProvider {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            let total = 16 * 1024 * 1024 * 1024u64;
+            let avail = 8 * 1024 * 1024 * 1024u64;
+            Ok(MemorySnapshot {
+                total_physical_bytes: total,
+                available_physical_bytes: avail,
+                used_physical_bytes: total - avail,
+                utilization_percent: 50.0,
+                total_pagefile_bytes: total,
+                available_pagefile_bytes: avail,
+                total_virtual_bytes: total,
+                available_virtual_bytes: avail,
+                commit_total_bytes: None,
+                commit_limit_bytes: None,
+                kernel_paged_bytes: None,
+                kernel_nonpaged_bytes: None,
+                kernel_total_bytes: None,
+                system_cache_bytes: None,
+                handle_count: None,
+                thread_count: None,
+                sensors: Vec::new(),
+            })
+        }
+    }
+
+    struct PowerCpuProvider;
+    impl CpuProvider for PowerCpuProvider {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            Ok(CpuSnapshot {
+                info: CpuInfo {
+                    name: "Mock CPU".into(),
+                    vendor: "GenuineIntel".into(),
+                    physical_cores: 4,
+                    logical_processors: 8,
+                    packages: 1,
+                    caches: Vec::new(),
+                    efficiency_classes: Vec::new(),
+                },
+                total_utilization_percent: Some(33.5),
+                per_core_utilization_percent: Vec::new(),
+                current_frequency_mhz: None,
+                max_frequency_mhz: None,
+                per_core_frequency_mhz: Vec::new(),
+                package_temperature_celsius: Some(61.0),
+                package_power_watts: Some(42.5),
+                sensors: Vec::new(),
+            })
+        }
+    }
+
+    struct MultiPowerGpuProvider;
+    impl GpuProvider for MultiPowerGpuProvider {
+        fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
+            Ok(GpuSnapshot {
+                adapters: vec![
+                    GpuAdapterInfo {
+                        index: 0,
+                        name: "Microsoft Basic Render Driver".into(),
+                        vendor_id: 0x1414,
+                        device_id: 0x8C,
+                        luid: 1,
+                        is_software: true,
+                        dedicated_vram_total_bytes: 0,
+                        dedicated_vram_used_bytes: None,
+                        shared_memory_total_bytes: 0,
+                        shared_memory_used_bytes: None,
+                        process_dedicated_vram_used_bytes: None,
+                        process_shared_memory_used_bytes: None,
+                        utilization_percent: Some(0.0),
+                        engines: Vec::new(),
+                        temperature_celsius: None,
+                        hotspot_temperature_celsius: None,
+                        memory_temperature_celsius: None,
+                        fan_speed_rpm: None,
+                        fan_speed_percent: None,
+                        core_clock_mhz: None,
+                        memory_clock_mhz: None,
+                        power_watts: Some(999.0),
+                        subsys_id: None,
+                        revision: None,
+                        vram_type: None,
+                        vram_bandwidth_mbps: None,
+                    },
+                    GpuAdapterInfo {
+                        index: 1,
+                        name: "Primary Physical GPU".into(),
+                        vendor_id: 0x1002,
+                        device_id: 0x67DF,
+                        luid: 2,
+                        is_software: false,
+                        dedicated_vram_total_bytes: 8_000_000_000,
+                        dedicated_vram_used_bytes: None,
+                        shared_memory_total_bytes: 8_000_000_000,
+                        shared_memory_used_bytes: None,
+                        process_dedicated_vram_used_bytes: None,
+                        process_shared_memory_used_bytes: None,
+                        utilization_percent: Some(72.0),
+                        engines: Vec::new(),
+                        temperature_celsius: Some(64.0),
+                        hotspot_temperature_celsius: None,
+                        memory_temperature_celsius: None,
+                        fan_speed_rpm: None,
+                        fan_speed_percent: None,
+                        core_clock_mhz: None,
+                        memory_clock_mhz: None,
+                        power_watts: Some(110.5),
+                        subsys_id: None,
+                        revision: None,
+                        vram_type: Some("GDDR5".into()),
+                        vram_bandwidth_mbps: None,
+                    },
+                ],
+                sensors: Vec::new(),
+            })
+        }
+
+        fn read_gpu_processes(&mut self) -> Vec<crate::GpuProcessMemory> {
+            Vec::new()
+        }
+    }
+
+    let make_providers = || ProviderSet {
+        cpu: Box::new(PowerCpuProvider),
+        memory: Box::new(OneLinerMemoryProvider),
+        gpu: Box::new(MultiPowerGpuProvider),
+        storage: Box::new(MockStorageProvider),
+        network: Box::new(MockNetworkProvider),
+        system: Box::new(MockSystemProvider),
+        thermal: Box::new(MockThermalProvider),
+    };
+
+    let mut mon = HardwareMonitor::with_providers(MonitorConfig::new(), make_providers());
+    assert_eq!(mon.cpu_usage_percent(), Some(33.5));
+    assert_eq!(mon.cpu_temp_celsius(), Some(61.0));
+    assert_eq!(mon.cpu_power_watts(), Some(42.5));
+    // Primary skips software adapter and excludes its 999.0 W from total_power_watts.
+    assert_eq!(mon.gpu_power_watts(), Some(110.5));
+    assert_eq!(mon.total_gpu_power_watts(), Some(110.5));
+    assert_eq!(mon.gpu_temp_celsius(), Some(64.0));
+    assert_eq!(mon.gpu_usage_percent(), Some(72.0));
+    assert_eq!(mon.measured_power_watts(), Some(153.0));
+    assert!((mon.memory_usage_percent().expect("mem ok") - 50.0).abs() < f64::EPSILON);
+
+    let snap = mon.read_all_shared().expect("read_all_shared ok");
+    assert_eq!(snap.cpu_usage_percent(), Some(33.5));
+    assert_eq!(snap.cpu_temp_celsius(), Some(61.0));
+    assert_eq!(snap.cpu_power_watts(), Some(42.5));
+    assert_eq!(snap.gpu_power_watts(), Some(110.5));
+    assert_eq!(snap.total_gpu_power_watts(), Some(110.5));
+    assert_eq!(snap.gpu_temp_celsius(), Some(64.0));
+    assert_eq!(snap.gpu_usage_percent(), Some(72.0));
+    assert_eq!(snap.measured_power_watts(), Some(153.0));
+    assert!((snap.memory_used_gib().expect("gib ok") - 8.0).abs() < 0.01);
+    assert!((snap.memory_total_gib().expect("total ok") - 16.0).abs() < 0.01);
+    assert_eq!(snap.battery_percent(), None);
+    assert_eq!(snap.download_mbps(), None);
+    assert_eq!(snap.upload_mbps(), None);
+
+    let shared = SharedMonitor::with_providers(MonitorConfig::new(), make_providers());
+    assert_eq!(shared.gpu_power_watts(), Some(110.5));
+    assert_eq!(shared.measured_power_watts(), Some(153.0));
+
+    // Empty physical GPUs never fabricate 0.0 W.
+    let empty_gpu = GpuSnapshot {
+        adapters: Vec::new(),
+        sensors: Vec::new(),
+    };
+    assert_eq!(empty_gpu.power_watts(), None);
+    assert_eq!(empty_gpu.total_power_watts(), None);
+}
+
+#[test]
+fn failed_provider_never_fabricates_zero_percent_or_hides_status() {
+    struct FailingMemoryProvider;
+    impl MemoryProvider for FailingMemoryProvider {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            Err(ChlError::AccessDenied("blocked".into()))
+        }
+    }
+
+    let mut mon = HardwareMonitor::with_providers(
+        MonitorConfig::new().with_category_cache_ttl(None),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(FailingMemoryProvider),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let mem = mon.memory();
+    assert!(!mem.is_ok());
+    assert_eq!(mem.provider_status(), ReadingStatus::AccessDenied);
+    assert_eq!(mon.memory_usage_percent(), None);
+
+    let snap = mon.read_all_shared().expect("read_all isolates error");
+    assert!(snap.is_degraded());
+    assert!(!snap.memory.is_ok());
+    assert!(snap.cpu.is_ok());
+    assert_eq!(snap.memory_usage_percent(), None);
+    assert_eq!(snap.memory_used_gib(), None);
+    assert_eq!(snap.memory_total_gib(), None);
+}
+
+#[test]
+fn provider_breaker_trips_after_three_failures_and_quick_summary_skips_unrelated() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::prelude::*;
+
+    struct CountingFailingStorage {
+        calls: Arc<AtomicUsize>,
+    }
+    impl StorageProvider for CountingFailingStorage {
+        fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Err(ChlError::ProviderFailed {
+                provider: "storage",
+                message: "simulated ioctl stall".into(),
+            })
+        }
+    }
+
+    let storage_calls = Arc::new(AtomicUsize::new(0));
+    let mut mon = HardwareMonitor::with_providers(
+        MonitorConfig::new()
+            .with_category_cache_ttl(None)
+            .with_provider_failure_backoff(Some(Duration::from_secs(30)))
+            .with_alerts(false),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(CountingFailingStorage {
+                calls: Arc::clone(&storage_calls),
+            }),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    // QuickSummary polls ONLY CPU + Memory + GPU — never touches storage/network/system/thermal.
+    let summary: QuickSummary = mon.quick_summary();
+    assert_eq!(summary.memory_usage_percent, Some(50.0));
+    assert_eq!(storage_calls.load(Ordering::Relaxed), 0);
+
+    // 3 consecutive storage failures trip the breaker; 4th & 5th calls short-circuit without calling read().
+    for _ in 0..5 {
+        let st = mon.storage();
+        assert!(!st.is_ok());
+    }
+    assert_eq!(storage_calls.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn configurable_alert_thresholds_respect_disabled_and_custom_limits() {
+    use crate::AlertThresholds;
+
+    let mem = MemorySnapshot {
+        total_physical_bytes: 16 * 1024 * 1024 * 1024,
+        available_physical_bytes: 8 * 1024 * 1024 * 1024,
+        used_physical_bytes: 8 * 1024 * 1024 * 1024,
+        utilization_percent: 50.0,
+        total_pagefile_bytes: 16 * 1024 * 1024 * 1024,
+        available_pagefile_bytes: 8 * 1024 * 1024 * 1024,
+        total_virtual_bytes: 16 * 1024 * 1024 * 1024,
+        available_virtual_bytes: 8 * 1024 * 1024 * 1024,
+        commit_total_bytes: None,
+        commit_limit_bytes: None,
+        kernel_paged_bytes: None,
+        kernel_nonpaged_bytes: Some(3 * 1024 * 1024 * 1024),
+        kernel_total_bytes: None,
+        system_cache_bytes: None,
+        handle_count: None,
+        thread_count: None,
+        sensors: Vec::new(),
+    };
+    let storage = StorageSnapshot {
+        physical_disks: Vec::new(),
+        volumes: Vec::new(),
+        sensors: Vec::new(),
+    };
+
+    assert!(collect_hardware_alerts(&mem, &storage, &AlertThresholds::disabled()).is_empty());
+    let custom = AlertThresholds::new().with_nonpaged_pool_gib(4, 8);
+    assert!(collect_hardware_alerts(&mem, &storage, &custom).is_empty());
+    let strict = AlertThresholds::new().with_nonpaged_pool_gib(1, 2);
+    let alerts = collect_hardware_alerts(&mem, &storage, &strict);
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].severity, AlertSeverity::Critical);
+}
+
+#[test]
+fn prometheus_export_renders_available_metrics_and_omits_missing() {
+    let summary = crate::QuickSummary {
+        cpu_usage_percent: Some(42.5),
+        cpu_temp_celsius: None,
+        cpu_power_watts: None,
+        memory_usage_percent: Some(61.0),
+        memory_used_gib: Some(9.75),
+        gpu_usage_percent: Some(15.0),
+        gpu_temp_celsius: Some(48.0),
+        gpu_power_watts: Some(32.5),
+        measured_power_watts: Some(32.5),
+    };
+    let prom = summary.to_prometheus();
+    assert!(prom.contains("chl_cpu_utilization_percent 42.5"));
+    assert!(prom.contains("chl_gpu_power_watts 32.5"));
+    assert!(prom.contains("chl_measured_power_watts 32.5"));
+    // Unavailable values must never be fabricated as 0.
+    assert!(!prom.contains("chl_cpu_temperature_celsius"));
+    assert!(!prom.contains("chl_cpu_power_watts"));
+
+    struct FailingMem;
+    impl MemoryProvider for FailingMem {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            Err(ChlError::AccessDenied("blocked".into()))
+        }
+    }
+    let mut degraded_mon = HardwareMonitor::with_providers(
+        MonitorConfig::new().with_category_cache_ttl(None),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(FailingMem),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    let snap = degraded_mon.read_all_shared().expect("degraded read ok");
+    let snap_prom = snap.to_prometheus();
+    assert!(snap_prom.contains("chl_snapshot_degraded 1"));
+    assert!(snap_prom.contains("chl_provider_ok{category=\"memory\"} 0"));
+    assert!(snap_prom.contains("chl_provider_ok{category=\"cpu\"} 1"));
+    assert!(!snap_prom.contains("chl_memory_utilization_percent"));
 }

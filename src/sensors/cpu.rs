@@ -1,6 +1,8 @@
 //! CPU sensor ID constants and reading builders.
 
-use crate::types::{DataSource, HardwareCategory, SensorReading, SensorUnit, SensorValue};
+use crate::types::{
+    DataSource, HardwareCategory, SensorId, SensorReading, SensorUnit, SensorValue,
+};
 
 /// Total CPU utilization sensor ID.
 pub const ID_TOTAL_UTILIZATION: &str = "cpu.utilization.total";
@@ -32,7 +34,7 @@ pub fn core_frequency_id(index: usize) -> String {
 /// Builds a percentage utilization reading for CPU.
 #[must_use]
 pub fn utilization_reading(
-    id: impl Into<String>,
+    id: impl Into<SensorId>,
     name: impl Into<String>,
     value: Option<f64>,
     source: DataSource,
@@ -57,7 +59,7 @@ pub fn utilization_reading(
 /// Builds a MHz frequency reading for CPU.
 #[must_use]
 pub fn frequency_reading(
-    id: impl Into<String>,
+    id: impl Into<SensorId>,
     name: impl Into<String>,
     mhz: Option<u32>,
     source: DataSource,

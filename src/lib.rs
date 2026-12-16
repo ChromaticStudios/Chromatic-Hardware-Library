@@ -37,11 +37,13 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-pub use config::MonitorConfig;
+pub use config::{
+    AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode,
+};
 pub use error::ChlError;
 pub use history::{MetricHistory, RingBuffer};
 pub use metrics::{MonitorMetrics, ProviderMetrics};
-pub use monitor::HardwareMonitor;
+pub use monitor::{HardwareMonitor, SharedMonitor};
 pub use providers::{
     CpuProvider, GpuProvider, MemoryProvider, NetworkProvider, ProviderSet, StorageProvider,
     SystemProvider, ThermalProvider,
@@ -51,6 +53,27 @@ pub use types::{
     CpuSnapshot, DataFreshness, DataSource, DiskHealthInfo, GpuAdapterInfo, GpuEngineUtilization,
     GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCategory, HardwareIdentity,
     HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot, NetworkInterfaceInfo, NetworkSnapshot,
-    NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo, ReadingStatus, SensorId, SensorReading,
-    SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo, QuickSummary, ReadingStatus, SensorId,
+    SensorReading, SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
+
+/// Ergonomic 1-line import prelude for common CHL types.
+///
+/// # Example
+/// ```no_run
+/// use chromatic_hardware::prelude::*;
+///
+/// let mut mon = HardwareMonitor::new()?;
+/// println!("Measured watts: {:?}", mon.measured_power_watts());
+/// # Ok::<(), ChlError>(())
+/// ```
+pub mod prelude {
+    pub use crate::config::{
+        AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode,
+    };
+    pub use crate::error::ChlError;
+    pub use crate::monitor::{HardwareMonitor, SharedMonitor};
+    pub use crate::types::{
+        DataFreshness, HardwareCategory, HardwareSnapshot, QuickSummary, ReadingStatus,
+    };
+}

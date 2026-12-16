@@ -32,6 +32,8 @@ pub(crate) struct VendorGpuTelemetry {
     pub power_watts: Option<f64>,
     pub power_status: ReadingStatus,
     pub utilization_percent: Option<f64>,
+    pub vram_type: Option<String>,
+    pub vram_bandwidth_mbps: Option<u64>,
 }
 
 impl VendorGpuTelemetry {
@@ -63,6 +65,8 @@ impl VendorGpuTelemetry {
             power_watts: None,
             power_status: ReadingStatus::Unsupported,
             utilization_percent: None,
+            vram_type: None,
+            vram_bandwidth_mbps: None,
         }
     }
 }

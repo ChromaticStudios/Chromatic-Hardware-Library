@@ -9,10 +9,12 @@ const MIB: f64 = 1024.0 * 1024.0;
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let use_exact2 = std::env::args().any(|a| a == "--exact2");
     let config = MonitorConfig::new()
         .with_include_processes(false)
         .with_smart_probe(true)
-        .with_thermal_probe(true);
+        .with_thermal_probe(true)
+        .with_exact2_thermal(use_exact2);
 
     let mut monitor = HardwareMonitor::with_config(config)?;
 
@@ -125,9 +127,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n=== GPU ===");
     for gpu in &snap.gpu.adapters {
         println!(
-            "GPU {}: {} (Vendor 0x{:04X}, Device 0x{:04X})",
-            gpu.index, gpu.name, gpu.vendor_id, gpu.device_id
+            "GPU {}: {} (Vendor 0x{:04X}, Device 0x{:04X}, SubSys {}, Rev {})",
+            gpu.index,
+            gpu.name,
+            gpu.vendor_id,
+            gpu.device_id,
+            gpu.subsys_id
+                .map_or_else(|| "N/A".to_owned(), |v| format!("0x{v:08X}")),
+            gpu.revision
+                .map_or_else(|| "N/A".to_owned(), |v| format!("0x{v:02X}"))
         );
+        if gpu.vram_type.is_some() || gpu.vram_bandwidth_mbps.is_some() {
+            println!(
+                "  VRAM Specs: {} | Bandwidth: {}",
+                gpu.vram_type.as_deref().unwrap_or("Unknown"),
+                gpu.vram_bandwidth_mbps
+                    .map_or_else(|| "N/A".to_owned(), |bw| format!("{bw} MB/s"))
+            );
+        }
         println!(
             "  Utilization: {}",
             gpu.utilization_percent

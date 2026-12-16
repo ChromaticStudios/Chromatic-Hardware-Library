@@ -17,15 +17,19 @@ use windows::Win32::System::Threading::GetSystemTimes;
 use windows::core::w;
 
 use crate::config::MonitorConfig;
+#[cfg(feature = "experimental-pawnio")]
+use crate::config::{ThermalSamplingMode, average_exact2};
 use crate::error::ChlError;
 use crate::providers::CpuProvider;
 use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
 #[cfg(feature = "experimental-pawnio")]
 use crate::providers::windows::vendor::pawnio::PawnIoCpuSession;
 use crate::sensors::cpu as cpu_sensors;
+#[cfg(feature = "experimental-pawnio")]
+use crate::types::ReadingStatus;
 use crate::types::{
-    CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataSource, HardwareCategory, ReadingStatus,
-    SensorReading, SensorUnit, SensorValue,
+    CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataSource, HardwareCategory, SensorReading,
+    SensorUnit, SensorValue,
 };
 
 /// Native Windows CPU monitoring provider.
@@ -36,11 +40,14 @@ pub struct WindowsCpuProvider {
     per_core_counter: Option<PdhCounter>,
     #[cfg(feature = "experimental-pawnio")]
     pawnio: Result<PawnIoCpuSession, ReadingStatus>,
+    #[cfg(feature = "experimental-pawnio")]
+    thermal_sampling: ThermalSamplingMode,
 }
 
 impl WindowsCpuProvider {
     /// Initializes static CPU topology, PDH per-core query, and optional PawnIO session.
     pub fn new(config: &MonitorConfig) -> Result<Self, ChlError> {
+        #[cfg(not(feature = "experimental-pawnio"))]
         let _ = config;
         let info = query_cpu_info();
 
@@ -72,6 +79,8 @@ impl WindowsCpuProvider {
             per_core_counter,
             #[cfg(feature = "experimental-pawnio")]
             pawnio,
+            #[cfg(feature = "experimental-pawnio")]
+            thermal_sampling: config.thermal_sampling,
         })
     }
 }
@@ -147,7 +156,14 @@ impl CpuProvider for WindowsCpuProvider {
             {
                 match self.pawnio.as_mut() {
                     Ok(session) => {
-                        let r = session.read_cpu();
+                        let mut r = session.read_cpu();
+                        if self.thermal_sampling == ThermalSamplingMode::Exact2
+                            && r.package_temp_celsius.is_some()
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                            let t2 = session.read_package_temp_only();
+                            r.package_temp_celsius = average_exact2(r.package_temp_celsius, t2);
+                        }
                         sensors.push(pawnio_float_sensor(
                             cpu_sensors::ID_PACKAGE_TEMPERATURE,
                             "CPU Package Temperature",
@@ -266,9 +282,6 @@ fn pawnio_float_sensor(
         _ => SensorReading::unavailable(id, name, HardwareCategory::Cpu, unit, DataSource::PawnIo),
     }
 }
-
-#[allow(dead_code)]
-fn _keep_reading_status_used(_: ReadingStatus) {}
 
 impl WindowsCpuProvider {
     fn sample_total_utilization(&mut self) -> Option<f64> {

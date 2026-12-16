@@ -1,12 +1,15 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.4.0-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
 
-> **Current stable release:** `v0.4.0` (`stable` branch, pure user-mode by default) | **Development branch:** `beta` (`v0.4.0` synced)
+**Language:** English | [Español](README.es.md)
+
+> **Current release:** `v0.5.0` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`0.5.0-beta.8` promoted) | **PawnIO branch:** `CHL-PIO`  
+> 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
 
@@ -16,12 +19,13 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 
 | Track | Branch | Version | Scope |
 |---|---|---|---|
-| **Stable** | `stable` | `0.4.0` | **Pure user-mode Windows 10/11 + native Linux (`/proc`, `/sys`, `hwmon`, `DRM`)** (`default = []`, zero kernel drivers or PawnIO active by default), already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), `MetricHistory` rollups (`rate_of_change`, `samples`, `to_csv`), SemVer `#[non_exhaustive]` & sealed internal modules, and multiplatform GitHub Actions CI. |
-| **Beta / Experimental** | `beta` | `0.4.0` | Synchronized with `stable` `v0.4.0` and ready for the next `v0.5.0-beta.1` cycle (plus opt-in `--features experimental-pawnio` testing on **Intel + AMD Ryzen**). |
+| **Stable** | `stable` | `0.5.0` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `SharedMonitor`, `read_selected`, `CategoryCacheTtls`, lazy PDH init, `trim_memory()` + `low_memory_profile()`, `QuickSummary`, 1-liner accessors, `to_prometheus()`, no-lies `is_ok()`/`is_degraded()`, `ReadingStatus::IoFault`, `AlertThresholds`, circuit breaker, `prelude`, `Exact2` thermal averaging, AMD ADL2 + NVIDIA NVML, and `[package.metadata.docs.rs]` Windows+Linux docs. |
+| **Beta / Development** | `beta` | `0.5.0` | Feature parity with `v0.5.0` (`0.5.0-beta.1`..`beta.8` validation & upcoming `v0.6.0-beta` work). |
+| **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
 
-From crates.io (once published):
+From crates.io:
 ```sh
 cargo add chromatic-hardware
 ```
@@ -48,7 +52,20 @@ let config = MonitorConfig::new()
 let mut monitor = HardwareMonitor::with_config(config)?;
 ```
 
-## Quick Start
+## Quick Start (3-Line & Full Examples)
+
+Need Watts, temperature, or usage right away? CHL gives you 1-liner shortcuts on both `HardwareMonitor` / `SharedMonitor` and `HardwareSnapshot`:
+
+```rust
+use chromatic_hardware::prelude::*;
+
+let mut monitor = HardwareMonitor::new()?;
+let q = monitor.quick_summary();
+println!("GPU: {:?} W | {:?} °C | Measured total: {:?} W", q.gpu_power_watts, q.gpu_temp_celsius, q.measured_power_watts);
+println!("RAM: {:?}% ({:?} GiB used)", monitor.memory_usage_percent(), monitor.read_all()?.memory_used_gib());
+```
+
+Or poll the full snapshot with typed categories and per-sensor statuses:
 
 ```rust
 use std::thread;
@@ -88,13 +105,13 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capabilities (`v0.4.0`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capabilities (`v0.5.0`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|
 | **CPU** | Brand/vendor, physical cores, logical processors, packages, cache hierarchy, hybrid efficiency classes, total & per-core utilization (%), OS-reported current & nominal max frequency (MHz); optional Intel Package Temp & Package Power (`experimental-pawnio` when elevated with signed PawnIO + `IntelMSR.bin`) | `CPUID`, Registry, `GetLogicalProcessorInformationEx`, `GetSystemTimes`, PDH, `CallNtPowerInformation`, optional `PawnIOLib.dll` |
 | **Memory** | Physical RAM total/available/used/load %, pagefile total/available, virtual memory total/available, commit total/limit, plus RAMMap-style breakdown (`kernel_paged_bytes`, `kernel_nonpaged_bytes`, `kernel_total_bytes`, `system_cache_bytes`, `handle_count`, `thread_count`) | `GlobalMemoryStatusEx`, `GetPerformanceInfo` |
-| **GPU** | Adapter name, PCI vendor/device IDs, LUID, dedicated VRAM total, global VRAM/shared used (PDH), current-process VRAM/shared used (DXGI), per-engine utilization, per-process GPU memory (`top_gpu_processes`), plus vendor temperature, fan RPM/%, core/memory clocks, and power (W) when driver DLLs are installed | DXGI (`IDXGIFactory1` / `IDXGIAdapter3`), WDDM PDH, AMD ADL2 (`atiadlxx.dll`) / ADLX probe, NVIDIA NVML (`nvml.dll`) |
+| **GPU** | Adapter name, PCI vendor/device IDs, LUID, dedicated VRAM total, global VRAM/shared used (PDH), current-process VRAM/shared used (DXGI), per-engine utilization, per-process GPU memory (`top_gpu_processes`), plus vendor temperature, fan RPM/%, core/memory clocks, and power (W) when driver DLLs are installed | DXGI (`IDXGIFactory1` / `IDXGIAdapter3`), WDDM PDH, AMD ADL2 (`atiadlxx.dll`), NVIDIA NVML (`nvml.dll`) |
 | **Storage** | Physical disk model/vendor/serial/firmware/bus/capacity, live throughput, read/write IOPS, avg latency (ms), queue depth, logical volumes, independent SMART failure-prediction flag, storage temperature & NVMe SMART/Health log (spare %, wear used %, media errors) | `GetLogicalDriveStringsW`, `GetDiskFreeSpaceExW`, `GetVolumeInformationW`, `IOCTL_STORAGE_QUERY_PROPERTY` (including `StorageAdapterProtocolSpecificProperty`), `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX`, `IOCTL_STORAGE_PREDICT_FAILURE`, PDH `\PhysicalDisk(*)` |
 | **Network** | Non-loopback interface alias, description, link state, negotiated Tx/Rx link speed (bps), RX/TX byte & packet counters, error counters, live download/upload B/s & aggregate totals (disable with `MonitorConfig::with_network(false)` for zero overhead) | IP Helper API (`GetIfTable2`, `GetIfEntry2`, `FreeMibTable`) |
 | **System & Alerts** | OS name (with Windows 11 build normalization), version, build/UBR, architecture, hostname, uptime, SMBIOS BIOS/System/Baseboard identity, battery status (`GetSystemPowerStatus`), process count & on-demand top processes, and evidence-graded `HardwareAlert` diagnostics (`AlertEvidence`: `Confirmed`, `StrongIndicator`, `PossibleCause`, `InsufficientEvidence`) | Registry, `GetNativeSystemInfo`, `GetTickCount64`, `GetSystemFirmwareTable(RSMB)`, `GetSystemPowerStatus`, `GetPerformanceInfo`, `CreateToolhelp32Snapshot`, `GetProcessMemoryInfo` |
@@ -106,7 +123,7 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 
 - **CPU frequency (`CallNtPowerInformation`)**: Under modern Hardware-Controlled Performance States (HWP), Windows often reports nominal/base MHz rather than live per-core boost telemetry.
 - **GPU memory scope**: Global adapter VRAM/shared usage (`gpu.*.vram.used`, `gpu.*.shared.used`) comes strictly from WDDM PDH counters; DXGI `QueryVideoMemoryInfo` is current-process only and is exposed separately (`gpu.*.process.vram.used`, `gpu.*.process.shared.used`).
-- **CPU package/core temperatures** are explicitly reported as `ReadingStatus::Unsupported` in default user-mode builds (`stable` and default `beta` features). On `beta`, enabling opt-in feature `experimental-pawnio` loads an already-installed `C:\Program Files\PawnIO\PawnIOLib.dll` and a user/app-supplied signed `IntelMSR.bin` (`MonitorConfig::with_pawnio_intel_msr_module` or `CHL_PAWNIO_INTEL_MSR_MODULE`) to read Intel package temperature and RAPL power. Because `\\.\PawnIO` enforces an Administrator DACL by default, non-elevated runs report `ReadingStatus::AccessDenied` (and missing DLL/module reports `ReadingStatus::Unavailable`).
+- **CPU package/core temperatures** are explicitly reported as `ReadingStatus::Unsupported` in default user-mode builds (`stable` and default `beta` features). On `beta`, enabling opt-in feature `experimental-pawnio` loads an already-installed `C:\Program Files\PawnIO\PawnIOLib.dll` and a signed `IntelMSR.bin` / `AMDFamily17.bin` from `MonitorConfig::with_pawnio_intel_msr_module` / `with_pawnio_amd_module` or Admin-protected `C:\Program Files\PawnIO\modules\` to read Intel/AMD telemetry. Because `\\.\PawnIO` enforces an Administrator DACL by default, non-elevated runs report `ReadingStatus::AccessDenied` (and missing DLL/module reports `ReadingStatus::Unavailable`).
 - **GPU vendor telemetry (Phase 2)** reads already-installed `atiadlxx.dll` (AMD, hardware-verified on Radeon RX 570 8GB) or `nvml.dll` (NVIDIA, implemented and mock-tested, **not yet validated on physical NVIDIA hardware**; GeForce/RTX metric coverage also varies by model and driver). Missing vendor DLLs report `ReadingStatus::Unavailable` and never fail Phase 1 monitoring. Some GPUs (e.g., RX 570 Polaris) do not expose hotspot/memory temps or idle memory clocks via ADL and report `ReadingStatus::Unsupported` for those sensors.
 - **Validated hardware scope**: Real-hardware verification so far covers Windows 11 Pro (x86_64) with Intel Core i5-12600KF, 16 GiB DDR4, AMD Radeon RX 570 8GB, SATA/NVMe/USB drives, and ACPI `\_TZ.TZ00`. Other hardware combinations should be treated as ready for integration testing rather than universally validated.
 - **ACPI thermal zones** represent firmware/motherboard thermal zones (often absent or static stubs on desktops), never CPU package temperature, and report `ReadingStatus::Unavailable` when absent.
@@ -115,6 +132,9 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 
 ## Architecture & Docs
 
+- [Documentation Index](docs/README.md)
+- [Creator's Note (Solo Dev + AI)](docs/NOTE_FROM_CREATOR.md)
+- [Lifecycle Operating Modes (`Inactive` / `Waiting` / `Active`)](docs/LIFECYCLE_AND_MODES.md)
 - [Changelog](CHANGELOG.md)
 - [Linux Support & Distro Coverage](docs/LINUX_SUPPORT.md)
 - [Architecture Overview](docs/ARCHITECTURE.md)
@@ -130,8 +150,9 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 1. **Phase 1 (`v0.1.0`, Closed)**: Windows 10/11 native documented user-mode APIs.
 2. **Phase 2 (`v0.2.0`, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
 3. **Phase 3 (`v0.3.0` / `v0.3.1`, Closed)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot`, NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
-4. **Phase 4 (`stable` v0.4.0, Released)**: Native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), History Engine export (`rate_of_change`/`samples`/`to_csv`), SemVer `#[non_exhaustive]` & sealed internal modules, and multiplatform GitHub Actions CI (`windows-latest` + `ubuntu-latest`). Default features (`default = []`) remain strictly user-mode without PawnIO.
+4. **Phase 4 (`stable` v0.4.0, Closed)**: Native Linux providers, `GetIfEntry2` + ADL2/GPU PDH latency optimizations, History Engine export, SemVer `#[non_exhaustive]` & multiplatform CI (`windows-latest` + `ubuntu-latest`), published on crates.io.
+5. **Phase 5 (`stable` v0.5.0, Current)**: `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `QuickSummary`, 1-liner accessors, `to_prometheus()` zero-dep export, `prelude`, no-lies snapshot status (`is_ok()`, `is_degraded()`, `Option` memory helpers), typed `ReadingStatus::IoFault`, `AlertThresholds`, per-provider circuit breaker, hardened PawnIO module resolution, zero-clone `Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, lazy PDH init + `trim_memory()` + `low_memory_profile()`, `Exact2` thermal averaging, extended GPU specs, `[package.metadata.docs.rs]` Windows+Linux docs, organized `docs/` + `README.es.md`, and `examples/{dump_hardware,endurance_stress}.rs`.
 
 ## License
 
-Dual-licensed under `MIT OR Apache-2.0`.
+Dual-licensed under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).

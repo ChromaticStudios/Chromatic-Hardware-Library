@@ -1,6 +1,7 @@
 //! Windows GPU provider: DXGI adapter enumeration + WDDM PDH GPU memory/engine counters.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
@@ -9,6 +10,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
+use crate::config::{ThermalSamplingMode, average_exact2};
 use crate::error::ChlError;
 use crate::providers::GpuProvider;
 use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
@@ -28,6 +30,8 @@ struct StaticAdapter {
     name: String,
     vendor_id: u32,
     device_id: u32,
+    subsys_id: Option<u32>,
+    revision: Option<u32>,
     luid: u64,
     is_software: bool,
     dedicated_vram_total_bytes: u64,
@@ -40,9 +44,17 @@ pub struct WindowsGpuProvider {
     pdh: Option<PdhQuery>,
     dedicated_counter: Option<PdhCounter>,
     shared_counter: Option<PdhCounter>,
+    enable_engine_pdh: bool,
+    engine_pdh_initialized: bool,
+    engine_pdh: Option<PdhQuery>,
     engine_counter: Option<PdhCounter>,
+    engine_refresh_interval: Option<Duration>,
+    last_engine_scan: Option<Instant>,
+    cached_engines: Vec<Vec<(String, f64)>>,
+    engine_rate_ready: bool,
     amd_backend: Option<Box<dyn VendorGpuBackend>>,
     nvidia_backend: Option<Box<dyn VendorGpuBackend>>,
+    thermal_sampling: ThermalSamplingMode,
     proc_pdh: Option<PdhQuery>,
     proc_vram_counter: Option<PdhCounter>,
 }
@@ -56,29 +68,12 @@ impl WindowsGpuProvider {
     pub fn new(
         include_software_gpus: bool,
         enable_vendor_telemetry: bool,
+        gpu_engine_refresh_interval: Option<Duration>,
+        thermal_sampling: ThermalSamplingMode,
+        enable_gpu_engine_pdh: bool,
     ) -> Result<Self, ChlError> {
         let adapters = enumerate_dxgi_adapters(include_software_gpus)?;
-
-        let (pdh, dedicated_counter, shared_counter, engine_counter) = match PdhQuery::open() {
-            Ok(mut q) => {
-                let ded = q
-                    .add_english_counter(r"\GPU Adapter Memory(*)\Dedicated Usage")
-                    .ok();
-                let shr = q
-                    .add_english_counter(r"\GPU Adapter Memory(*)\Shared Usage")
-                    .ok();
-                let eng = q
-                    .add_english_counter(r"\GPU Engine(*)\Utilization Percentage")
-                    .ok();
-                if ded.is_some() || shr.is_some() || eng.is_some() {
-                    let _ = q.collect();
-                    (Some(q), ded, shr, eng)
-                } else {
-                    (None, None, None, None)
-                }
-            }
-            Err(_) => (None, None, None, None),
-        };
+        let adapter_count = adapters.len();
 
         let has_amd = adapters
             .iter()
@@ -86,23 +81,74 @@ impl WindowsGpuProvider {
         let has_nvidia = adapters
             .iter()
             .any(|a| !a.is_software && a.vendor_id == 0x10DE);
-        let amd_backend: Option<Box<dyn VendorGpuBackend>> =
-            (enable_vendor_telemetry && has_amd).then(|| Box::new(AmdVendorProvider::new()) as _);
-        let nvidia_backend: Option<Box<dyn VendorGpuBackend>> = (enable_vendor_telemetry
-            && has_nvidia)
-            .then(|| Box::new(NvidiaVendorProvider::new()) as _);
+
+        let ((pdh, dedicated_counter, shared_counter), amd_backend, nvidia_backend) =
+            std::thread::scope(|s| {
+                let vendor_handle = s.spawn(|| {
+                    let amd_backend: Option<Box<dyn VendorGpuBackend>> = (enable_vendor_telemetry
+                        && has_amd)
+                        .then(|| Box::new(AmdVendorProvider::new()) as _);
+                    let nvidia_backend: Option<Box<dyn VendorGpuBackend>> =
+                        (enable_vendor_telemetry && has_nvidia)
+                            .then(|| Box::new(NvidiaVendorProvider::new()) as _);
+                    (amd_backend, nvidia_backend)
+                });
+
+                let pdh_tuple = match PdhQuery::open() {
+                    Ok(mut q) => {
+                        let ded = q
+                            .add_english_counter(r"\GPU Adapter Memory(*)\Dedicated Usage")
+                            .ok();
+                        let shr = q
+                            .add_english_counter(r"\GPU Adapter Memory(*)\Shared Usage")
+                            .ok();
+                        if ded.is_some() || shr.is_some() {
+                            let _ = q.collect();
+                            (Some(q), ded, shr)
+                        } else {
+                            (None, None, None)
+                        }
+                    }
+                    Err(_) => (None, None, None),
+                };
+
+                let (amd_backend, nvidia_backend) = vendor_handle.join().unwrap_or((None, None));
+                (pdh_tuple, amd_backend, nvidia_backend)
+            });
 
         Ok(Self {
             adapters,
             pdh,
             dedicated_counter,
             shared_counter,
-            engine_counter,
+            enable_engine_pdh: enable_gpu_engine_pdh,
+            engine_pdh_initialized: !enable_gpu_engine_pdh,
+            engine_pdh: None,
+            engine_counter: None,
+            engine_refresh_interval: gpu_engine_refresh_interval,
+            last_engine_scan: None,
+            cached_engines: vec![Vec::new(); adapter_count],
+            engine_rate_ready: false,
             amd_backend,
             nvidia_backend,
+            thermal_sampling,
             proc_pdh: None,
             proc_vram_counter: None,
         })
+    }
+
+    fn ensure_engine_pdh_initialized(&mut self) {
+        if self.engine_pdh_initialized || !self.enable_engine_pdh {
+            return;
+        }
+        self.engine_pdh_initialized = true;
+        if let Ok(mut q) = PdhQuery::open()
+            && let Ok(eng) = q.add_english_counter(r"\GPU Engine(*)\Utilization Percentage")
+        {
+            let _ = q.collect();
+            self.engine_pdh = Some(q);
+            self.engine_counter = Some(eng);
+        }
     }
 }
 
@@ -111,8 +157,6 @@ impl GpuProvider for WindowsGpuProvider {
         let adapter_count = self.adapters.len();
         let mut pdh_dedicated: Vec<Option<u64>> = vec![None; adapter_count];
         let mut pdh_shared: Vec<Option<u64>> = vec![None; adapter_count];
-        let mut pdh_engines: Vec<Vec<(String, f64)>> = vec![Vec::new(); adapter_count];
-        let mut engine_rate_ready = false;
 
         if let Some(pdh) = self.pdh.as_mut()
             && pdh.collect().is_ok()
@@ -138,20 +182,36 @@ impl GpuProvider for WindowsGpuProvider {
                     }
                 });
             }
+        }
 
-            if pdh.samples_collected() >= 2
-                && let Some(counter) = self.engine_counter
-            {
-                engine_rate_ready = true;
-                let _ = pdh.for_each_double_array(counter, |instance_name, value| {
+        let engine_scan_due = match (self.engine_refresh_interval, self.last_engine_scan) {
+            (None, _) | (_, None) => true,
+            (Some(interval), Some(last)) => last.elapsed() >= interval,
+        };
+        if engine_scan_due && self.enable_engine_pdh {
+            self.ensure_engine_pdh_initialized();
+        }
+        if engine_scan_due
+            && let (Some(eng_pdh), Some(counter)) = (self.engine_pdh.as_mut(), self.engine_counter)
+        {
+            self.last_engine_scan = Some(Instant::now());
+            if eng_pdh.collect().is_ok() && eng_pdh.samples_collected() >= 2 {
+                self.engine_rate_ready = true;
+                for list in &mut self.cached_engines {
+                    list.clear();
+                }
+                let adapters = &self.adapters;
+                let cached = &mut self.cached_engines;
+                let _ = eng_pdh.for_each_double_array(counter, |instance_name, value| {
                     if let Some((luid, eng_type)) = parse_pdh_gpu_engine_str(instance_name)
-                        && let Some(idx) = adapter_index_by_luid(&self.adapters, luid)
+                        && let Some(idx) = adapter_index_by_luid(adapters, luid)
                     {
-                        accumulate_gpu_engine(&mut pdh_engines[idx], eng_type, value.max(0.0));
+                        accumulate_gpu_engine(&mut cached[idx], eng_type, value.max(0.0));
                     }
                 });
             }
         }
+        let engine_rate_ready = self.engine_rate_ready;
 
         let mut vendor_entries = Vec::new();
         let mut amd_backend_status = ReadingStatus::Unavailable;
@@ -175,6 +235,34 @@ impl GpuProvider for WindowsGpuProvider {
             }
         }
 
+        if self.thermal_sampling == ThermalSamplingMode::Exact2
+            && vendor_entries
+                .iter()
+                .any(|v| v.temperature_celsius.is_some())
+        {
+            std::thread::sleep(Duration::from_millis(1));
+            let mut second_entries = Vec::new();
+            if let Some(amd) = self.amd_backend.as_mut()
+                && let Ok(list) = amd.read_adapters()
+            {
+                second_entries.extend(list);
+            }
+            if let Some(nv) = self.nvidia_backend.as_mut()
+                && let Ok(list) = nv.read_adapters()
+            {
+                second_entries.extend(list);
+            }
+            for entry in &mut vendor_entries {
+                if let Some(second) = second_entries.iter().find(|s| {
+                    s.vendor_id == entry.vendor_id
+                        && (s.device_id == entry.device_id || s.name == entry.name)
+                }) {
+                    entry.temperature_celsius =
+                        average_exact2(entry.temperature_celsius, second.temperature_celsius);
+                }
+            }
+        }
+
         // Match adapters with active WDDM PDH presence first so virtual display clones do not steal
         // physical hardware telemetry.
         let mut matched_vendor: Vec<Option<VendorGpuTelemetry>> = vec![None; adapter_count];
@@ -182,7 +270,7 @@ impl GpuProvider for WindowsGpuProvider {
             .map(|idx| {
                 pdh_dedicated[idx].is_some()
                     || pdh_shared[idx].is_some()
-                    || !pdh_engines[idx].is_empty()
+                    || !self.cached_engines[idx].is_empty()
             })
             .collect();
 
@@ -223,10 +311,10 @@ impl GpuProvider for WindowsGpuProvider {
             let (process_dedicated_used, process_shared_used) =
                 query_dxgi_vram(item.adapter3.as_ref());
 
-            let mut engines: Vec<GpuEngineUtilization> = core::mem::take(&mut pdh_engines[idx])
-                .into_iter()
+            let mut engines: Vec<GpuEngineUtilization> = self.cached_engines[idx]
+                .iter()
                 .map(|(engine_name, val)| GpuEngineUtilization {
-                    engine_name,
+                    engine_name: engine_name.clone(),
                     utilization_percent: val.clamp(0.0, 100.0),
                 })
                 .collect();
@@ -502,6 +590,10 @@ impl GpuProvider for WindowsGpuProvider {
                 core_clock_mhz,
                 memory_clock_mhz,
                 power_watts,
+                subsys_id: item.subsys_id,
+                revision: item.revision,
+                vram_type: vendor.as_ref().and_then(|v| v.vram_type.clone()),
+                vram_bandwidth_mbps: vendor.as_ref().and_then(|v| v.vram_bandwidth_mbps),
             });
         }
 
@@ -659,6 +751,8 @@ fn enumerate_dxgi_adapters(include_software: bool) -> Result<Vec<StaticAdapter>,
             name,
             vendor_id: desc.VendorId,
             device_id: desc.DeviceId,
+            subsys_id: (desc.SubSysId != 0).then_some(desc.SubSysId),
+            revision: Some(desc.Revision),
             luid,
             is_software,
             dedicated_vram_total_bytes: desc.DedicatedVideoMemory as u64,
