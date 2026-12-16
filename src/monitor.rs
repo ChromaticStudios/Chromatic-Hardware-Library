@@ -145,6 +145,8 @@ impl HardwareMonitor {
                 current_frequency_mhz: None,
                 max_frequency_mhz: None,
                 per_core_frequency_mhz: Vec::new(),
+                package_temperature_celsius: None,
+                package_power_watts: None,
                 sensors: vec![provider_error_reading(
                     "cpu.provider.status",
                     "CPU Provider",

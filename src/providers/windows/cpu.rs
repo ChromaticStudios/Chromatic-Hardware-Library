@@ -16,13 +16,16 @@ use windows::Win32::System::SystemInformation::{
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::core::w;
 
+use crate::config::MonitorConfig;
 use crate::error::ChlError;
 use crate::providers::CpuProvider;
 use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
+#[cfg(feature = "experimental-pawnio")]
+use crate::providers::windows::vendor::pawnio::PawnIoIntelMsr;
 use crate::sensors::cpu as cpu_sensors;
 use crate::types::{
-    CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataSource, HardwareCategory, SensorReading,
-    SensorUnit, SensorValue,
+    CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataSource, HardwareCategory, ReadingStatus,
+    SensorReading, SensorUnit, SensorValue,
 };
 
 /// Native Windows CPU monitoring provider.
@@ -31,11 +34,14 @@ pub struct WindowsCpuProvider {
     prev_times: Option<(u64, u64, u64)>,
     pdh: Option<PdhQuery>,
     per_core_counter: Option<PdhCounter>,
+    #[cfg(feature = "experimental-pawnio")]
+    pawnio: Result<PawnIoIntelMsr, ReadingStatus>,
 }
 
 impl WindowsCpuProvider {
-    /// Initializes static CPU topology and opens the PDH per-core utilization query.
-    pub fn new() -> Result<Self, ChlError> {
+    /// Initializes static CPU topology, PDH per-core query, and optional PawnIO session.
+    pub fn new(config: &MonitorConfig) -> Result<Self, ChlError> {
+        let _ = config;
         let info = query_cpu_info();
 
         let (pdh, per_core_counter) = match PdhQuery::open() {
@@ -56,11 +62,20 @@ impl WindowsCpuProvider {
             Err(_) => (None, None),
         };
 
+        #[cfg(feature = "experimental-pawnio")]
+        let pawnio = if info.vendor == "GenuineIntel" {
+            PawnIoIntelMsr::open(config.pawnio_intel_msr_module.as_deref())
+        } else {
+            Err(ReadingStatus::Unsupported)
+        };
+
         Ok(Self {
             info,
             prev_times: read_system_times(),
             pdh,
             per_core_counter,
+            #[cfg(feature = "experimental-pawnio")]
+            pawnio,
         })
     }
 }
@@ -129,14 +144,66 @@ impl CpuProvider for WindowsCpuProvider {
             ));
         }
 
-        // Phase 1 never fabricates CPU temperatures.
-        sensors.push(SensorReading::unsupported(
-            cpu_sensors::ID_PACKAGE_TEMPERATURE,
-            "CPU Package Temperature",
-            HardwareCategory::Cpu,
-            SensorUnit::Celsius,
-            DataSource::Win32Api,
-        ));
+        let (package_temperature_celsius, package_power_watts) = {
+            #[cfg(feature = "experimental-pawnio")]
+            {
+                match self.pawnio.as_mut() {
+                    Ok(session) => {
+                        let r = session.read_cpu();
+                        sensors.push(pawnio_float_sensor(
+                            cpu_sensors::ID_PACKAGE_TEMPERATURE,
+                            "CPU Package Temperature",
+                            r.package_temp_celsius,
+                            &r.package_temp_status,
+                            SensorUnit::Celsius,
+                        ));
+                        sensors.push(pawnio_float_sensor(
+                            cpu_sensors::ID_PACKAGE_POWER,
+                            "CPU Package Power",
+                            r.package_power_watts,
+                            &r.package_power_status,
+                            SensorUnit::Watts,
+                        ));
+                        (r.package_temp_celsius, r.package_power_watts)
+                    }
+                    Err(st) => {
+                        sensors.push(pawnio_float_sensor(
+                            cpu_sensors::ID_PACKAGE_TEMPERATURE,
+                            "CPU Package Temperature",
+                            None,
+                            st,
+                            SensorUnit::Celsius,
+                        ));
+                        sensors.push(pawnio_float_sensor(
+                            cpu_sensors::ID_PACKAGE_POWER,
+                            "CPU Package Power",
+                            None,
+                            st,
+                            SensorUnit::Watts,
+                        ));
+                        (None, None)
+                    }
+                }
+            }
+            #[cfg(not(feature = "experimental-pawnio"))]
+            {
+                sensors.push(SensorReading::unsupported(
+                    cpu_sensors::ID_PACKAGE_TEMPERATURE,
+                    "CPU Package Temperature",
+                    HardwareCategory::Cpu,
+                    SensorUnit::Celsius,
+                    DataSource::Win32Api,
+                ));
+                sensors.push(SensorReading::unsupported(
+                    cpu_sensors::ID_PACKAGE_POWER,
+                    "CPU Package Power",
+                    HardwareCategory::Cpu,
+                    SensorUnit::Watts,
+                    DataSource::Win32Api,
+                ));
+                (None, None)
+            }
+        };
 
         Ok(CpuSnapshot {
             info: self.info.clone(),
@@ -145,10 +212,65 @@ impl CpuProvider for WindowsCpuProvider {
             current_frequency_mhz,
             max_frequency_mhz,
             per_core_frequency_mhz,
+            package_temperature_celsius,
+            package_power_watts,
             sensors,
         })
     }
 }
+
+#[cfg(feature = "experimental-pawnio")]
+fn pawnio_float_sensor(
+    id: &'static str,
+    name: &'static str,
+    val: Option<f64>,
+    status: &ReadingStatus,
+    unit: SensorUnit,
+) -> SensorReading {
+    match (val, status) {
+        (Some(v), ReadingStatus::Ok) => SensorReading::ok(
+            id,
+            name,
+            HardwareCategory::Cpu,
+            SensorValue::Float(v),
+            unit,
+            DataSource::PawnIo,
+        ),
+        (_, ReadingStatus::AccessDenied) => {
+            SensorReading::access_denied(id, name, HardwareCategory::Cpu, unit, DataSource::PawnIo)
+        }
+        (_, ReadingStatus::HardwareNotSupported) => SensorReading::hardware_not_supported(
+            id,
+            name,
+            HardwareCategory::Cpu,
+            unit,
+            DataSource::PawnIo,
+        ),
+        (_, ReadingStatus::Unsupported) => {
+            SensorReading::unsupported(id, name, HardwareCategory::Cpu, unit, DataSource::PawnIo)
+        }
+        (_, ReadingStatus::InitializationFailed(msg)) => SensorReading::initialization_failed(
+            id,
+            name,
+            HardwareCategory::Cpu,
+            unit,
+            DataSource::PawnIo,
+            msg.clone(),
+        ),
+        (_, ReadingStatus::QueryFailed(msg)) => SensorReading::query_failed(
+            id,
+            name,
+            HardwareCategory::Cpu,
+            unit,
+            DataSource::PawnIo,
+            msg.clone(),
+        ),
+        _ => SensorReading::unavailable(id, name, HardwareCategory::Cpu, unit, DataSource::PawnIo),
+    }
+}
+
+#[allow(dead_code)]
+fn _keep_reading_status_used(_: ReadingStatus) {}
 
 impl WindowsCpuProvider {
     fn sample_total_utilization(&mut self) -> Option<f64> {

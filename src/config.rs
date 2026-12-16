@@ -1,5 +1,6 @@
 //! Configuration options for [`crate::HardwareMonitor`].
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Controls polling behavior and optional hardware probes in [`crate::HardwareMonitor`].
@@ -36,6 +37,11 @@ pub struct MonitorConfig {
     ///
     /// Never installs or downloads drivers; gracefully degrades when absent. Defaults to `true`.
     pub enable_vendor_telemetry: bool,
+    /// Optional path to a signed PawnIO `IntelMSR.bin` module (used only with `experimental-pawnio`).
+    ///
+    /// When `None`, CHL checks `CHL_PAWNIO_INTEL_MSR_MODULE` and
+    /// `C:\Program Files\PawnIO\modules\IntelMSR.bin`. Defaults to `None`.
+    pub pawnio_intel_msr_module: Option<PathBuf>,
 }
 
 impl Default for MonitorConfig {
@@ -47,6 +53,7 @@ impl Default for MonitorConfig {
             enable_smart_probe: true,
             enable_thermal_probe: true,
             enable_vendor_telemetry: true,
+            pawnio_intel_msr_module: None,
         }
     }
 }
@@ -97,6 +104,13 @@ impl MonitorConfig {
     #[must_use]
     pub fn with_vendor_telemetry(mut self, enable: bool) -> Self {
         self.enable_vendor_telemetry = enable;
+        self
+    }
+
+    /// Sets an explicit path to the PawnIO `IntelMSR.bin` module (for `experimental-pawnio`).
+    #[must_use]
+    pub fn with_pawnio_intel_msr_module(mut self, path: Option<PathBuf>) -> Self {
+        self.pawnio_intel_msr_module = path;
         self
     }
 }

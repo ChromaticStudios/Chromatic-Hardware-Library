@@ -68,6 +68,10 @@ pub struct CpuSnapshot {
     pub max_frequency_mhz: Option<u32>,
     /// Per-logical-processor OS-reported frequency in MHz (subject to HWP nominal reporting).
     pub per_core_frequency_mhz: Vec<u32>,
+    /// CPU package temperature in Celsius (available only with `experimental-pawnio` feature + PawnIO).
+    pub package_temperature_celsius: Option<f64>,
+    /// CPU package power draw in Watts via RAPL MSR (available only with `experimental-pawnio` + PawnIO).
+    pub package_power_watts: Option<f64>,
     /// Individual sensor readings for this CPU snapshot.
     pub sensors: Vec<SensorReading>,
 }

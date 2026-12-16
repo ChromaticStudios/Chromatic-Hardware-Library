@@ -63,6 +63,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .max_frequency_mhz
             .map_or_else(|| "Unavailable".to_owned(), |v| v.to_string())
     );
+    println!(
+        "Package Temp / Power: {} / {}",
+        snap.cpu
+            .package_temperature_celsius
+            .map_or_else(|| "Unavailable".to_owned(), |v| format!("{v:.1} °C")),
+        snap.cpu
+            .package_power_watts
+            .map_or_else(|| "Unavailable".to_owned(), |v| format!("{v:.2} W")),
+    );
 
     println!("\n=== MEMORY ===");
     println!(

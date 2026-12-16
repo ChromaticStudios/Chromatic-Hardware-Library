@@ -273,6 +273,8 @@ impl CpuProvider for OkCpuProvider {
             current_frequency_mhz: Some(3600),
             max_frequency_mhz: Some(4200),
             per_core_frequency_mhz: vec![3600; 8],
+            package_temperature_celsius: None,
+            package_power_watts: None,
             sensors: Vec::new(),
         })
     }
@@ -496,4 +498,31 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
         failing_backend.read_adapters().unwrap_err(),
         ReadingStatus::Unavailable
     );
+}
+
+#[cfg(all(windows, feature = "experimental-pawnio"))]
+#[test]
+fn pawnio_intel_msr_decoders_and_graceful_fallback() {
+    use crate::providers::windows::vendor::pawnio::{
+        PawnIoIntelMsr, compute_rapl_watts, decode_intel_package_temp, decode_intel_tjmax,
+        decode_rapl_energy_unit,
+    };
+    use std::path::Path;
+
+    // TjMax = 100 °C in bits 23:16 -> 0x64 << 16
+    assert_eq!(decode_intel_tjmax(100u64 << 16), Some(100));
+    // Valid bit (31) set, readout = 55 -> 100 - 55 = 45.0 °C
+    let msr_1b1 = (1u64 << 31) | (55u64 << 16);
+    assert_eq!(decode_intel_package_temp(100, msr_1b1), Some(45.0));
+    // Valid bit unset -> None
+    assert_eq!(decode_intel_package_temp(100, 55u64 << 16), None);
+
+    // ESU = 14 -> 0.5^14 J/tick (~61.035 uJ)
+    let unit = decode_rapl_energy_unit(14u64 << 8).expect("valid ESU");
+    let watts = compute_rapl_watts(100_000, 100_000 + 327_680, unit, 1.0).expect("valid watts");
+    assert!((watts - 20.0).abs() < 0.05);
+
+    // Missing IntelMSR.bin degrades cleanly to Unavailable
+    let res = PawnIoIntelMsr::open(Some(Path::new(r"C:\nonexistent\IntelMSR.bin")));
+    assert!(matches!(res, Err(ReadingStatus::Unavailable)));
 }

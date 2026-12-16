@@ -1,6 +1,6 @@
 [package]
 name = "chromatic-hardware"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 edition = "2024"
 rust-version = "1.85"
 authors = ["Chromatic Studios"]
@@ -15,6 +15,7 @@ readme = "README.md"
 [features]
 default = []
 serde = ["dep:serde"]
+experimental-pawnio = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }

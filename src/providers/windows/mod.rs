@@ -20,7 +20,7 @@ use crate::providers::ProviderSet;
 /// Creates the Windows [`ProviderSet`] for [`crate::HardwareMonitor`].
 pub fn create_provider_set(config: &MonitorConfig) -> Result<ProviderSet, ChlError> {
     Ok(ProviderSet {
-        cpu: Box::new(cpu::WindowsCpuProvider::new()?),
+        cpu: Box::new(cpu::WindowsCpuProvider::new(config)?),
         memory: Box::new(memory::WindowsMemoryProvider::new()),
         gpu: Box::new(gpu::WindowsGpuProvider::new(
             config.include_software_gpus,

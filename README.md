@@ -15,8 +15,8 @@ Or directly from a local workspace path / Git repository while developing:
 ```toml
 [dependencies]
 chromatic-hardware = { path = "../Chromatic Hardware Monitor" }
-# or with serde:
-# chromatic-hardware = { path = "../Chromatic Hardware Monitor", features = ["serde"] }
+# optional features:
+# chromatic-hardware = { path = "../Chromatic Hardware Monitor", features = ["serde", "experimental-pawnio"] }
 ```
 
 In a real application loop, create `HardwareMonitor` once, reuse it across ticks (so PDH, DXGI, and ADL2 sessions stay open with zero per-poll re-init), and set `min_refresh_interval` if multiple UI/API callers read snapshots concurrently:
@@ -92,7 +92,7 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 
 - **CPU frequency (`CallNtPowerInformation`)**: Under modern Hardware-Controlled Performance States (HWP), Windows often reports nominal/base MHz rather than live per-core boost telemetry.
 - **GPU memory scope**: Global adapter VRAM/shared usage (`gpu.*.vram.used`, `gpu.*.shared.used`) comes strictly from WDDM PDH counters; DXGI `QueryVideoMemoryInfo` is current-process only and is exposed separately (`gpu.*.process.vram.used`, `gpu.*.process.shared.used`).
-- **CPU package/core temperatures** are explicitly reported as `ReadingStatus::Unsupported` (no universal user-mode Windows API without kernel/MSR access).
+- **CPU package/core temperatures** are explicitly reported as `ReadingStatus::Unsupported` in default user-mode builds. On the `beta` branch, enabling opt-in feature `experimental-pawnio` loads an already-installed `C:\Program Files\PawnIO\PawnIOLib.dll` and a user/app-supplied signed `IntelMSR.bin` (`MonitorConfig::with_pawnio_intel_msr_module` or `CHL_PAWNIO_INTEL_MSR_MODULE`) to read Intel package temperature and RAPL power (degrading to `Unavailable` if absent).
 - **GPU vendor telemetry (Phase 2)** reads already-installed `atiadlxx.dll` (AMD, hardware-verified on Radeon RX 570 8GB) or `nvml.dll` (NVIDIA, implemented and mock-tested, **not yet validated on physical NVIDIA hardware**; GeForce/RTX metric coverage also varies by model and driver). Missing vendor DLLs report `ReadingStatus::Unavailable` and never fail Phase 1 monitoring. Some GPUs (e.g., RX 570 Polaris) do not expose hotspot/memory temps or idle memory clocks via ADL and report `ReadingStatus::Unsupported` for those sensors.
 - **Validated hardware scope**: Real-hardware verification so far covers Windows 11 Pro (x86_64) with Intel Core i5-12600KF, 16 GiB DDR4, AMD Radeon RX 570 8GB, SATA/NVMe/USB drives, and ACPI `\_TZ.TZ00`. Other hardware combinations should be treated as ready for integration testing rather than universally validated.
 - **ACPI thermal zones** represent firmware/motherboard thermal zones (often absent or static stubs on desktops), never CPU package temperature, and report `ReadingStatus::Unavailable` when absent.
@@ -106,6 +106,7 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 - [Phase 1 Final Technical Audit](docs/PHASE1_FINAL_AUDIT.md)
 - [Phase 2 Compatibility Research](docs/PHASE2_COMPATIBILITY.md)
 - [Phase 2 Implementation Notes](docs/PHASE2_IMPLEMENTATION.md)
+- [Benchmark & Comparison (CHL vs CHL-BETA vs LHM)](docs/BENCHMARK_AND_COMPARISON.md)
 
 ## Roadmap
 
