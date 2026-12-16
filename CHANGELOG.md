@@ -2,6 +2,12 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.0] — Pure User-Mode `stable` Release (`stable` branch)
+
+Promotes the full `0.5.0-beta.1`..`0.5.0-beta.8` cycle cleanly to `stable` with `default = []` (pure user-mode Windows 10/11 & Linux, zero kernel drivers or PawnIO active by default):
+- **Architecture, Performance & Lifecycle**: `MonitorState::{Inactive, Waiting, Active}` (near-`0 B` dormant mode, trimmed `Waiting` standby, `Active` default + parallel cold initialization), zero-clone `read_all_shared() -> Arc<HardwareSnapshot>`, `SharedMonitor`, `read_selected`, `CategoryCacheTtls`, lazy Storage/Thermal/GPU-Engine PDH init, `trim_memory()`, `low_memory_profile()`, ultra-lean `with_flatten_sensors(false)` & `with_gpu_engine_pdh(false)`.
+- **Ergonomics, Observability & Safety**: `prelude::*`, `QuickSummary` (`monitor.quick_summary()`), 1-liner accessors (`gpu_power_watts()`, `measured_power_watts()`, etc.), zero-dep Prometheus export (`to_prometheus()`), no-lies provider status (`is_ok()`, `is_degraded()`, `Option<f64>` memory helpers), typed `ReadingStatus::IoFault`, configurable `AlertThresholds`, per-provider circuit breaker (`provider_failure_backoff`), hardened PawnIO elevated module resolution, `ThermalSamplingMode::Exact2`, extended GPU specs (`subsys_id`, `revision`, `vram_type`, `vram_bandwidth_mbps`), `[package.metadata.docs.rs]` Windows+Linux docs, `README.es.md`, creator note, and `examples/{dump_hardware,endurance_stress}.rs`.
+
 ## [0.5.0-beta.8] — Prometheus Export, Doctests & FFI ABI Layout Tests (`beta` branch)
 
 ### Added

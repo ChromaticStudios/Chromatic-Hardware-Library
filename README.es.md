@@ -1,14 +1,14 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.5.0--beta.7-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
-[![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=beta)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual de esta rama:** `v0.5.0-beta.7` (rama `beta`) | **Rama estable:** `v0.4.0` (rama `stable`, user-mode puro) | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.5.0` (rama `stable`, `default = []` user-mode puro) | **Rama Beta:** `beta` (`0.5.0-beta.8` promovida) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -19,8 +19,8 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
-| **Estable** | `stable` | `0.4.0` | **User-mode puro en Windows 10/11 + Linux nativo (`/proc`, `/sys`, `hwmon`, `DRM`)** (`default = []`, cero drivers kernel ni PawnIO activo por defecto), DLLs oficiales ya instaladas del driver de GPU (AMD ADL2/ADLX, NVIDIA NVML), optimizaciones `GetIfEntry2` + ADL2/GPU PDH (`2.25x` más rápido vs `beta.1`), `MetricHistory` (`rate_of_change`, `samples`, `to_csv`), hardening SemVer `#[non_exhaustive]` y CI multiplataforma en GitHub Actions. |
-| **Beta / Desarrollo** | `beta` | `0.5.0-beta.7` | Estado de error sin mentiras (`is_ok()`, `is_degraded()`, memoria en `Option`), `ReadingStatus::IoFault` tipado, `AlertThresholds` configurables, circuit breaker por provider (`provider_failure_backoff`), hardening de rutas PawnIO elevado, `prelude`, `QuickSummary` (`quick_summary()`), atajos de 1 línea (`gpu_power_watts()`, `measured_power_watts()`), modos `MonitorState::{Inactive, Waiting, Active}`, PDH diferido, `trim_memory()` + `low_memory_profile()`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `ThermalSamplingMode::Exact2`, identidad extendida de GPU y metadata `docs.rs` Windows. |
+| **Estable** | `stable` | `0.5.0` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = []`, cero drivers kernel ni PawnIO activo por defecto): modos `MonitorState::{Inactive, Waiting, Active}`, `SharedMonitor`, `read_selected`, `CategoryCacheTtls`, PDH diferido, `trim_memory()` + `low_memory_profile()`, `QuickSummary`, atajos de 1 línea, `to_prometheus()`, `is_ok()`/`is_degraded()` sin mentiras, `ReadingStatus::IoFault`, `AlertThresholds`, circuit breaker, `prelude`, promediado `Exact2`, AMD ADL2 + NVIDIA NVML y docs `docs.rs` Windows+Linux. |
+| **Beta / Desarrollo** | `beta` | `0.5.0` | Paridad con `v0.5.0` (`0.5.0-beta.1`..`beta.8` validado y base para próximo ciclo `beta`). |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust
@@ -114,7 +114,7 @@ También podés consultar subsistemas por separado, métricas internas, percenti
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capacidades (`v0.5.0-beta.7`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capacidades (`v0.5.0`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Dominio | Métricas soportadas | Interfaces utilizadas |
 |---|---|---|
@@ -160,7 +160,7 @@ CHL **nunca inventa valores** y **no instala drivers de kernel ni accede directa
 2. **Fase 2 (`v0.2.0`, Cerrada)**: Telemetría de solo lectura vía DLLs ya instaladas de AMD (ADL2/ADLX) y NVIDIA (NVML).
 3. **Fase 3 (`v0.3.0` / `v0.3.1`, Cerrada)**: Motor de rendimiento (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), `NetworkSnapshot`, NVMe Health Log + IOPS/latencia/cola de disco, `HardwareAlert`s con evidencia, desglose RAMMap de kernel, batería y `RingBuffer`/`MetricHistory`.
 4. **Fase 4 (`stable` v0.4.0, Cerrada)**: Providers nativos para Linux, optimizaciones `GetIfEntry2` + ADL2/GPU PDH, exportación de historial, SemVer `#[non_exhaustive]` y CI multiplataforma (`windows-latest` + `ubuntu-latest`), publicado en crates.io.
-5. **Fase 5 (`beta` v0.5.0-beta.7, Actual)**: Estado de error honesto (`is_ok()`, `is_degraded()`, helpers de memoria en `Option`), `ReadingStatus::IoFault` tipado, `AlertThresholds` configurables, circuit breaker por provider, hardening de PawnIO elevado, `prelude`, `QuickSummary` (`quick_summary()`), atajos de 1 línea, modos de ciclo de vida `MonitorState::{Inactive, Waiting, Active}`, suite de estrés exponencial, PDH diferido, `trim_memory()` + `low_memory_profile()`, `Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `docs.rs` Windows, `README.es.md`, carpeta `docs/` organizada y diagnóstico anónimo `dump_hardware`.
+5. **Fase 5 (`stable` v0.5.0, Actual)**: Modos `MonitorState::{Inactive, Waiting, Active}`, `QuickSummary`, atajos de 1 línea, exportación `to_prometheus()` sin dependencias, `prelude`, estado de error honesto (`is_ok()`, `is_degraded()`, memoria en `Option`), `ReadingStatus::IoFault` tipado, `AlertThresholds`, circuit breaker, hardening de PawnIO, `Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, PDH diferido + `trim_memory()` + `low_memory_profile()`, `Exact2`, specs extendidas de GPU, `docs.rs` Windows+Linux, `README.es.md`, carpeta `docs/` organizada y ejemplos `dump_hardware` + `endurance_stress`.
 
 ## Licencia
 
