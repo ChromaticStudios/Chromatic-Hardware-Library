@@ -1077,3 +1077,90 @@ fn adversarial_binary_and_text_parsers_never_panic() {
         }
     }
 }
+
+#[test]
+fn metric_history_large_percentile_and_wrapped_rollups() {
+    let mut large = MetricHistory::with_capacity(200);
+    for i in 1..=200 {
+        large.push(i as f64);
+    }
+    assert_eq!(large.len(), 200);
+    assert_eq!(large.percentile(50.0), Some(100.0));
+    assert_eq!(large.percentile(95.0), Some(190.0));
+    assert_eq!(large.percentile(99.0), Some(198.0));
+
+    let mut wrapped = MetricHistory::with_capacity(3);
+    for v in [10.0, 20.0, 30.0, 45.0] {
+        wrapped.push(v);
+    }
+    assert_eq!(wrapped.rate_of_change(), Some(15.0));
+    assert_eq!(wrapped.samples(), vec![20.0, 30.0, 45.0]);
+    assert_eq!(wrapped.to_csv(), "index,value\n0,20\n1,30\n2,45\n");
+}
+
+#[test]
+fn linux_cpuinfo_without_core_id_caps_physical_cores() {
+    use crate::providers::linux::parsers::parse_proc_cpuinfo;
+
+    let sample = "\
+processor\t: 0
+vendor_id\t: AuthenticAMD
+model name\t: AMD Test CPU
+physical id\t: 0
+cpu cores\t: 64
+
+processor\t: 1
+vendor_id\t: AuthenticAMD
+model name\t: AMD Test CPU
+physical id\t: 0
+cpu cores\t: 64
+";
+    let parsed = parse_proc_cpuinfo(sample);
+    assert_eq!(parsed.logical_processors, 2);
+    assert_eq!(parsed.physical_cores, 2);
+    assert_eq!(parsed.packages, 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_storage_ioctl_error_mapping_and_non_bool_descriptor() {
+    use crate::providers::windows::storage::{
+        map_ioctl_error_to_status, parse_storage_device_descriptor_full,
+    };
+    use windows::Win32::System::Ioctl::STORAGE_DEVICE_DESCRIPTOR;
+
+    assert_eq!(map_ioctl_error_to_status(21), ReadingStatus::Unavailable);
+    assert_eq!(
+        map_ioctl_error_to_status(31),
+        ReadingStatus::HardwareNotSupported
+    );
+    for code in [23, 1117] {
+        match map_ioctl_error_to_status(code) {
+            ReadingStatus::QueryFailed(msg) => assert!(msg.contains("Hardware I/O fault")),
+            other => panic!("expected QueryFailed, got {other:?}"),
+        }
+    }
+
+    let mut buf = vec![0u8; std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() + 16];
+    buf[core::mem::offset_of!(STORAGE_DEVICE_DESCRIPTOR, RemovableMedia)] = 0xAA;
+    buf[core::mem::offset_of!(STORAGE_DEVICE_DESCRIPTOR, CommandQueueing)] = 0xFF;
+    let (_, _, _, _, _, removable) =
+        parse_storage_device_descriptor_full(&buf).expect("descriptor should parse cleanly");
+    assert!(removable);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_pdh_gpu_instance_parsing_is_case_insensitive() {
+    use crate::providers::windows::gpu::{
+        parse_pdh_gpu_engine_instance, parse_pdh_luid, parse_pdh_pid,
+    };
+
+    let inst = "PID_1234_LUID_0X00000000_0X00010D4F_PHYS_0_ENG_0_ENGTYPE_3D";
+    assert_eq!(parse_pdh_pid(inst), Some(1234));
+    assert_eq!(parse_pdh_luid(inst), Some(0x0001_0D4F));
+    assert_eq!(
+        parse_pdh_gpu_engine_instance(inst),
+        Some((0x0001_0D4F, "3D".to_owned()))
+    );
+}

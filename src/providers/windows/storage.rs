@@ -515,6 +515,7 @@ fn enumerate_logical_volumes(
         .is_ok();
 
         if !space_ok || total_bytes == 0 {
+            meta_cache.remove(&mount_point);
             continue;
         }
 
@@ -553,10 +554,12 @@ fn enumerate_logical_volumes(
             } else {
                 (String::new(), String::new())
             };
-            meta_cache.insert(
-                mount_point.clone(),
-                (drive_type.clone(), label.clone(), filesystem.clone()),
-            );
+            if drive_type == "Fixed" {
+                meta_cache.insert(
+                    mount_point.clone(),
+                    (drive_type.clone(), label.clone(), filesystem.clone()),
+                );
+            }
             (drive_type, label, filesystem)
         };
 
@@ -703,7 +706,7 @@ fn query_device_descriptor(
 }
 
 #[allow(clippy::type_complexity)]
-fn parse_storage_device_descriptor_full(
+pub(crate) fn parse_storage_device_descriptor_full(
     buf: &[u8],
 ) -> Option<(
     Option<String>,
@@ -717,18 +720,53 @@ fn parse_storage_device_descriptor_full(
         return None;
     }
 
-    // SAFETY: Buffer length was verified to be at least `size_of::<STORAGE_DEVICE_DESCRIPTOR>()`.
-    let desc = unsafe {
-        buf.as_ptr()
-            .cast::<STORAGE_DEVICE_DESCRIPTOR>()
-            .read_unaligned()
+    // Read fields individually via `offset_of!` rather than materializing a full
+    // `STORAGE_DEVICE_DESCRIPTOR`, because `windows` types `RemovableMedia` and
+    // `CommandQueueing` as Rust `bool` and any non-0/1 byte from a driver is UB.
+    let read_u32 = |offset: usize| -> u32 {
+        // SAFETY: `buf.len() >= size_of::<STORAGE_DEVICE_DESCRIPTOR>()` is verified above
+        // and each field offset + `size_of::<u32>()` lies within the struct.
+        unsafe { buf.as_ptr().add(offset).cast::<u32>().read_unaligned() }
     };
 
-    let vendor = extract_cstr_at(buf, desc.VendorIdOffset as usize);
-    let product = extract_cstr_at(buf, desc.ProductIdOffset as usize);
-    let revision = extract_cstr_at(buf, desc.ProductRevisionOffset as usize);
-    let serial = extract_cstr_at(buf, desc.SerialNumberOffset as usize);
-    let bus_type = format_bus_type(desc.BusType);
+    let vendor_offset = read_u32(core::mem::offset_of!(
+        STORAGE_DEVICE_DESCRIPTOR,
+        VendorIdOffset
+    )) as usize;
+    let product_offset = read_u32(core::mem::offset_of!(
+        STORAGE_DEVICE_DESCRIPTOR,
+        ProductIdOffset
+    )) as usize;
+    let revision_offset = read_u32(core::mem::offset_of!(
+        STORAGE_DEVICE_DESCRIPTOR,
+        ProductRevisionOffset
+    )) as usize;
+    let serial_offset = read_u32(core::mem::offset_of!(
+        STORAGE_DEVICE_DESCRIPTOR,
+        SerialNumberOffset
+    )) as usize;
+    // SAFETY: `buf.len() >= size_of::<STORAGE_DEVICE_DESCRIPTOR>()` and `BusType` is a
+    // `#[repr(transparent)]` wrapper around `i32` (valid for all bit patterns).
+    let bus_type_raw = unsafe {
+        buf.as_ptr()
+            .add(core::mem::offset_of!(STORAGE_DEVICE_DESCRIPTOR, BusType))
+            .cast::<STORAGE_BUS_TYPE>()
+            .read_unaligned()
+    };
+    let removable_media = buf
+        .get(core::mem::offset_of!(
+            STORAGE_DEVICE_DESCRIPTOR,
+            RemovableMedia
+        ))
+        .copied()
+        .unwrap_or(0)
+        != 0;
+
+    let vendor = extract_cstr_at(buf, vendor_offset);
+    let product = extract_cstr_at(buf, product_offset);
+    let revision = extract_cstr_at(buf, revision_offset);
+    let serial = extract_cstr_at(buf, serial_offset);
+    let bus_type = format_bus_type(bus_type_raw);
 
     let model = match (&vendor, &product) {
         (Some(v), Some(p)) if !p.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) => {
@@ -739,14 +777,7 @@ fn parse_storage_device_descriptor_full(
         (None, None) => "Storage Device".to_owned(),
     };
 
-    Some((
-        vendor,
-        model,
-        revision,
-        serial,
-        bus_type,
-        desc.RemovableMedia,
-    ))
+    Some((vendor, model, revision, serial, bus_type, removable_media))
 }
 
 /// Pure-Rust parser for Windows `STORAGE_DEVICE_DESCRIPTOR` bytes.
@@ -1182,7 +1213,7 @@ fn query_predict_failure(handle: &OwnedWinHandle) -> Result<bool, u32> {
     }
 }
 
-fn map_ioctl_error_to_status(code: u32) -> ReadingStatus {
+pub(crate) fn map_ioctl_error_to_status(code: u32) -> ReadingStatus {
     if code == ERROR_ACCESS_DENIED.0 {
         ReadingStatus::AccessDenied
     } else if code == ERROR_INVALID_FUNCTION.0 || code == ERROR_NOT_SUPPORTED.0 || code == 31 {

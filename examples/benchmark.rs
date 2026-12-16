@@ -3,7 +3,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use chromatic_hardware::{HardwareMonitor, MonitorConfig};
+use chromatic_hardware::{DataFreshness, HardwareMonitor, MonitorConfig};
 
 struct Stats {
     min_ms: f64,
@@ -108,6 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     println!();
+    println!("=== FRESH READS (all caches disabled) ===");
     print_stats("monitor.cpu()", &s_cpu);
     print_stats("monitor.memory()", &s_mem);
     print_stats("monitor.gpu()", &s_gpu);
@@ -130,17 +131,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("\nProcess Working Set (after benchmarks): {rss:.2} MiB");
     }
 
-    // Burst benchmark with 1 ms category micro-cache enabled
+    println!();
+    println!("=== CACHED READS (explicit cache hit measurement) ===");
     let mut cached_monitor = HardwareMonitor::with_config(
         MonitorConfig::new()
-            .with_min_refresh_interval(None)
-            .with_category_cache_ttl(Some(Duration::from_millis(1))),
+            .with_min_refresh_interval(Some(Duration::from_secs(10)))
+            .with_category_cache_ttl(Some(Duration::from_secs(10))),
     )?;
-    let _ = cached_monitor.read_all()?;
+    let first = cached_monitor.read_all()?;
+    assert_eq!(first.freshness, DataFreshness::Fresh);
+    let second = cached_monitor.read_all()?;
+    assert_eq!(second.freshness, DataFreshness::Cached);
     let s_cached = bench(2, 50, || {
         let _ = black_box(cached_monitor.read_all());
     });
-    print_stats("read_all() (1ms cache)", &s_cached);
+    print_stats("read_all() (cached hit)", &s_cached);
 
     Ok(())
 }

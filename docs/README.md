@@ -8,6 +8,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Crate layout, provider traits, partial failure isolation, sensor model |
 | [LINUX_SUPPORT.md](LINUX_SUPPORT.md) | Linux `/proc`, `/sys`, `hwmon`, DRM, network, and battery coverage (`v0.4.0-beta.1`) |
+| [OVERNIGHT_AUDIT_V040.md](OVERNIGHT_AUDIT_V040.md) | 3-iteration overnight audit, UB/security/zero-alloc fixes, benchmarks, and `v0.4.0-beta.6` roadmap (`v0.4.0-beta.3`–`beta.5`) |
 | [PHASE1_API_ANALYSIS.md](PHASE1_API_ANALYSIS.md) | Windows 10/11 user-mode API matrix, quirks, and Phase 1 boundaries |
 | [PHASE1_FINAL_AUDIT.md](PHASE1_FINAL_AUDIT.md) | Final Phase 1 technical audit, fixes, and Win32/IOCTL safety review |
 | [PHASE2_COMPATIBILITY.md](PHASE2_COMPATIBILITY.md) | AMD ADLX/ADL2 & NVIDIA NVML compatibility and Cargo dependency audit |
@@ -19,7 +20,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ## Branches & Versions
 
 - **`stable` (`v0.3.1`)**: 100% pure user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel access, `0` C/C++), with hardened NVIDIA NVML fan RPM & legacy symbol fallbacks.
-- **`beta` (`v0.4.0-beta.2`)**: Adds Stage 1 native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), synced `v0.3.1` NVML hardening, plus `experimental-pawnio` supporting Intel (`IntelMSR.bin`) and AMD Ryzen (`AMDFamily17.bin`) CPU package temperature/RAPL power on Windows.
+- **`beta` (`v0.4.0-beta.5`)**: Adds Stage 1 native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), synced `v0.3.1` NVML hardening, security/UB & zero-alloc hardening (`beta.3`), `MetricHistory::rate_of_change`/`samples`/`to_csv` + fuzz/concurrency tests (`beta.4`), `offset_of!` descriptor fix & fair Fresh-vs-Cached benchmarks (`beta.5`), plus `experimental-pawnio` supporting Intel (`IntelMSR.bin`) and AMD Ryzen (`AMDFamily17.bin`) CPU package temperature/RAPL power on Windows.
 
 ---
 

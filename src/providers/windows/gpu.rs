@@ -47,7 +47,7 @@ pub struct WindowsGpuProvider {
     proc_vram_counter: Option<PdhCounter>,
 }
 
-// SAFETY: `IDXGIAdapter1` COM pointers in `StaticAdapter` are free-threaded / apartment-safe
+// SAFETY: `IDXGIAdapter3` COM pointers in `StaticAdapter` are free-threaded / apartment-safe
 // when accessed exclusively via `&mut self` inside `WindowsGpuProvider`.
 unsafe impl Send for WindowsGpuProvider {}
 

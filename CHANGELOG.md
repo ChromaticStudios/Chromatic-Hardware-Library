@@ -2,6 +2,18 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.4.0-beta.5] — Final Diff Audit, UB Fix & Fair Benchmark Sync (`beta` branch)
+
+### Fixed (Safety & Edge Cases)
+- **Storage Descriptor UB Elimination ([storage.rs](src/providers/windows/storage.rs))**: Replaced `.cast::<STORAGE_DEVICE_DESCRIPTOR>().read_unaligned()` (where `windows` 0.61.3 types `RemovableMedia` and `CommandQueueing` as Rust `bool`) with `core::mem::offset_of!` field-by-field unaligned reads and explicit `!= 0` boolean conversion.
+- **Volume Metadata Cache Stale Entry Prevention ([storage.rs](src/providers/windows/storage.rs))**: Excluded non-`"Fixed"` drives (`Removable`, `CD-ROM`, etc.) from `volume_meta_cache` and evicted cached entries whenever `GetDiskFreeSpaceExW` fails or reports zero capacity.
+- **Linux `/proc/stat` Core Count Overflow/OOM Guard ([cpu.rs](src/providers/linux/cpu.rs))**: Used `id.saturating_add(1).min(4096)` and clamped `logical_processors` to `1..=4096` before allocating `per_core_utilization_percent`.
+- **GPU Safety Comment Sync ([gpu.rs](src/providers/windows/gpu.rs))**: Updated `WindowsGpuProvider` `// SAFETY:` documentation to match `IDXGIAdapter3`.
+
+### Changed & Added
+- **Fair Fresh vs Cached Benchmark ([examples/benchmark.rs](examples/benchmark.rs))**: Synced `beta` benchmark with `stable` `v0.3.x` split (`=== FRESH READS (all caches disabled) ===` vs `=== CACHED READS (explicit cache hit measurement) ===` asserting `DataFreshness::Cached`).
+- **Overnight Audit & Regression Tests ([docs/OVERNIGHT_AUDIT_V040.md](docs/OVERNIGHT_AUDIT_V040.md), [tests.rs](src/tests.rs))**: Documented the full 3-iteration audit (`v0.4.0-beta.3`–`v0.4.0-beta.5`), verified release benchmarks, quota readings, and added targeted regression tests (`percentile` `len = 200` heap branch + wrapped `MetricHistory`, `cpuinfo` cap without `core id`, `map_ioctl_error_to_status`, non-bool `RemovableMedia = 0xAA`, and case-insensitive PDH GPU parsing).
+
 ## [0.4.0-beta.4] — History Engine Upgrade, Adversarial & Multi-Thread Tests (`beta` branch)
 
 ### Added

@@ -80,8 +80,14 @@ impl CpuProvider for LinuxCpuProvider {
             self.prev_total = curr_total;
         }
 
-        let max_seen_id = curr_cores.iter().map(|(id, _)| *id + 1).max().unwrap_or(0);
-        let core_count = (self.info.logical_processors as usize).max(max_seen_id);
+        let max_seen_id = curr_cores
+            .iter()
+            .map(|(id, _)| id.saturating_add(1).min(4096))
+            .max()
+            .unwrap_or(0);
+        let core_count = (self.info.logical_processors as usize)
+            .clamp(1, 4096)
+            .max(max_seen_id);
         let mut per_core_utilization_percent = vec![None; core_count];
         for &(cpu_id, curr) in &curr_cores {
             if cpu_id < core_count
