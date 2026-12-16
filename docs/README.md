@@ -18,8 +18,8 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 
 ## Branches & Versions
 
-- **`stable` (`v0.3.0`)**: 100% pure user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel access, `0` C/C++).
-- **`beta` (`v0.4.0-beta.1`)**: Adds Stage 1 native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), synced `v0.3.0` audit fixes, plus opt-in `experimental-pawnio` on Windows.
+- **`stable` (`v0.3.1`)**: 100% pure user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel access, `0` C/C++), with hardened NVIDIA NVML fan RPM & legacy symbol fallbacks.
+- **`beta` (`v0.4.0-beta.2`)**: Adds Stage 1 native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), synced `v0.3.1` NVML hardening, plus `experimental-pawnio` supporting Intel (`IntelMSR.bin`) and AMD Ryzen (`AMDFamily17.bin`) CPU package temperature/RAPL power on Windows.
 
 ---
 
@@ -27,10 +27,10 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 
 When compiled with `--features experimental-pawnio`, CHL looks for:
 1. `C:\Program Files\PawnIO\PawnIOLib.dll` (loaded via `SafeDll::load_absolute`).
-2. A signed `IntelMSR.bin` module at:
-   - `MonitorConfig::with_pawnio_intel_msr_module(Some(path))`, or
-   - environment variable `CHL_PAWNIO_INTEL_MSR_MODULE`, or
-   - `C:\Program Files\PawnIO\modules\IntelMSR.bin`.
+2. Signed CPU modules matching `GenuineIntel` (`IntelMSR.bin`) or `AuthenticAMD` (`AMDFamily17.bin`):
+   - `MonitorConfig::with_pawnio_intel_msr_module` / `with_pawnio_amd_module`, or
+   - environment variables `CHL_PAWNIO_INTEL_MSR_MODULE` / `CHL_PAWNIO_AMD_MODULE`, or
+   - `C:\Program Files\PawnIO\modules\{IntelMSR,AMDFamily17}.bin` / `%LOCALAPPDATA%\ChromaticHardware\pawnio\`.
 
 If either the DLL or the signed `.bin` module is absent, `cpu.temperature.package` and `cpu.power.package` gracefully report `ReadingStatus::Unavailable` without affecting other sensors.
 

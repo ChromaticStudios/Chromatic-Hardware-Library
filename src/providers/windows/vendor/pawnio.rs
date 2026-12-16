@@ -1,13 +1,14 @@
-//! Experimental opt-in PawnIO MSR backend (`experimental-pawnio` feature only).
+//! Experimental opt-in PawnIO MSR/SMN backend (`experimental-pawnio` feature only).
 //!
 //! Dynamically loads `C:\Program Files\PawnIO\PawnIOLib.dll` via `SafeDll::load_absolute`
-//! and a signed `IntelMSR.bin` PawnIO module to read Intel package temperature and RAPL power.
-//! Never installs drivers or bundles kernel components.
+//! and a signed vendor module (`IntelMSR.bin` for Intel or `AMDFamily17.bin` for AMD Ryzen)
+//! to read CPU package temperature and RAPL package power. Never installs drivers or bundles kernel binaries.
 
 use core::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::config::MonitorConfig;
 use crate::providers::windows::vendor::loader::SafeDll;
 use crate::types::ReadingStatus;
 
@@ -17,6 +18,10 @@ const IA32_THERM_STATUS: u64 = 0x19C;
 const IA32_PACKAGE_THERM_STATUS: u64 = 0x1B1;
 const MSR_RAPL_POWER_UNIT: u64 = 0x606;
 const MSR_PKG_ENERGY_STATUS: u64 = 0x611;
+
+const AMD_MSR_PWR_UNIT: u64 = 0xC001_0299;
+const AMD_MSR_PKG_ENERGY_STAT: u64 = 0xC001_029B;
+const AMD_SMN_THM_TCON_CUR_TMP: u64 = 0x0005_9800;
 
 type PawnIoHandle = *mut c_void;
 type PawnIoVersionFn = unsafe extern "system" fn(version: *mut u32) -> i32;
@@ -34,7 +39,7 @@ type PawnIoExecuteFn = unsafe extern "system" fn(
 ) -> i32;
 type PawnIoCloseFn = unsafe extern "system" fn(handle: PawnIoHandle) -> i32;
 
-/// Read-only CPU package telemetry captured via PawnIO `IntelMSR`.
+/// Read-only CPU package telemetry captured via PawnIO (`IntelMSR` or `AMDFamily17`).
 #[derive(Debug, Clone)]
 pub(crate) struct PawnIoCpuReading {
     pub package_temp_celsius: Option<f64>,
@@ -43,25 +48,20 @@ pub(crate) struct PawnIoCpuReading {
     pub package_power_status: ReadingStatus,
 }
 
-/// Manages an initialized PawnIO `IntelMSR` session.
-pub(crate) struct PawnIoIntelMsr {
+struct RawPawnIoSession {
     _dll: SafeDll,
     handle: PawnIoHandle,
     execute_fn: PawnIoExecuteFn,
     close_fn: PawnIoCloseFn,
     #[allow(dead_code)]
-    pub(crate) version: Option<u32>,
-    tj_max: Option<i32>,
-    energy_unit_joules: Option<f64>,
-    prev_energy: Option<(u32, Instant)>,
+    version: Option<u32>,
 }
 
-// SAFETY: `PawnIoHandle` is owned exclusively by `PawnIoIntelMsr` and used only via `&mut self`.
-unsafe impl Send for PawnIoIntelMsr {}
+// SAFETY: `PawnIoHandle` is owned exclusively by `RawPawnIoSession` and used only via `&mut self`.
+unsafe impl Send for RawPawnIoSession {}
 
-impl PawnIoIntelMsr {
-    /// Opens `C:\Program Files\PawnIO\PawnIOLib.dll` and loads `IntelMSR.bin` if present.
-    pub(crate) fn open(module_path: Option<&Path>) -> Result<Self, ReadingStatus> {
+impl RawPawnIoSession {
+    fn open_with_blob(blob_path: PathBuf) -> Result<Self, ReadingStatus> {
         let dll_path = default_pawnio_dll_path();
         let dll = SafeDll::load_absolute(&dll_path).map_err(|_| ReadingStatus::Unavailable)?;
 
@@ -99,11 +99,10 @@ impl PawnIoIntelMsr {
             (unsafe { f(&mut v) } >= 0).then_some(v)
         });
 
-        let blob_path = resolve_intel_msr_blob(module_path).ok_or(ReadingStatus::Unavailable)?;
         let blob = std::fs::read(&blob_path).map_err(|_| ReadingStatus::Unavailable)?;
         if blob.is_empty() {
             return Err(ReadingStatus::InitializationFailed(
-                "empty IntelMSR module blob".to_owned(),
+                "empty PawnIO module blob".to_owned(),
             ));
         }
 
@@ -122,12 +121,73 @@ impl PawnIoIntelMsr {
             return Err(map_hresult(load_hr, "pawnio_load"));
         }
 
-        let mut session = Self {
+        Ok(Self {
             _dll: dll,
             handle,
             execute_fn,
             close_fn,
             version,
+        })
+    }
+
+    fn execute_u64(&self, fn_name: &CStr, in_arg: u64) -> Result<u64, ReadingStatus> {
+        let input = [in_arg];
+        let mut output = [0u64; 1];
+        let mut returned = 0usize;
+
+        // SAFETY: `self.handle` is an open PawnIO executor with a loaded signed module.
+        let hr = unsafe {
+            (self.execute_fn)(
+                self.handle,
+                fn_name.as_ptr(),
+                input.as_ptr(),
+                input.len(),
+                output.as_mut_ptr(),
+                output.len(),
+                &mut returned,
+            )
+        };
+        if hr < 0 {
+            return Err(map_hresult(hr, &fn_name.to_string_lossy()));
+        }
+        if returned == 0 {
+            return Err(ReadingStatus::QueryFailed(format!(
+                "PawnIO {} returned 0 elements",
+                fn_name.to_string_lossy()
+            )));
+        }
+        Ok(output[0])
+    }
+}
+
+impl Drop for RawPawnIoSession {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: `self.handle` was created by `pawnio_open` and is closed once.
+            let _ = unsafe { (self.close_fn)(self.handle) };
+            self.handle = core::ptr::null_mut();
+        }
+    }
+}
+
+/// Manages an initialized PawnIO `IntelMSR` session.
+pub(crate) struct PawnIoIntelMsr {
+    raw: RawPawnIoSession,
+    tj_max: Option<i32>,
+    energy_unit_joules: Option<f64>,
+    prev_energy: Option<(u32, Instant)>,
+}
+
+impl PawnIoIntelMsr {
+    /// Opens `C:\Program Files\PawnIO\PawnIOLib.dll` and loads `IntelMSR.bin` if present.
+    pub(crate) fn open(module_path: Option<&Path>) -> Result<Self, ReadingStatus> {
+        let blob_path =
+            resolve_module_blob(module_path, "CHL_PAWNIO_INTEL_MSR_MODULE", "IntelMSR.bin")
+                .ok_or(ReadingStatus::Unavailable)?;
+        let raw = RawPawnIoSession::open_with_blob(blob_path)?;
+
+        let mut session = Self {
+            raw,
             tj_max: None,
             energy_unit_joules: None,
             prev_energy: None,
@@ -147,32 +207,7 @@ impl PawnIoIntelMsr {
     }
 
     fn read_msr(&self, msr: u64) -> Result<u64, ReadingStatus> {
-        const FN_NAME: &CStr = c"ioctl_read_msr";
-        let input = [msr];
-        let mut output = [0u64; 1];
-        let mut returned = 0usize;
-
-        // SAFETY: `self.handle` is an open PawnIO executor with `IntelMSR` loaded.
-        let hr = unsafe {
-            (self.execute_fn)(
-                self.handle,
-                FN_NAME.as_ptr(),
-                input.as_ptr(),
-                input.len(),
-                output.as_mut_ptr(),
-                output.len(),
-                &mut returned,
-            )
-        };
-        if hr < 0 {
-            return Err(map_hresult(hr, "pawnio_execute(ioctl_read_msr)"));
-        }
-        if returned == 0 {
-            return Err(ReadingStatus::QueryFailed(
-                "PawnIO ioctl_read_msr returned 0 elements".to_owned(),
-            ));
-        }
-        Ok(output[0])
+        self.raw.execute_u64(c"ioctl_read_msr", msr)
     }
 
     pub(crate) fn read_cpu(&mut self) -> PawnIoCpuReading {
@@ -217,6 +252,7 @@ impl PawnIoIntelMsr {
             package_power_status,
         }
     }
+
     fn read_core_temp_fallback(&self, tj: i32) -> (Option<f64>, ReadingStatus) {
         match self.read_msr(IA32_THERM_STATUS) {
             Ok(raw) => match decode_intel_core_temp(tj, raw) {
@@ -228,12 +264,110 @@ impl PawnIoIntelMsr {
     }
 }
 
-impl Drop for PawnIoIntelMsr {
-    fn drop(&mut self) {
-        if !self.handle.is_null() {
-            // SAFETY: `self.handle` was created by `pawnio_open` and is closed once.
-            let _ = unsafe { (self.close_fn)(self.handle) };
-            self.handle = core::ptr::null_mut();
+/// Manages an initialized PawnIO `AMDFamily17` session for Ryzen (Zen+) CPUs.
+pub(crate) struct PawnIoAmdFamily17 {
+    raw: RawPawnIoSession,
+    energy_unit_joules: Option<f64>,
+    prev_energy: Option<(u32, Instant)>,
+}
+
+impl PawnIoAmdFamily17 {
+    /// Opens `C:\Program Files\PawnIO\PawnIOLib.dll` and loads `AMDFamily17.bin` if present.
+    pub(crate) fn open(module_path: Option<&Path>) -> Result<Self, ReadingStatus> {
+        let blob_path =
+            resolve_module_blob(module_path, "CHL_PAWNIO_AMD_MODULE", "AMDFamily17.bin")
+                .ok_or(ReadingStatus::Unavailable)?;
+        let raw = RawPawnIoSession::open_with_blob(blob_path)?;
+
+        let mut session = Self {
+            raw,
+            energy_unit_joules: None,
+            prev_energy: None,
+        };
+
+        if let Ok(pwr_unit) = session.raw.execute_u64(c"ioctl_read_msr", AMD_MSR_PWR_UNIT) {
+            session.energy_unit_joules = decode_rapl_energy_unit(pwr_unit);
+        }
+        if let Ok(pkg_energy) = session
+            .raw
+            .execute_u64(c"ioctl_read_msr", AMD_MSR_PKG_ENERGY_STAT)
+        {
+            session.prev_energy = Some((pkg_energy as u32, Instant::now()));
+        }
+
+        Ok(session)
+    }
+
+    pub(crate) fn read_cpu(&mut self) -> PawnIoCpuReading {
+        let (package_temp_celsius, package_temp_status) = match self
+            .raw
+            .execute_u64(c"ioctl_read_smn", AMD_SMN_THM_TCON_CUR_TMP)
+        {
+            Ok(raw) => match decode_amd_f17h_tctl_temp(raw as u32) {
+                Some(c) => (Some(c), ReadingStatus::Ok),
+                None => (None, ReadingStatus::Unavailable),
+            },
+            Err(st) => (None, st),
+        };
+
+        let (package_power_watts, package_power_status) = match self.energy_unit_joules {
+            Some(unit_j) => match self
+                .raw
+                .execute_u64(c"ioctl_read_msr", AMD_MSR_PKG_ENERGY_STAT)
+            {
+                Ok(raw) => {
+                    let now = Instant::now();
+                    let cur = raw as u32;
+                    let prev = self.prev_energy.replace((cur, now));
+                    match prev {
+                        Some((prev_val, prev_t)) => {
+                            let dt = now.duration_since(prev_t).as_secs_f64();
+                            match compute_rapl_watts(prev_val, cur, unit_j, dt) {
+                                Some(w) => (Some(w), ReadingStatus::Ok),
+                                None => (None, ReadingStatus::Unavailable),
+                            }
+                        }
+                        None => (None, ReadingStatus::Unavailable),
+                    }
+                }
+                Err(st) => (None, st),
+            },
+            None => (None, ReadingStatus::HardwareNotSupported),
+        };
+
+        PawnIoCpuReading {
+            package_temp_celsius,
+            package_temp_status,
+            package_power_watts,
+            package_power_status,
+        }
+    }
+}
+
+/// Unified vendor-dispatched PawnIO CPU telemetry session (`GenuineIntel` or `AuthenticAMD`).
+pub(crate) enum PawnIoCpuSession {
+    Intel(PawnIoIntelMsr),
+    Amd(PawnIoAmdFamily17),
+}
+
+impl PawnIoCpuSession {
+    /// Opens the matching signed PawnIO CPU module for the detected CPUID vendor.
+    pub(crate) fn open(vendor: &str, config: &MonitorConfig) -> Result<Self, ReadingStatus> {
+        match vendor {
+            "GenuineIntel" => {
+                PawnIoIntelMsr::open(config.pawnio_intel_msr_module.as_deref()).map(Self::Intel)
+            }
+            "AuthenticAMD" => {
+                PawnIoAmdFamily17::open(config.pawnio_amd_module.as_deref()).map(Self::Amd)
+            }
+            _ => Err(ReadingStatus::Unsupported),
+        }
+    }
+
+    pub(crate) fn read_cpu(&mut self) -> PawnIoCpuReading {
+        match self {
+            Self::Intel(s) => s.read_cpu(),
+            Self::Amd(s) => s.read_cpu(),
         }
     }
 }
@@ -245,11 +379,11 @@ fn default_pawnio_dll_path() -> PathBuf {
     base.join("PawnIO").join("PawnIOLib.dll")
 }
 
-fn resolve_intel_msr_blob(explicit: Option<&Path>) -> Option<PathBuf> {
+fn resolve_module_blob(explicit: Option<&Path>, env_var: &str, file_name: &str) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return p.is_file().then(|| p.to_path_buf());
     }
-    if let Some(env_p) = std::env::var_os("CHL_PAWNIO_INTEL_MSR_MODULE") {
+    if let Some(env_p) = std::env::var_os(env_var) {
         let pb = PathBuf::from(env_p);
         if pb.is_file() {
             return Some(pb);
@@ -258,7 +392,7 @@ fn resolve_intel_msr_blob(explicit: Option<&Path>) -> Option<PathBuf> {
     let base = std::env::var_os("ProgramFiles")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    let default_blob = base.join("PawnIO").join("modules").join("IntelMSR.bin");
+    let default_blob = base.join("PawnIO").join("modules").join(file_name);
     if default_blob.is_file() {
         return Some(default_blob);
     }
@@ -266,7 +400,7 @@ fn resolve_intel_msr_blob(explicit: Option<&Path>) -> Option<PathBuf> {
         let user_blob = PathBuf::from(local)
             .join("ChromaticHardware")
             .join("pawnio")
-            .join("IntelMSR.bin");
+            .join(file_name);
         if user_blob.is_file() {
             return Some(user_blob);
         }
@@ -279,6 +413,21 @@ fn map_hresult(hr: i32, context: &str) -> ReadingStatus {
         ReadingStatus::AccessDenied
     } else {
         ReadingStatus::QueryFailed(format!("{context} HRESULT 0x{:08X}", hr as u32))
+    }
+}
+
+/// Decodes AMD Family 17h+ `THM_TCON_CUR_TMP` (`SMN 0x00059800`) into Celsius (`Tctl`/`Tdie`).
+pub(crate) fn decode_amd_f17h_tctl_temp(smn_reg: u32) -> Option<f64> {
+    let raw = f64::from((smn_reg >> 21) & 0x7FF) * 0.125;
+    let temp = if (smn_reg & (1 << 19)) != 0 {
+        raw - 49.0
+    } else {
+        raw
+    };
+    if (-20.0..=125.0).contains(&temp) {
+        Some((temp * 100.0).round() / 100.0)
+    } else {
+        None
     }
 }
 
@@ -304,16 +453,16 @@ pub(crate) fn decode_intel_core_temp(tj_max: i32, msr_19c: u64) -> Option<f64> {
     decode_intel_package_temp(tj_max, msr_19c)
 }
 
-/// Decodes Intel `MSR_RAPL_POWER_UNIT` (0x606) bits `12:8` into energy unit (Joules per LSB).
-pub(crate) fn decode_rapl_energy_unit(msr_606: u64) -> Option<f64> {
-    let esu = ((msr_606 >> 8) & 0x1F) as i32;
+/// Decodes RAPL `PWR_UNIT` bits `12:8` into energy unit (Joules per LSB) for Intel & AMD.
+pub(crate) fn decode_rapl_energy_unit(msr_unit: u64) -> Option<f64> {
+    let esu = ((msr_unit >> 8) & 0x1F) as i32;
     if esu > 30 {
         return None;
     }
     Some(0.5_f64.powi(esu))
 }
 
-/// Computes RAPL package power in Watts from two wrapping 32-bit `MSR_PKG_ENERGY_STATUS` reads.
+/// Computes RAPL package power in Watts from two wrapping 32-bit `PKG_ENERGY_STATUS` reads.
 pub(crate) fn compute_rapl_watts(
     prev_energy: u32,
     cur_energy: u32,

@@ -2,6 +2,16 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.4.0-beta.2] — AMD Ryzen PawnIO & NVML Hardening (`beta` branch)
+
+### Added
+- **AMD Ryzen CPU Telemetry (`AMDFamily17.bin`) via `experimental-pawnio`**:
+  - Added [`PawnIoAmdFamily17`](src/providers/windows/vendor/pawnio.rs) and unified [`PawnIoCpuSession`](src/providers/windows/vendor/pawnio.rs) dispatching on CPU vendor (`GenuineIntel` -> `IntelMSR.bin`, `AuthenticAMD` -> `AMDFamily17.bin`).
+  - Reads AMD Family 17h+ SMN `THM_TCON_CUR_TMP` (`0x00059800`) for `Tctl`/`Tdie` package temperature and RAPL MSRs (`0xC0010299`/`0xC001029B`) for package power in Watts (mock/decoder unit-tested on Windows; physical Ryzen verification pending).
+  - Added `MonitorConfig::with_pawnio_amd_module` and `CHL_PAWNIO_AMD_MODULE` env resolution.
+- **Synced `v0.3.1` NVIDIA NVML Hardening**:
+  - Added `nvmlDeviceGetFanSpeed_v2` / `nvmlDeviceGetFanSpeedRPM` (`NvmlFanSpeedInfo` v1) and legacy symbol fallbacks (`nvmlInit`, `nvmlDeviceGetCount`, `nvmlDeviceGetHandleByIndex`).
+
 ## [0.4.0-beta.1] — Stage 1: Native Linux Providers (`beta` branch)
 
 ### Added

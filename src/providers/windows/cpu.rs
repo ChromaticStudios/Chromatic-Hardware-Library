@@ -21,7 +21,7 @@ use crate::error::ChlError;
 use crate::providers::CpuProvider;
 use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
 #[cfg(feature = "experimental-pawnio")]
-use crate::providers::windows::vendor::pawnio::PawnIoIntelMsr;
+use crate::providers::windows::vendor::pawnio::PawnIoCpuSession;
 use crate::sensors::cpu as cpu_sensors;
 use crate::types::{
     CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataSource, HardwareCategory, ReadingStatus,
@@ -35,7 +35,7 @@ pub struct WindowsCpuProvider {
     pdh: Option<PdhQuery>,
     per_core_counter: Option<PdhCounter>,
     #[cfg(feature = "experimental-pawnio")]
-    pawnio: Result<PawnIoIntelMsr, ReadingStatus>,
+    pawnio: Result<PawnIoCpuSession, ReadingStatus>,
 }
 
 impl WindowsCpuProvider {
@@ -63,11 +63,7 @@ impl WindowsCpuProvider {
         };
 
         #[cfg(feature = "experimental-pawnio")]
-        let pawnio = if info.vendor == "GenuineIntel" {
-            PawnIoIntelMsr::open(config.pawnio_intel_msr_module.as_deref())
-        } else {
-            Err(ReadingStatus::Unsupported)
-        };
+        let pawnio = PawnIoCpuSession::open(&info.vendor, config);
 
         Ok(Self {
             info,

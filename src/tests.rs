@@ -472,7 +472,10 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
         millidegrees_to_celsius, od_clock_10khz_to_mhz, q8_to_watts,
     };
     use crate::providers::windows::vendor::loader::SafeDll;
-    use crate::providers::windows::vendor::nvidia::nvml::{milliwatts_to_watts, split_nvml_pci_id};
+    use crate::providers::windows::vendor::nvidia::nvml::{
+        NVML_FAN_SPEED_INFO_V1, NvmlFanSpeedInfo, milliwatts_to_watts, sanitize_nvml_temp,
+        split_nvml_pci_id,
+    };
     use crate::providers::windows::vendor::{
         VendorGpuBackend, VendorGpuTelemetry, parse_pci_device_id, take_matching_vendor_telemetry,
     };
@@ -485,6 +488,10 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
     assert_eq!(od_clock_10khz_to_mhz(-5), 0);
     assert!((q8_to_watts(1229) - 4.8).abs() < 0.02);
     assert!((milliwatts_to_watts(145_250) - 145.25).abs() < 0.001);
+    assert_eq!(sanitize_nvml_temp(62), Some(62.0));
+    assert_eq!(sanitize_nvml_temp(250), None);
+    assert_eq!(size_of::<NvmlFanSpeedInfo>(), 12);
+    assert_eq!(NVML_FAN_SPEED_INFO_V1, 0x0100_000C);
 
     // PCI ID extraction
     assert_eq!(
@@ -560,7 +567,8 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
 #[test]
 fn pawnio_intel_msr_decoders_and_graceful_fallback() {
     use crate::providers::windows::vendor::pawnio::{
-        PawnIoIntelMsr, compute_rapl_watts, decode_intel_core_temp, decode_intel_package_temp,
+        PawnIoAmdFamily17, PawnIoCpuSession, PawnIoIntelMsr, compute_rapl_watts,
+        decode_amd_f17h_tctl_temp, decode_intel_core_temp, decode_intel_package_temp,
         decode_intel_tjmax, decode_rapl_energy_unit,
     };
     use std::path::Path;
@@ -577,14 +585,26 @@ fn pawnio_intel_msr_decoders_and_graceful_fallback() {
     // Valid bit unset -> None
     assert_eq!(decode_intel_package_temp(100, 55u64 << 16), None);
 
+    // AMD Family 17h+ SMN Tctl/Tdie: 440 * 0.125 = 55.0 °C (offset bit 19 clear)
+    assert_eq!(decode_amd_f17h_tctl_temp(440u32 << 21), Some(55.0));
+    // With -49 °C offset bit 19 set: 832 * 0.125 - 49.0 = 104.0 - 49.0 = 55.0 °C
+    assert_eq!(
+        decode_amd_f17h_tctl_temp((832u32 << 21) | (1u32 << 19)),
+        Some(55.0)
+    );
+
     // ESU = 14 -> 0.5^14 J/tick (~61.035 uJ)
     let unit = decode_rapl_energy_unit(14u64 << 8).expect("valid ESU");
     let watts = compute_rapl_watts(100_000, 100_000 + 327_680, unit, 1.0).expect("valid watts");
     assert!((watts - 20.0).abs() < 0.05);
 
-    // Missing IntelMSR.bin degrades cleanly to Unavailable
-    let res = PawnIoIntelMsr::open(Some(Path::new(r"C:\nonexistent\IntelMSR.bin")));
-    assert!(matches!(res, Err(ReadingStatus::Unavailable)));
+    // Missing IntelMSR.bin and AMDFamily17.bin degrade cleanly to Unavailable
+    let intel_res = PawnIoIntelMsr::open(Some(Path::new(r"C:\nonexistent\IntelMSR.bin")));
+    assert!(matches!(intel_res, Err(ReadingStatus::Unavailable)));
+    let amd_res = PawnIoAmdFamily17::open(Some(Path::new(r"C:\nonexistent\AMDFamily17.bin")));
+    assert!(matches!(amd_res, Err(ReadingStatus::Unavailable)));
+    let unknown = PawnIoCpuSession::open("UnknownVendor", &MonitorConfig::default());
+    assert!(matches!(unknown, Err(ReadingStatus::Unsupported)));
 }
 
 #[test]

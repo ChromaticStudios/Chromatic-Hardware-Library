@@ -42,6 +42,11 @@ pub struct MonitorConfig {
     /// When `None`, CHL checks `CHL_PAWNIO_INTEL_MSR_MODULE` and
     /// `C:\Program Files\PawnIO\modules\IntelMSR.bin`. Defaults to `None`.
     pub pawnio_intel_msr_module: Option<PathBuf>,
+    /// Optional path to a signed PawnIO `AMDFamily17.bin` module (used only with `experimental-pawnio`).
+    ///
+    /// When `None`, CHL checks `CHL_PAWNIO_AMD_MODULE`, `C:\Program Files\PawnIO\modules\AMDFamily17.bin`,
+    /// and `%LOCALAPPDATA%\ChromaticHardware\pawnio\AMDFamily17.bin`. Defaults to `None`.
+    pub pawnio_amd_module: Option<PathBuf>,
     /// Minimum interval between re-scanning physical drive topology (`\\.\PhysicalDrive0..15`).
     ///
     /// Defaults to `Some(Duration::from_secs(30))`. Set to `None` to re-scan on every `storage()` call.
@@ -71,6 +76,7 @@ impl Default for MonitorConfig {
             enable_thermal_probe: true,
             enable_vendor_telemetry: true,
             pawnio_intel_msr_module: None,
+            pawnio_amd_module: None,
             storage_topology_refresh_interval: Some(Duration::from_secs(30)),
             storage_health_refresh_interval: Some(Duration::from_secs(5)),
             category_cache_ttl: Some(Duration::from_millis(1)),
@@ -132,6 +138,13 @@ impl MonitorConfig {
     #[must_use]
     pub fn with_pawnio_intel_msr_module(mut self, path: Option<PathBuf>) -> Self {
         self.pawnio_intel_msr_module = path;
+        self
+    }
+
+    /// Sets an explicit path to the PawnIO `AMDFamily17.bin` module (for `experimental-pawnio` on AMD Ryzen).
+    #[must_use]
+    pub fn with_pawnio_amd_module(mut self, path: Option<PathBuf>) -> Self {
+        self.pawnio_amd_module = path;
         self
     }
 

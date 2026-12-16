@@ -10,10 +10,24 @@ use crate::types::{DataSource, ReadingStatus};
 const NVML_SUCCESS: c_uint = 0;
 const NVML_ERROR_NOT_SUPPORTED: c_uint = 3;
 const NVML_ERROR_NO_PERMISSION: c_uint = 4;
+const NVML_ERROR_GPU_IS_LOST: c_uint = 15;
+const NVML_ERROR_RESET_REQUIRED: c_uint = 25;
 
 const NVML_TEMPERATURE_GPU: c_uint = 0;
 const NVML_CLOCK_GRAPHICS: c_uint = 0;
 const NVML_CLOCK_MEM: c_uint = 2;
+
+/// Struct version macro `(1 << 24) | sizeof(NvmlFanSpeedInfo)` for `nvmlDeviceGetFanSpeedRPM`.
+pub(crate) const NVML_FAN_SPEED_INFO_V1: c_uint =
+    (1u32 << 24) | (size_of::<NvmlFanSpeedInfo>() as u32);
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct NvmlFanSpeedInfo {
+    pub version: c_uint,
+    pub fan: c_uint,
+    pub speed: c_uint,
+}
 
 type NvmlDevice = *mut c_void;
 
@@ -30,6 +44,10 @@ type NvmlDeviceGetTemperatureFn =
     unsafe extern "C" fn(device: NvmlDevice, sensor_type: c_uint, temp: *mut c_uint) -> c_uint;
 type NvmlDeviceGetFanSpeedFn =
     unsafe extern "C" fn(device: NvmlDevice, speed: *mut c_uint) -> c_uint;
+type NvmlDeviceGetFanSpeedV2Fn =
+    unsafe extern "C" fn(device: NvmlDevice, fan: c_uint, speed: *mut c_uint) -> c_uint;
+type NvmlDeviceGetFanSpeedRpmFn =
+    unsafe extern "C" fn(device: NvmlDevice, fan_speed: *mut NvmlFanSpeedInfo) -> c_uint;
 type NvmlDeviceGetClockInfoFn =
     unsafe extern "C" fn(device: NvmlDevice, clock_type: c_uint, clock: *mut c_uint) -> c_uint;
 type NvmlDeviceGetPowerUsageFn =
@@ -73,6 +91,8 @@ pub(crate) struct NvmlSession {
     get_pci_fn: Option<NvmlDeviceGetPciInfoFn>,
     get_temp_fn: Option<NvmlDeviceGetTemperatureFn>,
     get_fan_fn: Option<NvmlDeviceGetFanSpeedFn>,
+    get_fan_v2_fn: Option<NvmlDeviceGetFanSpeedV2Fn>,
+    get_fan_rpm_fn: Option<NvmlDeviceGetFanSpeedRpmFn>,
     get_clock_fn: Option<NvmlDeviceGetClockInfoFn>,
     get_power_fn: Option<NvmlDeviceGetPowerUsageFn>,
     get_util_fn: Option<NvmlDeviceGetUtilizationRatesFn>,
@@ -85,9 +105,12 @@ impl NvmlSession {
     pub(crate) fn open() -> Result<Self, ReadingStatus> {
         let dll = load_nvml_dll().ok_or(ReadingStatus::Unavailable)?;
 
-        let Some(init_ptr) = dll.symbol(c"nvmlInit_v2") else {
+        let Some(init_ptr) = dll
+            .symbol(c"nvmlInit_v2")
+            .or_else(|| dll.symbol(c"nvmlInit"))
+        else {
             return Err(ReadingStatus::InitializationFailed(
-                "missing nvmlInit_v2".to_owned(),
+                "missing nvmlInit_v2 / nvmlInit".to_owned(),
             ));
         };
         let Some(shutdown_ptr) = dll.symbol(c"nvmlShutdown") else {
@@ -95,14 +118,20 @@ impl NvmlSession {
                 "missing nvmlShutdown".to_owned(),
             ));
         };
-        let Some(count_ptr) = dll.symbol(c"nvmlDeviceGetCount_v2") else {
+        let Some(count_ptr) = dll
+            .symbol(c"nvmlDeviceGetCount_v2")
+            .or_else(|| dll.symbol(c"nvmlDeviceGetCount"))
+        else {
             return Err(ReadingStatus::InitializationFailed(
-                "missing nvmlDeviceGetCount_v2".to_owned(),
+                "missing nvmlDeviceGetCount_v2 / nvmlDeviceGetCount".to_owned(),
             ));
         };
-        let Some(handle_ptr) = dll.symbol(c"nvmlDeviceGetHandleByIndex_v2") else {
+        let Some(handle_ptr) = dll
+            .symbol(c"nvmlDeviceGetHandleByIndex_v2")
+            .or_else(|| dll.symbol(c"nvmlDeviceGetHandleByIndex"))
+        else {
             return Err(ReadingStatus::InitializationFailed(
-                "missing nvmlDeviceGetHandleByIndex_v2".to_owned(),
+                "missing nvmlDeviceGetHandleByIndex_v2 / nvmlDeviceGetHandleByIndex".to_owned(),
             ));
         };
 
@@ -135,6 +164,12 @@ impl NvmlSession {
         let get_fan_fn = dll
             .symbol(c"nvmlDeviceGetFanSpeed")
             .map(|p| unsafe { core::mem::transmute(p) });
+        let get_fan_v2_fn = dll
+            .symbol(c"nvmlDeviceGetFanSpeed_v2")
+            .map(|p| unsafe { core::mem::transmute(p) });
+        let get_fan_rpm_fn = dll
+            .symbol(c"nvmlDeviceGetFanSpeedRPM")
+            .map(|p| unsafe { core::mem::transmute(p) });
         let get_clock_fn = dll
             .symbol(c"nvmlDeviceGetClockInfo")
             .map(|p| unsafe { core::mem::transmute(p) });
@@ -154,6 +189,8 @@ impl NvmlSession {
             get_pci_fn,
             get_temp_fn,
             get_fan_fn,
+            get_fan_v2_fn,
+            get_fan_rpm_fn,
             get_clock_fn,
             get_power_fn,
             get_util_fn,
@@ -216,14 +253,37 @@ impl NvmlSession {
                 // SAFETY: `temp` is writable.
                 let res = unsafe { f(dev, NVML_TEMPERATURE_GPU, &mut temp) };
                 if res == NVML_SUCCESS {
-                    entry.temperature_celsius = Some(f64::from(temp));
-                    entry.temperature_status = ReadingStatus::Ok;
+                    if let Some(clean_c) = sanitize_nvml_temp(temp) {
+                        entry.temperature_celsius = Some(clean_c);
+                        entry.temperature_status = ReadingStatus::Ok;
+                    } else {
+                        entry.temperature_status = ReadingStatus::Unavailable;
+                    }
                 } else {
                     entry.temperature_status = map_nvml_error(res);
                 }
             }
 
-            if let Some(f) = self.get_fan_fn {
+            if let Some(f_v2) = self.get_fan_v2_fn {
+                let mut pct: c_uint = 0;
+                // SAFETY: `pct` is writable; fan `0` queries primary GPU cooler.
+                let res = unsafe { f_v2(dev, 0, &mut pct) };
+                if res == NVML_SUCCESS {
+                    entry.fan_speed_percent = Some(f64::from(pct.min(100)));
+                    entry.fan_speed_percent_status = ReadingStatus::Ok;
+                } else if let Some(f_v1) = self.get_fan_fn {
+                    // SAFETY: Fallback to legacy `nvmlDeviceGetFanSpeed`.
+                    let res1 = unsafe { f_v1(dev, &mut pct) };
+                    if res1 == NVML_SUCCESS {
+                        entry.fan_speed_percent = Some(f64::from(pct.min(100)));
+                        entry.fan_speed_percent_status = ReadingStatus::Ok;
+                    } else {
+                        entry.fan_speed_percent_status = map_nvml_error(res1);
+                    }
+                } else {
+                    entry.fan_speed_percent_status = map_nvml_error(res);
+                }
+            } else if let Some(f) = self.get_fan_fn {
                 let mut pct: c_uint = 0;
                 // SAFETY: `pct` is writable.
                 let res = unsafe { f(dev, &mut pct) };
@@ -232,6 +292,22 @@ impl NvmlSession {
                     entry.fan_speed_percent_status = ReadingStatus::Ok;
                 } else {
                     entry.fan_speed_percent_status = map_nvml_error(res);
+                }
+            }
+
+            if let Some(f_rpm) = self.get_fan_rpm_fn {
+                let mut info = NvmlFanSpeedInfo {
+                    version: NVML_FAN_SPEED_INFO_V1,
+                    fan: 0,
+                    speed: 0,
+                };
+                // SAFETY: `info` carries `NVML_FAN_SPEED_INFO_V1` version header.
+                let res = unsafe { f_rpm(dev, &mut info) };
+                if res == NVML_SUCCESS {
+                    entry.fan_speed_rpm = Some(info.speed);
+                    entry.fan_speed_rpm_status = ReadingStatus::Ok;
+                } else {
+                    entry.fan_speed_rpm_status = map_nvml_error(res);
                 }
             }
 
@@ -311,8 +387,16 @@ fn map_nvml_error(code: c_uint) -> ReadingStatus {
     match code {
         NVML_ERROR_NOT_SUPPORTED => ReadingStatus::Unsupported,
         NVML_ERROR_NO_PERMISSION => ReadingStatus::AccessDenied,
+        NVML_ERROR_GPU_IS_LOST | NVML_ERROR_RESET_REQUIRED => {
+            ReadingStatus::QueryFailed(format!("NVML device reset/lost (code {code})"))
+        }
         other => ReadingStatus::QueryFailed(format!("NVML error {other}")),
     }
+}
+
+/// Validates raw NVML GPU temperature in Celsius (`0..=150 °C`).
+pub(crate) fn sanitize_nvml_temp(raw_c: u32) -> Option<f64> {
+    (raw_c <= 150).then(|| f64::from(raw_c))
 }
 
 /// Splits NVML packed `pciDeviceId` (`(device_id << 16) | vendor_id`) into `(vendor_id, device_id)`.
