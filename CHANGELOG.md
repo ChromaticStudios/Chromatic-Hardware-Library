@@ -2,6 +2,17 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.4.0] — Cross-Platform Linux Support, High-Speed Polling & SemVer Hardening (`stable` release)
+
+Promotes all validated user-mode, cross-platform, security, and performance work from `v0.4.0-beta.1` through `v0.4.0-beta.7` to `stable` (with `default = []` keeping PawnIO strictly opt-in so default `stable` remains 100% pure user-mode).
+
+### Highlights
+- **Native Linux Providers ([docs/LINUX_SUPPORT.md](docs/LINUX_SUPPORT.md))**: Full pure-Rust user-mode monitoring on Linux (`/proc/stat`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/diskstats`, `/sys/block`, `/proc/net/dev`, `/sys/class/net`, `/sys/class/drm`, `hwmon`, `/sys/class/power_supply`, DMI, `statvfs`) + live integration tests ([tests/linux_integration.rs](tests/linux_integration.rs)).
+- **High-Speed Telemetry Paths ([docs/BENCHMARK_BETA6_VS_BETA1.md](docs/BENCHMARK_BETA6_VS_BETA1.md))**: `GetIfEntry2` LUID-cached network polling (`2.27x` faster p50, `15.3x` faster p99 vs `beta.1`), zero-alloc callback `PdhQuery::for_each_double_array` + ASCII fast path, zero-`HashMap` GPU PDH aggregation, ADL2 30s topology + PMLog capability caching, and `2.25x` faster fresh `monitor.read_all()` (`2.277 ms` p50 vs `5.127 ms` in `beta.1`).
+- **Security, UB & Soundness Audit**: Eliminated `STORAGE_DEVICE_DESCRIPTOR` `bool` UB via `core::mem::offset_of!`, fixed AMD ADL2 72-byte `AdlOdnPerformanceStatus` stack ABI layout, aligned `GetLogicalProcessorInformationEx` buffers to 8 bytes, guarded Linux `/proc/stat` parsing, and expanded deterministic fuzz-style, concurrency, and hardware edge-case tests (iGPU-only, 2C/2T CPUs, battery states, `AccessDenied` isolation).
+- **History Engine & Public API / SemVer Hardening**: Added `MetricHistory::rate_of_change()`, `samples()`, `to_csv()`, `DoubleEndedIterator` on `RingBuffer`, sealed internal `pdh`/`vendor`/`parsers` modules as `pub(crate)`, and guarded public enums and monitor-owned structs with `#[non_exhaustive]`.
+- **Multiplatform CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))**: Automated `windows-latest` and `ubuntu-latest` matrix checking `fmt`, `clippy --all-targets --all-features -- -D warnings`, `test`, `test --all-features`, and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` (`actions/checkout@v5`).
+
 ## [0.4.0-beta.7] — Multiplatform CI, SemVer Audit & Graceful-Degradation Hardening (`beta` branch)
 
 ### Added

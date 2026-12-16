@@ -1,12 +1,12 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.4.0--beta.7-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
-[![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=beta)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(beta)-0078D6.svg)](docs/LINUX_SUPPORT.md)
+[![Version](https://img.shields.io/badge/version-0.4.0-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
 
-> **Current branch version:** `v0.4.0-beta.7` (`beta` branch — final pre-release before `v0.4.0` `stable`) | **Stable branch:** `v0.3.1` (`stable` branch)
+> **Current stable release:** `v0.4.0` (`stable` branch, pure user-mode by default) | **Development branch:** `beta` (`v0.4.0` synced)
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
 
@@ -16,8 +16,8 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 
 | Track | Branch | Version | Scope |
 |---|---|---|---|
-| **Stable** | `stable` | `0.3.1` | **100% user-mode Windows 10/11** + already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML with fan RPM & fallbacks). Includes `DataFreshness`, `MonitorMetrics`, `NetworkSnapshot`, NVMe Health Log, disk IOPS/latency/queue depth, `AlertEvidence`, RAMMap pools, battery, and `RingBuffer`/`MetricHistory`. |
-| **Beta / Experimental** | `beta` | `0.4.0-beta.7` | Final pre-`0.4.0` stabilization release: multiplatform GitHub Actions CI (`windows-latest` + `ubuntu-latest`), SemVer hardening (`#[non_exhaustive]` enums/snapshots/configs + sealed internal `pdh`/`vendor`/`parsers` modules), edge-case graceful degradation tests (iGPU-only, 2C/2T non-hybrid CPU, laptop/desktop battery states, `AccessDenied` isolation), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), Stage 1 native Linux providers, and `experimental-pawnio` (**Intel + AMD Ryzen**). |
+| **Stable** | `stable` | `0.4.0` | **Pure user-mode Windows 10/11 + native Linux (`/proc`, `/sys`, `hwmon`, `DRM`)** (`default = []`, zero kernel drivers or PawnIO active by default), already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), `MetricHistory` rollups (`rate_of_change`, `samples`, `to_csv`), SemVer `#[non_exhaustive]` & sealed internal modules, and multiplatform GitHub Actions CI. |
+| **Beta / Experimental** | `beta` | `0.4.0` | Synchronized with `stable` `v0.4.0` and ready for the next `v0.5.0-beta.1` cycle (plus opt-in `--features experimental-pawnio` testing on **Intel + AMD Ryzen**). |
 
 ## Installation & Integrating into a Rust App
 
@@ -88,7 +88,7 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capabilities (`v0.4.0-beta.7`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capabilities (`v0.4.0`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|
@@ -96,7 +96,7 @@ You can also query individual subsystems, performance metrics, historical percen
 | **Memory** | Physical RAM total/available/used/load %, pagefile total/available, virtual memory total/available, commit total/limit, plus RAMMap-style breakdown (`kernel_paged_bytes`, `kernel_nonpaged_bytes`, `kernel_total_bytes`, `system_cache_bytes`, `handle_count`, `thread_count`) | `GlobalMemoryStatusEx`, `GetPerformanceInfo` |
 | **GPU** | Adapter name, PCI vendor/device IDs, LUID, dedicated VRAM total, global VRAM/shared used (PDH), current-process VRAM/shared used (DXGI), per-engine utilization, per-process GPU memory (`top_gpu_processes`), plus vendor temperature, fan RPM/%, core/memory clocks, and power (W) when driver DLLs are installed | DXGI (`IDXGIFactory1` / `IDXGIAdapter3`), WDDM PDH, AMD ADL2 (`atiadlxx.dll`) / ADLX probe, NVIDIA NVML (`nvml.dll`) |
 | **Storage** | Physical disk model/vendor/serial/firmware/bus/capacity, live throughput, read/write IOPS, avg latency (ms), queue depth, logical volumes, independent SMART failure-prediction flag, storage temperature & NVMe SMART/Health log (spare %, wear used %, media errors) | `GetLogicalDriveStringsW`, `GetDiskFreeSpaceExW`, `GetVolumeInformationW`, `IOCTL_STORAGE_QUERY_PROPERTY` (including `StorageAdapterProtocolSpecificProperty`), `IOCTL_DISK_GET_DRIVE_GEOMETRY_EX`, `IOCTL_STORAGE_PREDICT_FAILURE`, PDH `\PhysicalDisk(*)` |
-| **Network** | Non-loopback interface alias, description, link state, negotiated Tx/Rx link speed (bps), RX/TX byte & packet counters, error counters, live download/upload B/s & aggregate totals (disable with `MonitorConfig::with_network(false)` for zero overhead) | IP Helper API (`GetIfTable2`, `FreeMibTable`) |
+| **Network** | Non-loopback interface alias, description, link state, negotiated Tx/Rx link speed (bps), RX/TX byte & packet counters, error counters, live download/upload B/s & aggregate totals (disable with `MonitorConfig::with_network(false)` for zero overhead) | IP Helper API (`GetIfTable2`, `GetIfEntry2`, `FreeMibTable`) |
 | **System & Alerts** | OS name (with Windows 11 build normalization), version, build/UBR, architecture, hostname, uptime, SMBIOS BIOS/System/Baseboard identity, battery status (`GetSystemPowerStatus`), process count & on-demand top processes, and evidence-graded `HardwareAlert` diagnostics (`AlertEvidence`: `Confirmed`, `StrongIndicator`, `PossibleCause`, `InsufficientEvidence`) | Registry, `GetNativeSystemInfo`, `GetTickCount64`, `GetSystemFirmwareTable(RSMB)`, `GetSystemPowerStatus`, `GetPerformanceInfo`, `CreateToolhelp32Snapshot`, `GetProcessMemoryInfo` |
 | **Thermal** | ACPI Firmware Thermal Zones (motherboard/OEM firmware only, not CPU package) | PDH `\Thermal Zone Information(*)\Temperature` |
 
@@ -123,13 +123,14 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 - [Phase 2 Compatibility Research](docs/PHASE2_COMPATIBILITY.md)
 - [Phase 2 Implementation Notes](docs/PHASE2_IMPLEMENTATION.md)
 - [Benchmark & Comparison (CHL vs CHL-BETA vs LHM)](docs/BENCHMARK_AND_COMPARISON.md)
+- [Benchmark (`v0.4.0-beta.6` vs `v0.4.0-beta.1`)](docs/BENCHMARK_BETA6_VS_BETA1.md)
 
 ## Roadmap
 
 1. **Phase 1 (`v0.1.0`, Closed)**: Windows 10/11 native documented user-mode APIs.
 2. **Phase 2 (`v0.2.0`, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
-3. **Phase 3 (`stable` v0.3.0, Closed)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot` (`GetIfTable2`), NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
-4. **Phase 4 (`beta` v0.4.0-beta.7, Final Beta before `v0.4.0` `stable`)**: Multiplatform CI (`windows-latest` + `ubuntu-latest`), SemVer `#[non_exhaustive]` & sealed internal FFI modules, Stage 1 Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), adversarial security/UB & graceful-degradation tests, History Engine export (`rate_of_change`/`to_csv`), plus opt-in `experimental-pawnio` (`IntelMSR` + `AMDFamily17`).
+3. **Phase 3 (`v0.3.0` / `v0.3.1`, Closed)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot`, NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
+4. **Phase 4 (`stable` v0.4.0, Released)**: Native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), History Engine export (`rate_of_change`/`samples`/`to_csv`), SemVer `#[non_exhaustive]` & sealed internal modules, and multiplatform GitHub Actions CI (`windows-latest` + `ubuntu-latest`). Default features (`default = []`) remain strictly user-mode without PawnIO.
 
 ## License
 
