@@ -2,6 +2,15 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.3.1] — Stable Maintenance Release (NVML Hardening)
+
+### Improved
+- **Hardened NVIDIA NVML Provider ([nvml.rs](src/providers/windows/vendor/nvidia/nvml.rs))**:
+  - Added legacy symbol fallbacks (`nvmlInit_v2` -> `nvmlInit`, `nvmlDeviceGetCount_v2` -> `nvmlDeviceGetCount`, `nvmlDeviceGetHandleByIndex_v2` -> `nvmlDeviceGetHandleByIndex`).
+  - Added `nvmlDeviceGetFanSpeed_v2` (fan 0) with fallback to `nvmlDeviceGetFanSpeed` for fan percentage.
+  - Added `nvmlDeviceGetFanSpeedRPM` (`NvmlFanSpeedInfo` v1) to expose real GPU fan RPM on supported GeForce/RTX drivers.
+  - Added GPU temperature range guard (`<= 150 °C`) and explicit handling of `NVML_ERROR_GPU_IS_LOST` / `NVML_ERROR_RESET_REQUIRED`.
+
 ## [0.3.0] — Stable Release (Windows Native User-Mode)
 
 Promoted validated user-mode telemetry, diagnostics, and performance optimizations from `v0.3.0-beta.5`. Strictly excludes experimental kernel/PawnIO dependencies.

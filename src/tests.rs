@@ -472,7 +472,10 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
         millidegrees_to_celsius, od_clock_10khz_to_mhz, q8_to_watts,
     };
     use crate::providers::windows::vendor::loader::SafeDll;
-    use crate::providers::windows::vendor::nvidia::nvml::{milliwatts_to_watts, split_nvml_pci_id};
+    use crate::providers::windows::vendor::nvidia::nvml::{
+        NVML_FAN_SPEED_INFO_V1, NvmlFanSpeedInfo, milliwatts_to_watts, sanitize_nvml_temp,
+        split_nvml_pci_id,
+    };
     use crate::providers::windows::vendor::{
         VendorGpuBackend, VendorGpuTelemetry, parse_pci_device_id, take_matching_vendor_telemetry,
     };
@@ -485,6 +488,10 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
     assert_eq!(od_clock_10khz_to_mhz(-5), 0);
     assert!((q8_to_watts(1229) - 4.8).abs() < 0.02);
     assert!((milliwatts_to_watts(145_250) - 145.25).abs() < 0.001);
+    assert_eq!(sanitize_nvml_temp(62), Some(62.0));
+    assert_eq!(sanitize_nvml_temp(250), None);
+    assert_eq!(size_of::<NvmlFanSpeedInfo>(), 12);
+    assert_eq!(NVML_FAN_SPEED_INFO_V1, 0x0100_000C);
 
     // PCI ID extraction
     assert_eq!(

@@ -1,12 +1,12 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.3.0-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.3.1-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6.svg)](https://microsoft.com)
 [![Language](https://img.shields.io/badge/rust-1.85%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
 [![Mode](https://img.shields.io/badge/mode-Pure%20Rust%20User--Mode-brightgreen.svg)](docs/ARCHITECTURE.md)
 
-> **Current branch version:** `v0.3.0` (`stable` branch) | **Experimental branch:** `beta`
+> **Current branch version:** `v0.3.1` (`stable` branch) | **Experimental branch:** `beta`
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust, user-mode hardware monitoring library created by **Chromatic Studios**.
 
@@ -16,8 +16,8 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 
 | Track | Branch | Version | Scope |
 |---|---|---|---|
-| **Stable** | `stable` | `0.3.0` | **100% user-mode** Windows 10/11 native APIs + already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML). Zero kernel drivers, zero PawnIO/MSR access, works completely unprivileged. |
-| **Beta / Experimental** | `beta` | `0.3.0-beta.5+` | Experimental channel for features that require privileged/driver interfaces (`experimental-pawnio` for Intel MSRs) or pre-release platform work (Linux `0.4.0-beta`). |
+| **Stable** | `stable` | `0.3.1` | **100% user-mode** Windows 10/11 native APIs + already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML). Zero kernel drivers, zero PawnIO/MSR access, works completely unprivileged. |
+| **Beta / Experimental** | `beta` | `0.4.0-beta.2+` | Experimental channel for Linux native monitoring (`/proc`/`/sys`/`hwmon`) and opt-in `experimental-pawnio` (Intel MSRs + AMD Ryzen SMU/RAPL). |
 
 ## Installation & Integrating into a Rust App
 
@@ -127,7 +127,7 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 
 1. **Phase 1 (`v0.1.0`, Closed)**: Windows 10/11 native documented user-mode APIs.
 2. **Phase 2 (`v0.2.0`, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
-3. **Phase 3 (`v0.3.0`, Current Stable)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot` (`GetIfTable2`), NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
+3. **Phase 3 (`v0.3.1`, Current Stable)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot` (`GetIfTable2`), NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, `RingBuffer`/`MetricHistory`, and hardened NVIDIA NVML fan RPM / fallback symbols.
 4. **Phase 4 (`0.4.0-beta` -> `1.0.0`)**: Multiplatform providers (Linux `/proc`/`/sys`/`hwmon`/`DRM` first) sharing the same public API, plus experimental `beta`-only extensions.
 
 ## License
