@@ -17,7 +17,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.4.0` | **Pure user-mode Windows 10/11 + native Linux (`/proc`, `/sys`, `hwmon`, `DRM`)** (`default = []`, zero kernel drivers or PawnIO active by default), already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), `MetricHistory` rollups (`rate_of_change`, `samples`, `to_csv`), SemVer `#[non_exhaustive]` & sealed internal modules, and multiplatform GitHub Actions CI. |
-| **Beta / Development** | `beta` | `0.5.0-beta.2` | High-performance caching & telemetry upgrade: zero-clone `read_all_shared() -> Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, zero-alloc `SensorId`, split `\GPU Engine` PDH, `ThermalSamplingMode::Exact2` (1 ms 2-sample thermal averaging), full GPU identity (`subsys_id`, `revision`, AMD ADL2 `vram_type` / `vram_bandwidth_mbps`), `NOTICE` attribution, and `examples/dump_hardware.rs`. |
+| **Beta / Development** | `beta` | `0.5.0-beta.2` | High-performance caching & telemetry upgrade: zero-clone `read_all_shared() -> Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, zero-alloc `SensorId`, split `\GPU Engine` PDH, `ThermalSamplingMode::Exact2` (1 ms 2-sample thermal averaging), full GPU identity (`subsys_id`, `revision`, AMD ADL2 `vram_type` / `vram_bandwidth_mbps`), and `examples/dump_hardware.rs`. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
@@ -134,8 +134,6 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 4. **Phase 4 (`stable` v0.4.0, Closed)**: Native Linux providers, `GetIfEntry2` + ADL2/GPU PDH latency optimizations, History Engine export, SemVer `#[non_exhaustive]` & multiplatform CI (`windows-latest` + `ubuntu-latest`), published on crates.io.
 5. **Phase 5 (`beta` v0.5.0-beta.2, Current)**: Zero-clone `Arc<HardwareSnapshot>` (`read_all_shared`), `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, zero-alloc `SensorId`, split `\GPU Engine` PDH, `ThermalSamplingMode::Exact2`, full GPU memory/revision identity (`vram_type`, `vram_bandwidth_mbps`, `subsys_id`, `revision`), and anonymized `dump_hardware` diagnostics.
 
-## License & Attribution
+## License
 
 Dual-licensed under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
-
-Downstream projects redistributing CHL in source or binary form must preserve the notice in [NOTICE](NOTICE) (e.g., *"Powered by CHL (Chromatic Hardware Library) — Chromatic Studios"*).

@@ -2,12 +2,11 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
-## [0.5.0-beta.2] — `ThermalSamplingMode::Exact2`, GPU Memory/Revision Specs & Attribution (`beta` branch)
+## [0.5.0-beta.2] — `ThermalSamplingMode::Exact2` & GPU Memory/Revision Specs (`beta` branch)
 
 ### Added
 - **2-Sample `Exact2` Thermal Averaging ([config.rs](src/config.rs), [cpu.rs](src/providers/windows/cpu.rs), [gpu.rs](src/providers/windows/gpu.rs))**: Added `ThermalSamplingMode` (`Standard` | `Exact2`) and `MonitorConfig::with_exact2_thermal(bool)`. When enabled, takes two thermal samples 1 ms apart and averages them for steadier CPU package and GPU readings.
 - **Full GPU Board & VRAM Specs ([hardware.rs](src/types/hardware.rs), [adl.rs](src/providers/windows/vendor/amd/adl.rs), [gpu.rs](src/providers/windows/gpu.rs))**: Added DXGI `subsys_id` and `revision` plus cached AMD ADL2 `ADL2_Adapter_MemoryInfo_Get` fields (`vram_type`, e.g., `"GDDR5"`, and `vram_bandwidth_mbps`).
-- **Required Attribution File ([NOTICE](NOTICE), [README.md](README.md))**: Added `NOTICE` (Apache-2.0 §4(d)) and README attribution instructions for downstream projects using CHL.
 
 ## [0.5.0-beta.1] — Zero-Clone `Arc` Cache, `SharedMonitor`, Adaptive TTLs & GPU PDH Split (`beta` branch)
 
