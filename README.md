@@ -1,6 +1,11 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-> **Current branch version:** `v0.3.0-beta.5` (`beta` branch) | **Stable branch:** `v0.2.0` (`stable` branch)
+[![Version](https://img.shields.io/badge/version-0.4.0--beta.1-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(beta)-0078D6.svg)](docs/LINUX_SUPPORT.md)
+[![Language](https://img.shields.io/badge/rust-1.85%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
+[![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
+
+> **Current branch version:** `v0.4.0-beta.1` (`beta` branch) | **Stable branch:** `v0.3.0` (`stable` branch)
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
 
@@ -10,8 +15,8 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 
 | Track | Branch | Version | Scope |
 |---|---|---|---|
-| **Stable** | `stable` | `0.2.0` | Strictly user-mode Windows native APIs + already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML). Zero kernel driver interaction, works completely unprivileged. |
-| **Beta / Experimental** | `beta` | `0.3.0-beta.5` | Everything in `stable` plus performance & telemetry upgrades: explicit `DataFreshness` (`Fresh`/`Cached`/`Stale`), `MonitorMetrics` (`p50`/`p95`/`p99`), native `NetworkSnapshot` (`GetIfTable2`), NVMe SMART/Health log + disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s (`AlertEvidence`), RAMMap kernel pool breakdown, battery status, on-demand top RAM/GPU processes, `RingBuffer`/`MetricHistory` percentiles, storage caching, 1 ms micro-cache, and opt-in `experimental-pawnio`. |
+| **Stable** | `stable` | `0.3.0` | **100% user-mode Windows 10/11** + already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML). Includes `DataFreshness`, `MonitorMetrics`, `NetworkSnapshot`, NVMe Health Log, disk IOPS/latency/queue depth, `AlertEvidence`, RAMMap pools, battery, and `RingBuffer`/`MetricHistory`. |
+| **Beta / Experimental** | `beta` | `0.4.0-beta.1` | Everything in `stable` plus **Stage 1 native Linux providers** (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`) and opt-in `experimental-pawnio` on Windows. |
 
 ## Installation & Integrating into a Rust App
 
@@ -82,7 +87,7 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`)
 
-## Capabilities (`v0.3.0-beta.5`, Windows 10 / 11)
+## Capabilities (`v0.4.0-beta.1`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|
@@ -109,6 +114,8 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 
 ## Architecture & Docs
 
+- [Changelog](CHANGELOG.md)
+- [Linux Support & Distro Coverage](docs/LINUX_SUPPORT.md)
 - [Architecture Overview](docs/ARCHITECTURE.md)
 - [Phase 1 API Analysis Matrix](docs/PHASE1_API_ANALYSIS.md)
 - [Phase 1 Final Technical Audit](docs/PHASE1_FINAL_AUDIT.md)
@@ -118,10 +125,10 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 
 ## Roadmap
 
-1. **Phase 1 (`stable` v0.1.0, Closed)**: Windows 10/11 native documented user-mode APIs.
-2. **Phase 2 (`stable` v0.2.0, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
-3. **Phase 3 (`beta` v0.3.0-beta.5, Current)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot` (`GetIfTable2`), NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, `RingBuffer`/`MetricHistory`, and opt-in `experimental-pawnio` MSR telemetry.
-4. **Phase 4 (Planned, `0.4.0-beta` -> `1.0.0`)**: Multiplatform providers (Linux `/proc`/`/sys`/`hwmon`/`DRM` first, then macOS) sharing the same public API.
+1. **Phase 1 (`v0.1.0`, Closed)**: Windows 10/11 native documented user-mode APIs.
+2. **Phase 2 (`v0.2.0`, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
+3. **Phase 3 (`stable` v0.3.0, Closed)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot` (`GetIfTable2`), NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
+4. **Phase 4 (`beta` v0.4.0-beta.1, Current)**: Stage 1 Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`) + Stage 2 explicit/verified PawnIO module distribution research, leading toward `0.5.0` and `1.0.0`.
 
 ## License
 

@@ -48,10 +48,9 @@ pub use providers::{
 };
 pub use types::{
     AlertEvidence, AlertSeverity, Availability, BatteryInfo, CacheInfo, CacheType, CpuInfo,
-    CpuSnapshot, DataFreshness, DataSource, DiskHealthInfo, GpuAdapterInfo,
-    GpuEngineUtilization, GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCategory,
-    HardwareIdentity, HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot, NetworkInterfaceInfo,
-    NetworkSnapshot, NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo, ReadingStatus,
-    SensorId, SensorReading, SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot,
-    ThermalSnapshot,
+    CpuSnapshot, DataFreshness, DataSource, DiskHealthInfo, GpuAdapterInfo, GpuEngineUtilization,
+    GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCategory, HardwareIdentity,
+    HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot, NetworkInterfaceInfo, NetworkSnapshot,
+    NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo, ReadingStatus, SensorId, SensorReading,
+    SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };

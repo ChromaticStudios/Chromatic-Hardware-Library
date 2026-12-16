@@ -53,10 +53,9 @@ impl MemoryProvider for WindowsMemoryProvider {
             ..Default::default()
         };
         // SAFETY: `perf.cb` is initialized to the exact size of `PERFORMANCE_INFORMATION`.
-        let perf_ok = unsafe {
-            GetPerformanceInfo(&mut perf, size_of::<PERFORMANCE_INFORMATION>() as u32)
-        }
-        .is_ok();
+        let perf_ok =
+            unsafe { GetPerformanceInfo(&mut perf, size_of::<PERFORMANCE_INFORMATION>() as u32) }
+                .is_ok();
 
         let (
             commit_total_bytes,
@@ -169,17 +168,34 @@ impl MemoryProvider for WindowsMemoryProvider {
         }
 
         for (id, name, val_opt) in [
-            (mem_sensors::ID_KERNEL_PAGED, "Kernel Paged Pool", kernel_paged_bytes),
+            (
+                mem_sensors::ID_KERNEL_PAGED,
+                "Kernel Paged Pool",
+                kernel_paged_bytes,
+            ),
             (
                 mem_sensors::ID_KERNEL_NONPAGED,
                 "Kernel Nonpaged Pool",
                 kernel_nonpaged_bytes,
             ),
-            (mem_sensors::ID_KERNEL_TOTAL, "Kernel Total Memory", kernel_total_bytes),
-            (mem_sensors::ID_SYSTEM_CACHE, "System File Cache", system_cache_bytes),
+            (
+                mem_sensors::ID_KERNEL_TOTAL,
+                "Kernel Total Memory",
+                kernel_total_bytes,
+            ),
+            (
+                mem_sensors::ID_SYSTEM_CACHE,
+                "System File Cache",
+                system_cache_bytes,
+            ),
         ] {
             match val_opt {
-                Some(v) => sensors.push(mem_sensors::bytes_reading(id, name, v, DataSource::Win32Api)),
+                Some(v) => sensors.push(mem_sensors::bytes_reading(
+                    id,
+                    name,
+                    v,
+                    DataSource::Win32Api,
+                )),
                 None => sensors.push(SensorReading::unavailable(
                     id,
                     name,

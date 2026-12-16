@@ -87,7 +87,9 @@ impl CpuProvider for WindowsCpuProvider {
         let (current_frequency_mhz, max_frequency_mhz, per_core_frequency_mhz) =
             query_frequencies(self.info.logical_processors as usize);
 
-        let mut sensors = Vec::with_capacity(6 + per_core_utilization_percent.len() + per_core_frequency_mhz.len());
+        let mut sensors = Vec::with_capacity(
+            6 + per_core_utilization_percent.len() + per_core_frequency_mhz.len(),
+        );
 
         sensors.push(SensorReading::ok(
             cpu_sensors::ID_PHYSICAL_CORES,
@@ -430,7 +432,11 @@ fn read_cpuid_strings() -> (Option<String>, Option<String>) {
     vendor_bytes[4..8].copy_from_slice(&leaf0.edx.to_le_bytes());
     vendor_bytes[8..12].copy_from_slice(&leaf0.ecx.to_le_bytes());
     let vendor = String::from_utf8_lossy(&vendor_bytes).trim().to_owned();
-    let vendor_opt = if vendor.is_empty() { None } else { Some(vendor) };
+    let vendor_opt = if vendor.is_empty() {
+        None
+    } else {
+        Some(vendor)
+    };
 
     let max_ext = __cpuid(0x8000_0000).eax;
     let brand_opt = if max_ext >= 0x8000_0004 {
@@ -527,7 +533,11 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
     let ok = unsafe {
         GetLogicalProcessorInformationEx(
             RelationAll,
-            Some(buffer.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()),
+            Some(
+                buffer
+                    .as_mut_ptr()
+                    .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
+            ),
             &mut byte_len,
         )
     }
@@ -584,7 +594,8 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
                 efficiency_set.insert(proc_rel.EfficiencyClass);
 
                 let group_count = usize::from(proc_rel.GroupCount);
-                let mask_offset = anon_off + std::mem::offset_of!(PROCESSOR_RELATIONSHIP, GroupMask);
+                let mask_offset =
+                    anon_off + std::mem::offset_of!(PROCESSOR_RELATIONSHIP, GroupMask);
                 for g in 0..group_count {
                     let item_off = mask_offset + g * size_of::<GROUP_AFFINITY>();
                     if item_off + size_of::<GROUP_AFFINITY>() <= offset + record_size {

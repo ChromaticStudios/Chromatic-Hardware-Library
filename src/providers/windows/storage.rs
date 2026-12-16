@@ -145,8 +145,13 @@ impl StorageProvider for WindowsStorageProvider {
         if topology_due {
             self.cached_disks = enumerate_physical_disks(self.enable_smart_probe);
             for d in &self.cached_disks {
-                if matches!(d.bus_type.as_str(), "SATA" | "NVMe" | "ATA" | "SCSI" | "SAS")
-                    && !self.known_internal_disks.iter().any(|(idx, _)| *idx == d.index)
+                if matches!(
+                    d.bus_type.as_str(),
+                    "SATA" | "NVMe" | "ATA" | "SCSI" | "SAS"
+                ) && !self
+                    .known_internal_disks
+                    .iter()
+                    .any(|(idx, _)| *idx == d.index)
                 {
                     self.known_internal_disks.push((d.index, d.model.clone()));
                 }
@@ -344,41 +349,45 @@ impl StorageProvider for WindowsStorageProvider {
                 let pred_id = storage_sensors::disk_predict_failure_id(disk.index);
                 let pred_name =
                     format!("Disk {} ({}) SMART Predict Failure", disk.index, disk.model);
-                sensors.push(match (disk.health.predict_failure, &disk.health.predict_failure_status) {
-                    (Some(flag), ReadingStatus::Ok) => SensorReading::ok(
-                        pred_id,
-                        pred_name,
-                        HardwareCategory::Storage,
-                        SensorValue::Bool(flag),
-                        SensorUnit::Unitless,
-                        DataSource::StorageIoctl,
-                    ),
-                    (_, status) => status_to_reading(
-                        pred_id,
-                        pred_name,
-                        SensorUnit::Unitless,
-                        status,
-                    ),
-                });
+                sensors.push(
+                    match (
+                        disk.health.predict_failure,
+                        &disk.health.predict_failure_status,
+                    ) {
+                        (Some(flag), ReadingStatus::Ok) => SensorReading::ok(
+                            pred_id,
+                            pred_name,
+                            HardwareCategory::Storage,
+                            SensorValue::Bool(flag),
+                            SensorUnit::Unitless,
+                            DataSource::StorageIoctl,
+                        ),
+                        (_, status) => {
+                            status_to_reading(pred_id, pred_name, SensorUnit::Unitless, status)
+                        }
+                    },
+                );
 
                 let temp_id = storage_sensors::disk_temperature_id(disk.index);
                 let temp_name = format!("Disk {} ({}) Temperature", disk.index, disk.model);
-                sensors.push(match (disk.health.temperature_celsius, &disk.health.temperature_status) {
-                    (Some(temp), ReadingStatus::Ok) => SensorReading::ok(
-                        temp_id,
-                        temp_name,
-                        HardwareCategory::Storage,
-                        SensorValue::Float(temp),
-                        SensorUnit::Celsius,
-                        DataSource::StorageIoctl,
-                    ),
-                    (_, status) => status_to_reading(
-                        temp_id,
-                        temp_name,
-                        SensorUnit::Celsius,
-                        status,
-                    ),
-                });
+                sensors.push(
+                    match (
+                        disk.health.temperature_celsius,
+                        &disk.health.temperature_status,
+                    ) {
+                        (Some(temp), ReadingStatus::Ok) => SensorReading::ok(
+                            temp_id,
+                            temp_name,
+                            HardwareCategory::Storage,
+                            SensorValue::Float(temp),
+                            SensorUnit::Celsius,
+                            DataSource::StorageIoctl,
+                        ),
+                        (_, status) => {
+                            status_to_reading(temp_id, temp_name, SensorUnit::Celsius, status)
+                        }
+                    },
+                );
 
                 if let Some(nvme) = &disk.health.nvme_health {
                     sensors.push(SensorReading::ok(
@@ -595,8 +604,8 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> Vec<PhysicalDiskInfo> {
         };
         consecutive_missing = 0;
 
-        let (vendor, model, firmware, serial, bus_type) =
-            query_device_descriptor(&handle).unwrap_or_else(|| {
+        let (vendor, model, firmware, serial, bus_type) = query_device_descriptor(&handle)
+            .unwrap_or_else(|| {
                 (
                     None,
                     format!("PhysicalDrive{index}"),
@@ -700,7 +709,11 @@ pub(crate) fn parse_storage_device_descriptor(
     }
 
     // SAFETY: Buffer length was verified to be at least `size_of::<STORAGE_DEVICE_DESCRIPTOR>()`.
-    let desc = unsafe { buf.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>().read_unaligned() };
+    let desc = unsafe {
+        buf.as_ptr()
+            .cast::<STORAGE_DEVICE_DESCRIPTOR>()
+            .read_unaligned()
+    };
 
     let vendor = extract_cstr_at(buf, desc.VendorIdOffset as usize);
     let product = extract_cstr_at(buf, desc.ProductIdOffset as usize);
@@ -784,9 +797,13 @@ fn status_to_reading(
     status: &ReadingStatus,
 ) -> SensorReading {
     match status {
-        ReadingStatus::AccessDenied => {
-            SensorReading::access_denied(id, name, HardwareCategory::Storage, unit, DataSource::StorageIoctl)
-        }
+        ReadingStatus::AccessDenied => SensorReading::access_denied(
+            id,
+            name,
+            HardwareCategory::Storage,
+            unit,
+            DataSource::StorageIoctl,
+        ),
         ReadingStatus::HardwareNotSupported => SensorReading::hardware_not_supported(
             id,
             name,
@@ -794,9 +811,13 @@ fn status_to_reading(
             unit,
             DataSource::StorageIoctl,
         ),
-        ReadingStatus::Unsupported => {
-            SensorReading::unsupported(id, name, HardwareCategory::Storage, unit, DataSource::StorageIoctl)
-        }
+        ReadingStatus::Unsupported => SensorReading::unsupported(
+            id,
+            name,
+            HardwareCategory::Storage,
+            unit,
+            DataSource::StorageIoctl,
+        ),
         ReadingStatus::InitializationFailed(msg) => SensorReading::initialization_failed(
             id,
             name,
@@ -813,9 +834,13 @@ fn status_to_reading(
             DataSource::StorageIoctl,
             msg.clone(),
         ),
-        ReadingStatus::Unavailable | ReadingStatus::Ok => {
-            SensorReading::unavailable(id, name, HardwareCategory::Storage, unit, DataSource::StorageIoctl)
-        }
+        ReadingStatus::Unavailable | ReadingStatus::Ok => SensorReading::unavailable(
+            id,
+            name,
+            HardwareCategory::Storage,
+            unit,
+            DataSource::StorageIoctl,
+        ),
     }
 }
 
@@ -957,6 +982,9 @@ pub(crate) fn parse_nvme_smart_log(buf: &[u8]) -> Option<NvmeHealthInfo> {
         .then(|| f64::from(kelvin) - 273.15);
     let available_spare_percent = buf[3];
     let available_spare_threshold_percent = buf[4];
+    if available_spare_percent > 100 || available_spare_threshold_percent > 100 {
+        return None;
+    }
     let percentage_used = buf[5];
     let mut media_err_bytes = [0u8; 16];
     media_err_bytes.copy_from_slice(&buf[160..176]);
@@ -1039,11 +1067,12 @@ fn probe_nvme_health(handle: &OwnedWinHandle) -> Option<NvmeHealthInfo> {
     let data_start = core::mem::offset_of!(STORAGE_PROTOCOL_DATA_DESCRIPTOR, ProtocolSpecificData)
         + desc.ProtocolSpecificData.ProtocolDataOffset as usize;
     let data_len = desc.ProtocolSpecificData.ProtocolDataLength as usize;
-    if data_len == 0 || data_start + data_len > buf.len() {
+    let data_end = data_start.checked_add(data_len)?;
+    if data_len == 0 || data_end > buf.len() {
         return None;
     }
 
-    parse_nvme_smart_log(&buf[data_start..data_start + data_len])
+    parse_nvme_smart_log(&buf[data_start..data_end])
 }
 
 fn query_storage_temperature(handle: &OwnedWinHandle) -> Result<Option<f64>, u32> {

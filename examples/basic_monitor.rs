@@ -13,7 +13,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let snapshot = monitor.read_all()?;
 
-    println!("CPU: {} ({} cores / {} threads)",
+    println!(
+        "CPU: {} ({} cores / {} threads)",
         snapshot.cpu.info.name,
         snapshot.cpu.info.physical_cores,
         snapshot.cpu.info.logical_processors

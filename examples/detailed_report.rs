@@ -21,10 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     thread::sleep(Duration::from_millis(500));
     let snap = monitor.read_all()?;
 
-    println!(
-        "=== SYSTEM (Freshness: {:?}) ===",
-        snap.freshness
-    );
+    println!("=== SYSTEM (Freshness: {:?}) ===", snap.freshness);
     println!(
         "OS: {} {} (Build {}, {})",
         snap.system.os.name,
@@ -36,10 +33,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Uptime: {} s", snap.system.uptime_seconds);
     println!(
         "Board: {} / {} (BIOS: {} {})",
-        snap.system.hardware.baseboard_manufacturer.as_deref().unwrap_or("N/A"),
-        snap.system.hardware.baseboard_product.as_deref().unwrap_or("N/A"),
+        snap.system
+            .hardware
+            .baseboard_manufacturer
+            .as_deref()
+            .unwrap_or("N/A"),
+        snap.system
+            .hardware
+            .baseboard_product
+            .as_deref()
+            .unwrap_or("N/A"),
         snap.system.hardware.bios_vendor.as_deref().unwrap_or("N/A"),
-        snap.system.hardware.bios_version.as_deref().unwrap_or("N/A"),
+        snap.system
+            .hardware
+            .bios_version
+            .as_deref()
+            .unwrap_or("N/A"),
     );
 
     println!("\n=== CPU ===");
@@ -89,15 +98,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "Kernel Breakdown (RAMMap): Nonpaged {} | Paged {} | SystemCache {} | Handles: {:?} | Threads: {:?}",
-        snap.memory
-            .kernel_nonpaged_bytes
-            .map_or_else(|| "N/A".to_owned(), |b| format!("{:.1} MiB", b as f64 / MIB)),
-        snap.memory
-            .kernel_paged_bytes
-            .map_or_else(|| "N/A".to_owned(), |b| format!("{:.1} MiB", b as f64 / MIB)),
-        snap.memory
-            .system_cache_bytes
-            .map_or_else(|| "N/A".to_owned(), |b| format!("{:.1} MiB", b as f64 / MIB)),
+        snap.memory.kernel_nonpaged_bytes.map_or_else(
+            || "N/A".to_owned(),
+            |b| format!("{:.1} MiB", b as f64 / MIB)
+        ),
+        snap.memory.kernel_paged_bytes.map_or_else(
+            || "N/A".to_owned(),
+            |b| format!("{:.1} MiB", b as f64 / MIB)
+        ),
+        snap.memory.system_cache_bytes.map_or_else(
+            || "N/A".to_owned(),
+            |b| format!("{:.1} MiB", b as f64 / MIB)
+        ),
         snap.memory.handle_count,
         snap.memory.thread_count
     );
@@ -123,22 +135,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         println!(
             "  Global Dedicated VRAM: {} / {:.0} MiB",
-            gpu.dedicated_vram_used_bytes
-                .map_or_else(|| "Unavailable".to_owned(), |v| format!("{:.0} MiB", v as f64 / MIB)),
+            gpu.dedicated_vram_used_bytes.map_or_else(
+                || "Unavailable".to_owned(),
+                |v| format!("{:.0} MiB", v as f64 / MIB)
+            ),
             gpu.dedicated_vram_total_bytes as f64 / MIB
         );
         println!(
             "  Global Shared Memory: {} / {:.0} MiB",
-            gpu.shared_memory_used_bytes
-                .map_or_else(|| "Unavailable".to_owned(), |v| format!("{:.0} MiB", v as f64 / MIB)),
+            gpu.shared_memory_used_bytes.map_or_else(
+                || "Unavailable".to_owned(),
+                |v| format!("{:.0} MiB", v as f64 / MIB)
+            ),
             gpu.shared_memory_total_bytes as f64 / MIB
         );
         println!(
             "  Current-Process VRAM/Shared: {} / {}",
-            gpu.process_dedicated_vram_used_bytes
-                .map_or_else(|| "Unavailable".to_owned(), |v| format!("{:.0} MiB", v as f64 / MIB)),
-            gpu.process_shared_memory_used_bytes
-                .map_or_else(|| "Unavailable".to_owned(), |v| format!("{:.0} MiB", v as f64 / MIB)),
+            gpu.process_dedicated_vram_used_bytes.map_or_else(
+                || "Unavailable".to_owned(),
+                |v| format!("{:.0} MiB", v as f64 / MIB)
+            ),
+            gpu.process_shared_memory_used_bytes.map_or_else(
+                || "Unavailable".to_owned(),
+                |v| format!("{:.0} MiB", v as f64 / MIB)
+            ),
         );
         println!(
             "  Temp: {} | Hotspot: {} | Mem Temp: {} | Fan: {} / {}",
@@ -166,20 +186,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("\n=== STORAGE ===");
     for disk in &snap.storage.physical_disks {
-        let r_mb = disk.read_bytes_per_sec.map_or_else(|| "-".to_owned(), |b| format!("{:.2} MB/s", b as f64 / MIB));
-        let w_mb = disk.write_bytes_per_sec.map_or_else(|| "-".to_owned(), |b| format!("{:.2} MB/s", b as f64 / MIB));
+        let r_mb = disk
+            .read_bytes_per_sec
+            .map_or_else(|| "-".to_owned(), |b| format!("{:.2} MB/s", b as f64 / MIB));
+        let w_mb = disk
+            .write_bytes_per_sec
+            .map_or_else(|| "-".to_owned(), |b| format!("{:.2} MB/s", b as f64 / MIB));
         let iops = match (disk.read_iops, disk.write_iops) {
             (Some(r), Some(w)) => format!("R:{r:.0} W:{w:.0} IOPS"),
             _ => "-".to_owned(),
         };
-        let lat = disk.avg_latency_ms.map_or_else(|| "-".to_owned(), |ms| format!("{ms:.2} ms"));
+        let lat = disk
+            .avg_latency_ms
+            .map_or_else(|| "-".to_owned(), |ms| format!("{ms:.2} ms"));
         println!(
             "Disk {}: {} [{}] — {} (R: {r_mb}, W: {w_mb}, {iops}, Lat: {lat}, Q: {:?}, PredictFailure: {:?} [{}], Temp: {:?} [{}])",
             disk.index,
             disk.model,
             disk.bus_type,
-            disk.capacity_bytes
-                .map_or_else(|| "Unknown size".to_owned(), |b| format!("{:.1} GiB", b as f64 / GIB)),
+            disk.capacity_bytes.map_or_else(
+                || "Unknown size".to_owned(),
+                |b| format!("{:.1} GiB", b as f64 / GIB)
+            ),
             disk.queue_length,
             disk.health.predict_failure,
             disk.health.predict_failure_status,
@@ -214,15 +242,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !iface.is_up {
             continue;
         }
-        let dl = iface
-            .download_bytes_per_sec
-            .map_or_else(|| "-".to_owned(), |b| format!("{:.2} KB/s", b as f64 / 1024.0));
-        let ul = iface
-            .upload_bytes_per_sec
-            .map_or_else(|| "-".to_owned(), |b| format!("{:.2} KB/s", b as f64 / 1024.0));
-        let link = iface
-            .transmit_link_speed_bps
-            .map_or_else(|| "-".to_owned(), |b| format!("{:.0} Mbps", b as f64 / 1_000_000.0));
+        let dl = iface.download_bytes_per_sec.map_or_else(
+            || "-".to_owned(),
+            |b| format!("{:.2} KB/s", b as f64 / 1024.0),
+        );
+        let ul = iface.upload_bytes_per_sec.map_or_else(
+            || "-".to_owned(),
+            |b| format!("{:.2} KB/s", b as f64 / 1024.0),
+        );
+        let link = iface.transmit_link_speed_bps.map_or_else(
+            || "-".to_owned(),
+            |b| format!("{:.0} Mbps", b as f64 / 1_000_000.0),
+        );
         println!(
             "Net [{}] {} ({}) — Link: {link} | DL: {dl} | UL: {ul} | Err: {}/{}",
             iface.interface_type, iface.alias, iface.description, iface.in_errors, iface.out_errors

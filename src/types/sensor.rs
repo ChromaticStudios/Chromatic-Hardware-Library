@@ -169,6 +169,10 @@ pub enum DataSource {
     AmdAdl,
     NvidiaNvml,
     PawnIo,
+    ProcFs,
+    SysFs,
+    Hwmon,
+    Drm,
     Unknown,
 }
 
@@ -187,6 +191,10 @@ impl fmt::Display for DataSource {
             Self::AmdAdl => "AMD ADL",
             Self::NvidiaNvml => "NVIDIA NVML",
             Self::PawnIo => "PawnIO",
+            Self::ProcFs => "/proc",
+            Self::SysFs => "/sys",
+            Self::Hwmon => "Linux hwmon",
+            Self::Drm => "Linux DRM",
             Self::Unknown => "Unknown",
         };
         f.write_str(label)

@@ -53,7 +53,10 @@ unsafe impl Send for WindowsGpuProvider {}
 
 impl WindowsGpuProvider {
     /// Enumerates DXGI adapters, registers WDDM PDH GPU counters, and initializes optional vendor backends.
-    pub fn new(include_software_gpus: bool, enable_vendor_telemetry: bool) -> Result<Self, ChlError> {
+    pub fn new(
+        include_software_gpus: bool,
+        enable_vendor_telemetry: bool,
+    ) -> Result<Self, ChlError> {
         let adapters = enumerate_dxgi_adapters(include_software_gpus)?;
 
         let (pdh, dedicated_counter, shared_counter, engine_counter) = match PdhQuery::open() {
@@ -132,7 +135,8 @@ impl GpuProvider for WindowsGpuProvider {
             {
                 engine_rate_ready = true;
                 for item in items {
-                    if let Some((luid, eng_type)) = parse_pdh_gpu_engine_instance(&item.instance_name)
+                    if let Some((luid, eng_type)) =
+                        parse_pdh_gpu_engine_instance(&item.instance_name)
                     {
                         let entry = pdh_engines
                             .entry(luid)
@@ -244,7 +248,10 @@ impl GpuProvider for WindowsGpuProvider {
             let (utilization_percent, util_source) = match pdh_utilization {
                 Some(v) => (Some(v), DataSource::Pdh),
                 None => match vendor.as_ref().and_then(|v| v.utilization_percent) {
-                    Some(v) => (Some(v), vendor.as_ref().map_or(DataSource::Unknown, |x| x.source)),
+                    Some(v) => (
+                        Some(v),
+                        vendor.as_ref().map_or(DataSource::Unknown, |x| x.source),
+                    ),
                     None => (None, DataSource::Pdh),
                 },
             };
@@ -419,16 +426,55 @@ impl GpuProvider for WindowsGpuProvider {
                 )
             } else {
                 for (id, label, unit) in [
-                    (gpu_sensors::temperature_id(index), format!("GPU {index} Temperature"), SensorUnit::Celsius),
-                    (gpu_sensors::hotspot_temperature_id(index), format!("GPU {index} Hotspot Temperature"), SensorUnit::Celsius),
-                    (gpu_sensors::memory_temperature_id(index), format!("GPU {index} Memory Temperature"), SensorUnit::Celsius),
-                    (gpu_sensors::fan_rpm_id(index), format!("GPU {index} Fan Speed"), SensorUnit::Rpm),
-                    (gpu_sensors::fan_percent_id(index), format!("GPU {index} Fan Duty"), SensorUnit::Percent),
-                    (gpu_sensors::core_clock_id(index), format!("GPU {index} Core Clock"), SensorUnit::Megahertz),
-                    (gpu_sensors::memory_clock_id(index), format!("GPU {index} Memory Clock"), SensorUnit::Megahertz),
-                    (gpu_sensors::power_id(index), format!("GPU {index} Power Draw"), SensorUnit::Watts),
+                    (
+                        gpu_sensors::temperature_id(index),
+                        format!("GPU {index} Temperature"),
+                        SensorUnit::Celsius,
+                    ),
+                    (
+                        gpu_sensors::hotspot_temperature_id(index),
+                        format!("GPU {index} Hotspot Temperature"),
+                        SensorUnit::Celsius,
+                    ),
+                    (
+                        gpu_sensors::memory_temperature_id(index),
+                        format!("GPU {index} Memory Temperature"),
+                        SensorUnit::Celsius,
+                    ),
+                    (
+                        gpu_sensors::fan_rpm_id(index),
+                        format!("GPU {index} Fan Speed"),
+                        SensorUnit::Rpm,
+                    ),
+                    (
+                        gpu_sensors::fan_percent_id(index),
+                        format!("GPU {index} Fan Duty"),
+                        SensorUnit::Percent,
+                    ),
+                    (
+                        gpu_sensors::core_clock_id(index),
+                        format!("GPU {index} Core Clock"),
+                        SensorUnit::Megahertz,
+                    ),
+                    (
+                        gpu_sensors::memory_clock_id(index),
+                        format!("GPU {index} Memory Clock"),
+                        SensorUnit::Megahertz,
+                    ),
+                    (
+                        gpu_sensors::power_id(index),
+                        format!("GPU {index} Power Draw"),
+                        SensorUnit::Watts,
+                    ),
                 ] {
-                    sensors.push(vendor_float_sensor(id, label, None, &fallback_status, unit, v_src));
+                    sensors.push(vendor_float_sensor(
+                        id,
+                        label,
+                        None,
+                        &fallback_status,
+                        unit,
+                        v_src,
+                    ));
                 }
                 (None, None, None, None, None, None, None, None)
             };
@@ -486,9 +532,10 @@ impl GpuProvider for WindowsGpuProvider {
 
         let mut by_key: HashMap<(u32, u64), u64> = HashMap::new();
         for item in items {
-            if let (Some(pid), Some(luid)) =
-                (parse_pdh_pid(&item.instance_name), parse_pdh_luid(&item.instance_name))
-            {
+            if let (Some(pid), Some(luid)) = (
+                parse_pdh_pid(&item.instance_name),
+                parse_pdh_luid(&item.instance_name),
+            ) {
                 let bytes = item.value.max(0.0) as u64;
                 if bytes > 0 {
                     *by_key.entry((pid, luid)).or_insert(0) += bytes;
@@ -518,9 +565,14 @@ fn vendor_float_sensor(
     source: DataSource,
 ) -> SensorReading {
     match (val, status) {
-        (Some(v), ReadingStatus::Ok) => {
-            SensorReading::ok(id, name, HardwareCategory::Gpu, SensorValue::Float(v), unit, source)
-        }
+        (Some(v), ReadingStatus::Ok) => SensorReading::ok(
+            id,
+            name,
+            HardwareCategory::Gpu,
+            SensorValue::Float(v),
+            unit,
+            source,
+        ),
         (_, ReadingStatus::Unsupported) => {
             SensorReading::unsupported(id, name, HardwareCategory::Gpu, unit, source)
         }
@@ -530,9 +582,14 @@ fn vendor_float_sensor(
         (_, ReadingStatus::HardwareNotSupported) => {
             SensorReading::hardware_not_supported(id, name, HardwareCategory::Gpu, unit, source)
         }
-        (_, ReadingStatus::InitializationFailed(msg)) => {
-            SensorReading::initialization_failed(id, name, HardwareCategory::Gpu, unit, source, msg.clone())
-        }
+        (_, ReadingStatus::InitializationFailed(msg)) => SensorReading::initialization_failed(
+            id,
+            name,
+            HardwareCategory::Gpu,
+            unit,
+            source,
+            msg.clone(),
+        ),
         (_, ReadingStatus::QueryFailed(msg)) => {
             SensorReading::query_failed(id, name, HardwareCategory::Gpu, unit, source, msg.clone())
         }
@@ -563,8 +620,8 @@ fn vendor_u32_sensor(
 
 fn enumerate_dxgi_adapters(include_software: bool) -> Result<Vec<StaticAdapter>, ChlError> {
     // SAFETY: `CreateDXGIFactory1` creates a standard user-mode DXGI factory interface.
-    let factory: IDXGIFactory1 =
-        unsafe { CreateDXGIFactory1() }.map_err(|e| ChlError::InitializationFailed(format!("CreateDXGIFactory1 failed: {e}")))?;
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }
+        .map_err(|e| ChlError::InitializationFailed(format!("CreateDXGIFactory1 failed: {e}")))?;
 
     let mut adapters = Vec::new();
     let mut seen_luids = HashSet::new();
@@ -590,8 +647,8 @@ fn enumerate_dxgi_adapters(include_software: bool) -> Result<Vec<StaticAdapter>,
         }
 
         let name = crate::providers::windows::utf16_z_to_string(&desc.Description);
-        let luid = ((desc.AdapterLuid.HighPart as u32 as u64) << 32)
-            | u64::from(desc.AdapterLuid.LowPart);
+        let luid =
+            ((desc.AdapterLuid.HighPart as u32 as u64) << 32) | u64::from(desc.AdapterLuid.LowPart);
         if !seen_luids.insert(luid) {
             continue;
         }
@@ -618,10 +675,9 @@ fn query_dxgi_vram(adapter: &IDXGIAdapter1) -> (Option<u64>, Option<u64>) {
 
     let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
     // SAFETY: `local` is an initialized out-struct for node 0 local video memory.
-    let local_ok = unsafe {
-        adapter3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local)
-    }
-    .is_ok();
+    let local_ok =
+        unsafe { adapter3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local) }
+            .is_ok();
 
     let mut non_local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
     // SAFETY: `non_local` is an initialized out-struct for node 0 non-local shared memory.

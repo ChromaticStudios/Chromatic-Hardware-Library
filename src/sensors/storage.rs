@@ -81,7 +81,13 @@ pub fn normalize_mount_key(mount_point: &str) -> String {
     } else {
         trimmed
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
             .collect()
     }
 }
@@ -107,5 +113,8 @@ pub fn volume_used_id(mount_point: &str) -> String {
 /// Formats a logical volume utilization percentage sensor ID.
 #[must_use]
 pub fn volume_utilization_id(mount_point: &str) -> String {
-    format!("storage.volume.{}.utilization", normalize_mount_key(mount_point))
+    format!(
+        "storage.volume.{}.utilization",
+        normalize_mount_key(mount_point)
+    )
 }

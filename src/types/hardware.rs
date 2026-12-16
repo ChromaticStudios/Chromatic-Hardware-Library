@@ -519,3 +519,11 @@ pub struct HardwareSnapshot {
     /// Flattened list of all sensor readings across every category.
     pub sensors: Vec<SensorReading>,
 }
+
+impl HardwareSnapshot {
+    /// Looks up a sensor reading by its stable dot-separated identifier (e.g., `"cpu.utilization.total"`).
+    #[must_use]
+    pub fn sensor(&self, id: &str) -> Option<&SensorReading> {
+        self.sensors.iter().find(|s| s.id.as_str() == id)
+    }
+}

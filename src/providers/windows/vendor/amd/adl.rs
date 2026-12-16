@@ -33,15 +33,24 @@ const PMLOG_BOARD_POWER: usize = 73;
 type AdlContextHandle = *mut c_void;
 type AdlMallocCallback = unsafe extern "C" fn(size: c_int) -> *mut c_void;
 
-type Adl2MainControlCreateFn =
-    unsafe extern "C" fn(callback: AdlMallocCallback, i_enum_connected_adapters: c_int, context: *mut AdlContextHandle) -> c_int;
+type Adl2MainControlCreateFn = unsafe extern "C" fn(
+    callback: AdlMallocCallback,
+    i_enum_connected_adapters: c_int,
+    context: *mut AdlContextHandle,
+) -> c_int;
 type Adl2MainControlDestroyFn = unsafe extern "C" fn(context: AdlContextHandle) -> c_int;
 type Adl2AdapterNumberOfAdaptersGetFn =
     unsafe extern "C" fn(context: AdlContextHandle, num_adapters: *mut c_int) -> c_int;
-type Adl2AdapterAdapterInfoGetFn =
-    unsafe extern "C" fn(context: AdlContextHandle, info: *mut AdlAdapterInfo, i_input_size: c_int) -> c_int;
-type Adl2NewQueryPmLogDataGetFn =
-    unsafe extern "C" fn(context: AdlContextHandle, i_adapter_index: c_int, lp_data_output: *mut AdlPmLogDataOutput) -> c_int;
+type Adl2AdapterAdapterInfoGetFn = unsafe extern "C" fn(
+    context: AdlContextHandle,
+    info: *mut AdlAdapterInfo,
+    i_input_size: c_int,
+) -> c_int;
+type Adl2NewQueryPmLogDataGetFn = unsafe extern "C" fn(
+    context: AdlContextHandle,
+    i_adapter_index: c_int,
+    lp_data_output: *mut AdlPmLogDataOutput,
+) -> c_int;
 type Adl2OverdriveNTemperatureGetFn = unsafe extern "C" fn(
     context: AdlContextHandle,
     i_adapter_index: c_int,
@@ -398,7 +407,11 @@ impl AdlSession {
                 continue;
             }
             // ADL enumerates one entry per display output on the same physical GPU; deduplicate by PCI BDF.
-            let bdf = (info.i_bus_number, info.i_device_number, info.i_function_number);
+            let bdf = (
+                info.i_bus_number,
+                info.i_device_number,
+                info.i_function_number,
+            );
             if !seen_bdf.insert(bdf) {
                 continue;
             }
@@ -407,12 +420,8 @@ impl AdlSession {
             let device_id = parse_pci_device_id(&c_buf_to_string(&info.str_pnp_string))
                 .or_else(|| parse_pci_device_id(&c_buf_to_string(&info.str_udid)));
 
-            let mut entry = VendorGpuTelemetry::empty(
-                AMD_PCI_VENDOR_ID,
-                device_id,
-                name,
-                DataSource::AmdAdl,
-            );
+            let mut entry =
+                VendorGpuTelemetry::empty(AMD_PCI_VENDOR_ID, device_id, name, DataSource::AmdAdl);
 
             self.populate_adapter_telemetry(info.i_adapter_index, &mut entry);
             results.push(entry);
@@ -531,7 +540,8 @@ impl AdlSession {
                     out.memory_clock_mhz = Some(od_clock_10khz_to_mhz(perf.i_memory_clock));
                     out.memory_clock_status = ReadingStatus::Ok;
                 }
-                if out.utilization_percent.is_none() && (0..=100).contains(&perf.i_gpu_activity_percent)
+                if out.utilization_percent.is_none()
+                    && (0..=100).contains(&perf.i_gpu_activity_percent)
                 {
                     out.utilization_percent = Some(f64::from(perf.i_gpu_activity_percent));
                 }
@@ -544,8 +554,7 @@ impl AdlSession {
             let mut q8_watts: c_int = 0;
             // Power type 0 = total GPU power in Q8.8 fixed point (1/256 W).
             // SAFETY: `q8_watts` is a valid writable `c_int`.
-            if unsafe { power_fn(self.context, idx, 0, &mut q8_watts) } == ADL_OK && q8_watts >= 0
-            {
+            if unsafe { power_fn(self.context, idx, 0, &mut q8_watts) } == ADL_OK && q8_watts >= 0 {
                 out.power_watts = Some(q8_to_watts(q8_watts));
                 out.power_status = ReadingStatus::Ok;
             }
@@ -657,7 +666,9 @@ mod tests {
         };
         let pending_after_open = pending_adl_allocations();
         for _ in 0..1000 {
-            let _ = session.read_adapters().expect("ADL read_adapters should succeed");
+            let _ = session
+                .read_adapters()
+                .expect("ADL read_adapters should succeed");
         }
         assert_eq!(
             pending_adl_allocations(),

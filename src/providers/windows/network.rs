@@ -1,6 +1,6 @@
 //! Windows native network interface provider using IP Helper API (`GetIfTable2`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use windows::Win32::Foundation::NO_ERROR;
@@ -14,8 +14,8 @@ use crate::providers::NetworkProvider;
 use crate::providers::windows::utf16_z_to_string;
 use crate::sensors::network as net_sensors;
 use crate::types::{
-    DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkSnapshot, SensorReading,
-    SensorUnit, SensorValue,
+    DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkSnapshot, SensorReading, SensorUnit,
+    SensorValue,
 };
 
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
@@ -119,6 +119,7 @@ impl NetworkProvider for WindowsNetworkProvider {
         let mut total_rx_bps: u64 = 0;
         let mut total_tx_bps: u64 = 0;
         let mut any_delta = false;
+        let mut seen_up_luids = HashSet::with_capacity(rows.len());
 
         for row in rows {
             if row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL {
@@ -141,26 +142,33 @@ impl NetworkProvider for WindowsNetworkProvider {
             let packets_received = row.InUcastPkts.saturating_add(row.InNUcastPkts);
             let packets_sent = row.OutUcastPkts.saturating_add(row.OutNUcastPkts);
 
-            let (dl_bps, ul_bps) = if let Some(prev) = self.prev.get(&luid) {
-                let elapsed = now.duration_since(prev.at).as_secs_f64();
-                let dl = compute_throughput_delta(prev.in_octets, bytes_received, elapsed);
-                let ul = compute_throughput_delta(prev.out_octets, bytes_sent, elapsed);
-                if dl.is_some() || ul.is_some() {
-                    any_delta = true;
-                }
-                (dl, ul)
+            let (dl_bps, ul_bps) = if is_up {
+                seen_up_luids.insert(luid);
+                let rates = if let Some(prev) = self.prev.get(&luid) {
+                    let elapsed = now.duration_since(prev.at).as_secs_f64();
+                    let dl = compute_throughput_delta(prev.in_octets, bytes_received, elapsed);
+                    let ul = compute_throughput_delta(prev.out_octets, bytes_sent, elapsed);
+                    if dl.is_some() || ul.is_some() {
+                        any_delta = true;
+                    }
+                    (dl, ul)
+                } else {
+                    (None, None)
+                };
+                self.prev.insert(
+                    luid,
+                    PrevNetCounters {
+                        in_octets: bytes_received,
+                        out_octets: bytes_sent,
+                        at: now,
+                    },
+                );
+                rates
             } else {
+                // Drop counters while interface is Down so reconnects start with a clean baseline.
+                self.prev.remove(&luid);
                 (None, None)
             };
-
-            self.prev.insert(
-                luid,
-                PrevNetCounters {
-                    in_octets: bytes_received,
-                    out_octets: bytes_sent,
-                    at: now,
-                },
-            );
 
             if is_up {
                 if let Some(dl) = dl_bps {
@@ -243,6 +251,9 @@ impl NetworkProvider for WindowsNetworkProvider {
                 upload_bytes_per_sec: ul_bps,
             });
         }
+
+        // Prevent unbounded map growth when virtual or hotplug interfaces disappear.
+        self.prev.retain(|luid, _| seen_up_luids.contains(luid));
 
         let (total_download_bytes_per_sec, total_upload_bytes_per_sec) = if any_delta {
             sensors.push(SensorReading::ok(

@@ -7,6 +7,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 | Document | Scope |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Crate layout, provider traits, partial failure isolation, sensor model |
+| [LINUX_SUPPORT.md](LINUX_SUPPORT.md) | Linux `/proc`, `/sys`, `hwmon`, DRM, network, and battery coverage (`v0.4.0-beta.1`) |
 | [PHASE1_API_ANALYSIS.md](PHASE1_API_ANALYSIS.md) | Windows 10/11 user-mode API matrix, quirks, and Phase 1 boundaries |
 | [PHASE1_FINAL_AUDIT.md](PHASE1_FINAL_AUDIT.md) | Final Phase 1 technical audit, fixes, and Win32/IOCTL safety review |
 | [PHASE2_COMPATIBILITY.md](PHASE2_COMPATIBILITY.md) | AMD ADLX/ADL2 & NVIDIA NVML compatibility and Cargo dependency audit |
@@ -17,8 +18,8 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 
 ## Branches & Versions
 
-- **`stable` (`v0.2.0`)**: Strictly user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel access, `0` C/C++).
-- **`beta` (`v0.3.0-beta.5`)**: Adds `DataFreshness` & `MonitorMetrics` (`p50`/`p95`/`p99`), native `NetworkSnapshot` (`GetIfTable2`), NVMe SMART/Health log + disk IOPS/latency/queue length, evidence-graded `HardwareAlert`s, RAMMap kernel pool breakdown, battery telemetry, 30 s/5 s storage topology & health caching, 1 ms micro-cache, release LTO tuning, and opt-in `experimental-pawnio`.
+- **`stable` (`v0.3.0`)**: 100% pure user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel access, `0` C/C++).
+- **`beta` (`v0.4.0-beta.1`)**: Adds Stage 1 native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), synced `v0.3.0` audit fixes, plus opt-in `experimental-pawnio` on Windows.
 
 ---
 

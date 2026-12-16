@@ -25,8 +25,8 @@ use crate::providers::SystemProvider;
 use crate::providers::windows::{OwnedWinHandle, utf16_z_to_string};
 use crate::sensors::system as sys_sensors;
 use crate::types::{
-    BatteryInfo, DataSource, HardwareCategory, HardwareIdentity, OsInfo, ProcessInfo, SensorReading,
-    SensorUnit, SensorValue, SystemSnapshot,
+    BatteryInfo, DataSource, HardwareCategory, HardwareIdentity, OsInfo, ProcessInfo,
+    SensorReading, SensorUnit, SensorValue, SystemSnapshot,
 };
 
 /// Native Windows system information provider.
@@ -112,9 +112,10 @@ impl SystemProvider for WindowsSystemProvider {
 
 fn query_os_info() -> OsInfo {
     let subkey = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-    let raw_product = read_reg_sz(subkey, w!("ProductName")).unwrap_or_else(|| "Windows".to_owned());
-    let display_version = read_reg_sz(subkey, w!("DisplayVersion"))
-        .or_else(|| read_reg_sz(subkey, w!("ReleaseId")));
+    let raw_product =
+        read_reg_sz(subkey, w!("ProductName")).unwrap_or_else(|| "Windows".to_owned());
+    let display_version =
+        read_reg_sz(subkey, w!("DisplayVersion")).or_else(|| read_reg_sz(subkey, w!("ReleaseId")));
     let current_build =
         read_reg_sz(subkey, w!("CurrentBuildNumber")).unwrap_or_else(|| "0".to_owned());
     let ubr = read_reg_dword(subkey, w!("UBR"));
@@ -173,7 +174,15 @@ fn query_hostname() -> String {
 
     let mut buf = vec![0u16; len as usize];
     // SAFETY: `buf` is allocated to `len` UTF-16 code units.
-    if unsafe { GetComputerNameExW(ComputerNameDnsHostname, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len) }.is_ok() {
+    if unsafe {
+        GetComputerNameExW(
+            ComputerNameDnsHostname,
+            Some(windows::core::PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    }
+    .is_ok()
+    {
         let name = utf16_z_to_string(&buf);
         if !name.is_empty() {
             return name;
@@ -404,7 +413,8 @@ fn query_battery_info() -> BatteryInfo {
         1 => Some(true),
         _ => None,
     };
-    let charge_percent = (has_battery && sps.BatteryLifePercent <= 100).then_some(sps.BatteryLifePercent);
+    let charge_percent =
+        (has_battery && sps.BatteryLifePercent <= 100).then_some(sps.BatteryLifePercent);
     let is_charging = has_battery && (sps.BatteryFlag & 8) != 0;
     let remaining_seconds =
         (has_battery && sps.BatteryLifeTime != u32::MAX).then_some(sps.BatteryLifeTime);

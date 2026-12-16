@@ -9,7 +9,8 @@ use chromatic_hardware::{HardwareMonitor, MonitorConfig, ReadingStatus};
 
 #[test]
 fn monitor_initializes_and_reads_live_hardware_without_admin() {
-    let mut monitor = HardwareMonitor::new().expect("HardwareMonitor::new should succeed on Windows");
+    let mut monitor =
+        HardwareMonitor::new().expect("HardwareMonitor::new should succeed on Windows");
 
     let first = monitor.read_all().expect("initial read_all should succeed");
 
@@ -77,8 +78,9 @@ fn monitor_initializes_and_reads_live_hardware_without_admin() {
 
 #[test]
 fn process_enumeration_includes_current_process() {
-    let mut monitor = HardwareMonitor::with_config(MonitorConfig::new().with_include_processes(false))
-        .expect("monitor init should succeed");
+    let mut monitor =
+        HardwareMonitor::with_config(MonitorConfig::new().with_include_processes(false))
+            .expect("monitor init should succeed");
     let procs = monitor.processes().expect("processes() should succeed");
     assert!(!procs.is_empty());
 

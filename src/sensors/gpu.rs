@@ -118,12 +118,8 @@ pub fn bytes_reading(
             SensorUnit::Bytes,
             source,
         ),
-        None => SensorReading::unavailable(
-            id,
-            name,
-            HardwareCategory::Gpu,
-            SensorUnit::Bytes,
-            source,
-        ),
+        None => {
+            SensorReading::unavailable(id, name, HardwareCategory::Gpu, SensorUnit::Bytes, source)
+        }
     }
 }

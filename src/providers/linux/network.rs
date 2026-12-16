@@ -1,0 +1,188 @@
+//! Linux network interface provider using `/sys/class/net` and `/proc/net/dev`.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::time::Instant;
+
+use crate::error::ChlError;
+use crate::providers::NetworkProvider;
+use crate::providers::linux::parsers::{compute_rate_delta, parse_proc_net_dev};
+use crate::providers::linux::read_trimmed;
+use crate::sensors::network as net_sensors;
+use crate::types::{
+    DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkSnapshot, SensorReading, SensorUnit,
+    SensorValue,
+};
+
+#[derive(Debug, Clone, Copy)]
+struct PrevNetBytes {
+    rx_bytes: u64,
+    tx_bytes: u64,
+    at: Instant,
+}
+
+/// Native Linux network provider using `/proc/net/dev` and `/sys/class/net/*`.
+pub struct LinuxNetworkProvider {
+    enabled: bool,
+    prev: HashMap<String, PrevNetBytes>,
+}
+
+impl LinuxNetworkProvider {
+    #[must_use]
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            prev: HashMap::new(),
+        }
+    }
+}
+
+impl NetworkProvider for LinuxNetworkProvider {
+    fn read(&mut self) -> Result<NetworkSnapshot, ChlError> {
+        if !self.enabled {
+            return Ok(NetworkSnapshot::default());
+        }
+
+        let content = fs::read_to_string("/proc/net/dev").unwrap_or_default();
+        let entries = parse_proc_net_dev(&content);
+        let now = Instant::now();
+
+        let mut interfaces = Vec::with_capacity(entries.len());
+        let mut sensors = Vec::new();
+        let mut seen_up = HashSet::new();
+        let mut total_rx_bps: u64 = 0;
+        let mut total_tx_bps: u64 = 0;
+        let mut any_delta = false;
+
+        for e in entries {
+            if e.name == "lo" {
+                continue;
+            }
+            let sys_dir = Path::new("/sys/class/net").join(&e.name);
+            let luid = read_trimmed(&sys_dir.join("ifindex"))
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            let is_up = read_trimmed(&sys_dir.join("operstate"))
+                .map(|s| s.eq_ignore_ascii_case("up"))
+                .unwrap_or(false);
+            let link_speed_bps = read_trimmed(&sys_dir.join("speed"))
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|&mbps| mbps > 0)
+                .map(|mbps| (mbps as u64).saturating_mul(1_000_000));
+            let is_wifi = sys_dir.join("wireless").exists();
+            let interface_type = if is_wifi { "Wi-Fi" } else { "Ethernet" }.to_owned();
+
+            let (dl_bps, ul_bps) = if is_up {
+                seen_up.insert(e.name.clone());
+                let rates = if let Some(prev) = self.prev.get(&e.name) {
+                    let elapsed = now.duration_since(prev.at).as_secs_f64();
+                    let dl = compute_rate_delta(prev.rx_bytes, e.rx_bytes, elapsed);
+                    let ul = compute_rate_delta(prev.tx_bytes, e.tx_bytes, elapsed);
+                    if dl.is_some() || ul.is_some() {
+                        any_delta = true;
+                    }
+                    (dl, ul)
+                } else {
+                    (None, None)
+                };
+                self.prev.insert(
+                    e.name.clone(),
+                    PrevNetBytes {
+                        rx_bytes: e.rx_bytes,
+                        tx_bytes: e.tx_bytes,
+                        at: now,
+                    },
+                );
+                rates
+            } else {
+                self.prev.remove(&e.name);
+                (None, None)
+            };
+
+            if is_up {
+                if let Some(dl) = dl_bps {
+                    total_rx_bps = total_rx_bps.saturating_add(dl);
+                    sensors.push(SensorReading::ok(
+                        net_sensors::iface_download_bps_id(luid),
+                        format!("Network {} Download", e.name),
+                        HardwareCategory::Network,
+                        SensorValue::Unsigned(dl),
+                        SensorUnit::BytesPerSecond,
+                        DataSource::ProcFs,
+                    ));
+                }
+                if let Some(ul) = ul_bps {
+                    total_tx_bps = total_tx_bps.saturating_add(ul);
+                    sensors.push(SensorReading::ok(
+                        net_sensors::iface_upload_bps_id(luid),
+                        format!("Network {} Upload", e.name),
+                        HardwareCategory::Network,
+                        SensorValue::Unsigned(ul),
+                        SensorUnit::BytesPerSecond,
+                        DataSource::ProcFs,
+                    ));
+                }
+                if let Some(speed) = link_speed_bps {
+                    sensors.push(SensorReading::ok(
+                        net_sensors::iface_link_speed_id(luid),
+                        format!("Network {} Link Speed", e.name),
+                        HardwareCategory::Network,
+                        SensorValue::Unsigned(speed),
+                        SensorUnit::BitsPerSecond,
+                        DataSource::SysFs,
+                    ));
+                }
+            }
+
+            interfaces.push(NetworkInterfaceInfo {
+                luid,
+                alias: e.name.clone(),
+                description: e.name,
+                interface_type,
+                is_up,
+                transmit_link_speed_bps: link_speed_bps,
+                receive_link_speed_bps: link_speed_bps,
+                bytes_received: e.rx_bytes,
+                bytes_sent: e.tx_bytes,
+                packets_received: e.rx_packets,
+                packets_sent: e.tx_packets,
+                in_errors: e.rx_errs,
+                out_errors: e.tx_errs,
+                download_bytes_per_sec: dl_bps,
+                upload_bytes_per_sec: ul_bps,
+            });
+        }
+
+        self.prev.retain(|name, _| seen_up.contains(name));
+
+        let (total_download_bytes_per_sec, total_upload_bytes_per_sec) = if any_delta {
+            sensors.push(SensorReading::ok(
+                net_sensors::ID_TOTAL_DOWNLOAD_BPS,
+                "Network Total Download",
+                HardwareCategory::Network,
+                SensorValue::Unsigned(total_rx_bps),
+                SensorUnit::BytesPerSecond,
+                DataSource::ProcFs,
+            ));
+            sensors.push(SensorReading::ok(
+                net_sensors::ID_TOTAL_UPLOAD_BPS,
+                "Network Total Upload",
+                HardwareCategory::Network,
+                SensorValue::Unsigned(total_tx_bps),
+                SensorUnit::BytesPerSecond,
+                DataSource::ProcFs,
+            ));
+            (Some(total_rx_bps), Some(total_tx_bps))
+        } else {
+            (None, None)
+        };
+
+        Ok(NetworkSnapshot {
+            interfaces,
+            total_download_bytes_per_sec,
+            total_upload_bytes_per_sec,
+            sensors,
+        })
+    }
+}

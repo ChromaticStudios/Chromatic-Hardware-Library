@@ -1,0 +1,435 @@
+//! Pure-Rust parsers for Linux `/proc` and `/sys` interfaces.
+
+use std::collections::BTreeSet;
+
+use crate::types::BatteryInfo;
+
+/// Raw cumulative CPU jiffy counters from `/proc/stat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CpuTimes {
+    pub total: u64,
+    pub idle: u64,
+}
+
+/// Computes utilization percentage (`0.0..=100.0`) from two `/proc/stat` samples.
+#[must_use]
+pub(crate) fn compute_cpu_utilization(prev: CpuTimes, curr: CpuTimes) -> Option<f64> {
+    if curr.total <= prev.total || curr.idle < prev.idle {
+        return None;
+    }
+    let delta_total = curr.total - prev.total;
+    let delta_idle = curr.idle - prev.idle;
+    if delta_total == 0 {
+        return None;
+    }
+    let busy = delta_total.saturating_sub(delta_idle);
+    let pct = ((busy as f64) / (delta_total as f64)) * 100.0;
+    pct.is_finite().then(|| pct.clamp(0.0, 100.0))
+}
+
+fn parse_stat_cpu_line(fields: &[&str]) -> Option<CpuTimes> {
+    // `/proc/stat`: `cpu  user nice system idle iowait irq softirq steal ...`
+    if fields.len() < 5 {
+        return None;
+    }
+    let mut values = [0u64; 8];
+    let count = (fields.len() - 1).min(values.len());
+    for (i, token) in fields[1..1 + count].iter().enumerate() {
+        values[i] = token.parse::<u64>().ok()?;
+    }
+    let idle = values[3].saturating_add(values[4]); // idle + iowait
+    let total = values[..count].iter().copied().sum();
+    Some(CpuTimes { total, idle })
+}
+
+/// Parses aggregate and per-CPU cumulative counters from `/proc/stat`.
+pub(crate) fn parse_proc_stat(content: &str) -> (Option<CpuTimes>, Vec<CpuTimes>) {
+    let mut total = None;
+    let mut cores = Vec::new();
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let Some(tag) = fields.first().copied() else {
+            continue;
+        };
+        if tag == "cpu" {
+            total = parse_stat_cpu_line(&fields);
+        } else if let Some(suffix) = tag.strip_prefix("cpu")
+            && !suffix.is_empty()
+            && suffix.chars().all(|c| c.is_ascii_digit())
+            && let Some(times) = parse_stat_cpu_line(&fields)
+        {
+            cores.push(times);
+        }
+    }
+    (total, cores)
+}
+
+/// Parsed CPU identification and topology metadata from `/proc/cpuinfo`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LinuxCpuInfo {
+    pub name: String,
+    pub vendor: String,
+    pub physical_cores: u32,
+    pub logical_processors: u32,
+    pub packages: u32,
+    pub per_core_mhz: Vec<u32>,
+}
+
+/// Parses `/proc/cpuinfo` into normalized topology and core frequency fallback.
+pub(crate) fn parse_proc_cpuinfo(content: &str) -> LinuxCpuInfo {
+    let mut name = String::new();
+    let mut vendor = String::new();
+    let mut logical_processors: u32 = 0;
+    let mut packages: BTreeSet<u32> = BTreeSet::new();
+    let mut physical_cores_set: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut per_core_mhz = Vec::new();
+
+    let mut cur_phys_id: Option<u32> = None;
+    let mut cur_core_id: Option<u32> = None;
+    let mut cur_cpu_cores: Option<u32> = None;
+    let mut cur_mhz: Option<u32> = None;
+    let mut in_block = false;
+
+    let flush_block = |in_blk: bool,
+                       phys: Option<u32>,
+                       core: Option<u32>,
+                       mhz: Option<u32>,
+                       pkgs: &mut BTreeSet<u32>,
+                       core_set: &mut BTreeSet<(u32, u32)>,
+                       mhz_vec: &mut Vec<u32>| {
+        if !in_blk {
+            return;
+        }
+        let pid = phys.unwrap_or(0);
+        pkgs.insert(pid);
+        if let Some(cid) = core {
+            core_set.insert((pid, cid));
+        }
+        if let Some(f) = mhz {
+            mhz_vec.push(f);
+        }
+    };
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            flush_block(
+                in_block,
+                cur_phys_id,
+                cur_core_id,
+                cur_mhz,
+                &mut packages,
+                &mut physical_cores_set,
+                &mut per_core_mhz,
+            );
+            in_block = false;
+            cur_phys_id = None;
+            cur_core_id = None;
+            cur_mhz = None;
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+
+        match key {
+            "processor" => {
+                in_block = true;
+                logical_processors = logical_processors.saturating_add(1);
+            }
+            "model name" | "Model" | "Hardware" if name.is_empty() => {
+                name = val.to_owned();
+            }
+            "vendor_id" | "CPU implementer" if vendor.is_empty() => {
+                vendor = val.to_owned();
+            }
+            "physical id" => {
+                cur_phys_id = val.parse::<u32>().ok();
+            }
+            "core id" => {
+                cur_core_id = val.parse::<u32>().ok();
+            }
+            "cpu cores" if cur_cpu_cores.is_none() => {
+                cur_cpu_cores = val.parse::<u32>().ok();
+            }
+            "cpu MHz" => {
+                if let Ok(mhz) = val.parse::<f64>()
+                    && mhz.is_finite()
+                    && mhz > 0.0
+                {
+                    cur_mhz = Some(mhz.round() as u32);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    flush_block(
+        in_block,
+        cur_phys_id,
+        cur_core_id,
+        cur_mhz,
+        &mut packages,
+        &mut physical_cores_set,
+        &mut per_core_mhz,
+    );
+
+    let pkg_count = (packages.len() as u32).max(1);
+    let physical_cores = if !physical_cores_set.is_empty() {
+        physical_cores_set.len() as u32
+    } else if let Some(c) = cur_cpu_cores {
+        c.saturating_mul(pkg_count).max(1)
+    } else {
+        logical_processors.max(1)
+    };
+
+    LinuxCpuInfo {
+        name: if name.is_empty() {
+            "Linux CPU".to_owned()
+        } else {
+            name
+        },
+        vendor: if vendor.is_empty() {
+            "Unknown".to_owned()
+        } else {
+            vendor
+        },
+        physical_cores,
+        logical_processors: logical_processors.max(physical_cores),
+        packages: pkg_count,
+        per_core_mhz,
+    }
+}
+
+/// Parsed byte-scaled fields from `/proc/meminfo`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LinuxMemInfo {
+    pub mem_total_bytes: u64,
+    pub mem_available_bytes: Option<u64>,
+    pub mem_free_bytes: u64,
+    pub buffers_bytes: u64,
+    pub cached_bytes: u64,
+    pub slab_bytes: Option<u64>,
+    pub s_reclaimable_bytes: Option<u64>,
+    pub s_unreclaim_bytes: Option<u64>,
+    pub swap_total_bytes: u64,
+    pub swap_free_bytes: u64,
+    pub commit_limit_bytes: Option<u64>,
+    pub committed_as_bytes: Option<u64>,
+}
+
+/// Parses `/proc/meminfo` entries (`kB` -> bytes).
+pub(crate) fn parse_proc_meminfo(content: &str) -> LinuxMemInfo {
+    let mut out = LinuxMemInfo::default();
+    for line in content.lines() {
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let Some(num_str) = rest.split_whitespace().next() else {
+            continue;
+        };
+        let Ok(kb) = num_str.parse::<u64>() else {
+            continue;
+        };
+        let bytes = kb.saturating_mul(1024);
+        match key.trim() {
+            "MemTotal" => out.mem_total_bytes = bytes,
+            "MemAvailable" => out.mem_available_bytes = Some(bytes),
+            "MemFree" => out.mem_free_bytes = bytes,
+            "Buffers" => out.buffers_bytes = bytes,
+            "Cached" => out.cached_bytes = bytes,
+            "Slab" => out.slab_bytes = Some(bytes),
+            "SReclaimable" => out.s_reclaimable_bytes = Some(bytes),
+            "SUnreclaim" => out.s_unreclaim_bytes = Some(bytes),
+            "SwapTotal" => out.swap_total_bytes = bytes,
+            "SwapFree" => out.swap_free_bytes = bytes,
+            "CommitLimit" => out.commit_limit_bytes = Some(bytes),
+            "Committed_AS" => out.committed_as_bytes = Some(bytes),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Parses integer uptime seconds from `/proc/uptime`.
+pub(crate) fn parse_proc_uptime(content: &str) -> Option<u64> {
+    let first = content.split_whitespace().next()?;
+    let secs = first.parse::<f64>().ok()?;
+    (secs.is_finite() && secs >= 0.0).then_some(secs.floor() as u64)
+}
+
+/// Parses OS name (`PRETTY_NAME` or `NAME`) and optional `VERSION_ID` from `/etc/os-release`.
+pub(crate) fn parse_os_release(content: &str) -> (String, Option<String>) {
+    let mut pretty = None;
+    let mut name = None;
+    let mut version_id = None;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
+        if val.is_empty() {
+            continue;
+        }
+        match k.trim() {
+            "PRETTY_NAME" => pretty = Some(val),
+            "NAME" => name = Some(val),
+            "VERSION_ID" => version_id = Some(val),
+            _ => {}
+        }
+    }
+    let display = pretty.or(name).unwrap_or_else(|| "Linux".to_owned());
+    (display, version_id)
+}
+
+/// Parsed counters for one block device in `/proc/diskstats`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiskStatEntry {
+    pub name: String,
+    pub reads_completed: u64,
+    pub sectors_read: u64,
+    pub writes_completed: u64,
+    pub sectors_written: u64,
+    pub io_in_progress: u64,
+    pub weighted_io_ms: u64,
+}
+
+/// Parses `/proc/diskstats` rows.
+pub(crate) fn parse_proc_diskstats(content: &str) -> Vec<DiskStatEntry> {
+    let mut entries = Vec::new();
+    for line in content.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 14 {
+            continue;
+        }
+        let name = parts[2].to_owned();
+        let Ok(reads_completed) = parts[3].parse::<u64>() else {
+            continue;
+        };
+        let Ok(sectors_read) = parts[5].parse::<u64>() else {
+            continue;
+        };
+        let Ok(writes_completed) = parts[7].parse::<u64>() else {
+            continue;
+        };
+        let Ok(sectors_written) = parts[9].parse::<u64>() else {
+            continue;
+        };
+        let Ok(io_in_progress) = parts[11].parse::<u64>() else {
+            continue;
+        };
+        let Ok(weighted_io_ms) = parts[13].parse::<u64>() else {
+            continue;
+        };
+        entries.push(DiskStatEntry {
+            name,
+            reads_completed,
+            sectors_read,
+            writes_completed,
+            sectors_written,
+            io_in_progress,
+            weighted_io_ms,
+        });
+    }
+    entries
+}
+
+/// Parsed per-interface cumulative counters from `/proc/net/dev`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NetDevEntry {
+    pub name: String,
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub rx_errs: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+    pub tx_errs: u64,
+}
+
+/// Parses `/proc/net/dev` rows (skips the two header lines).
+pub(crate) fn parse_proc_net_dev(content: &str) -> Vec<NetDevEntry> {
+    let mut entries = Vec::new();
+    for line in content.lines() {
+        let Some((iface, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        if fields.len() < 16 {
+            continue;
+        }
+        let Ok(rx_bytes) = fields[0].parse::<u64>() else {
+            continue;
+        };
+        let Ok(rx_packets) = fields[1].parse::<u64>() else {
+            continue;
+        };
+        let Ok(rx_errs) = fields[2].parse::<u64>() else {
+            continue;
+        };
+        let Ok(tx_bytes) = fields[8].parse::<u64>() else {
+            continue;
+        };
+        let Ok(tx_packets) = fields[9].parse::<u64>() else {
+            continue;
+        };
+        let Ok(tx_errs) = fields[10].parse::<u64>() else {
+            continue;
+        };
+        entries.push(NetDevEntry {
+            name: iface.trim().to_owned(),
+            rx_bytes,
+            rx_packets,
+            rx_errs,
+            tx_bytes,
+            tx_packets,
+            tx_errs,
+        });
+    }
+    entries
+}
+
+/// Computes positive rate per second from monotonic counters (`None` on reset or zero elapsed).
+#[must_use]
+pub(crate) fn compute_rate_delta(prev: u64, curr: u64, elapsed_secs: f64) -> Option<u64> {
+    if elapsed_secs <= 0.0 || !elapsed_secs.is_finite() || curr < prev {
+        return None;
+    }
+    let rate = ((curr - prev) as f64) / elapsed_secs;
+    (rate.is_finite() && rate >= 0.0).then_some(rate.round() as u64)
+}
+
+/// Converts Linux hwmon / thermal_zone millidegrees Celsius text to `f64` °C.
+#[must_use]
+pub(crate) fn parse_hwmon_millidegrees(raw: &str) -> Option<f64> {
+    let milli = raw.trim().parse::<i64>().ok()?;
+    let celsius = (milli as f64) / 1000.0;
+    ((-40.0..=150.0).contains(&celsius)).then_some(celsius)
+}
+
+/// Normalizes `/sys/class/power_supply/*` inputs into CHL [`BatteryInfo`].
+#[must_use]
+pub(crate) fn parse_battery_info(
+    has_battery: bool,
+    ac_online: Option<bool>,
+    capacity: Option<u8>,
+    status: Option<&str>,
+) -> BatteryInfo {
+    let charge_percent = capacity.map(|c| c.min(100));
+    let is_charging = has_battery
+        && status
+            .map(|s| s.trim().eq_ignore_ascii_case("Charging"))
+            .unwrap_or(false);
+    BatteryInfo {
+        has_battery,
+        ac_online,
+        charge_percent,
+        is_charging,
+        remaining_seconds: None,
+    }
+}

@@ -48,13 +48,9 @@ pub fn utilization_reading(
             SensorUnit::Percent,
             source,
         ),
-        None => SensorReading::unavailable(
-            id,
-            name,
-            HardwareCategory::Cpu,
-            SensorUnit::Percent,
-            source,
-        ),
+        None => {
+            SensorReading::unavailable(id, name, HardwareCategory::Cpu, SensorUnit::Percent, source)
+        }
     }
 }
 

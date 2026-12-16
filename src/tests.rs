@@ -333,11 +333,16 @@ fn partial_provider_failure_does_not_abort_other_providers() {
     };
 
     let mut monitor = HardwareMonitor::with_providers(MonitorConfig::default(), providers);
-    let snap = monitor.read_all().expect("read_all isolates failed provider");
+    let snap = monitor
+        .read_all()
+        .expect("read_all isolates failed provider");
 
     assert_eq!(snap.freshness, DataFreshness::Fresh);
     assert_eq!(snap.cpu.sensors.len(), 1);
-    assert!(matches!(snap.cpu.sensors[0].status, ReadingStatus::QueryFailed(_)));
+    assert!(matches!(
+        snap.cpu.sensors[0].status,
+        ReadingStatus::QueryFailed(_)
+    ));
     assert!(snap.cpu.sensors[0].value.is_none());
 
     // Other providers still succeeded cleanly.
@@ -446,7 +451,10 @@ fn windows_parsers_handle_valid_and_malformed_inputs() {
     assert_eq!(hw.bios_version.as_deref(), Some("F10"));
     assert_eq!(hw.system_manufacturer.as_deref(), Some("Gigabyte"));
     assert_eq!(hw.system_product.as_deref(), Some("B660M"));
-    assert_eq!(hw.baseboard_manufacturer.as_deref(), Some("Gigabyte Technology"));
+    assert_eq!(
+        hw.baseboard_manufacturer.as_deref(),
+        Some("Gigabyte Technology")
+    );
     assert_eq!(hw.baseboard_product.as_deref(), Some("B660M DS3H"));
 
     // Malformed / truncated SMBIOS buffer must not panic
@@ -464,9 +472,7 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
         millidegrees_to_celsius, od_clock_10khz_to_mhz, q8_to_watts,
     };
     use crate::providers::windows::vendor::loader::SafeDll;
-    use crate::providers::windows::vendor::nvidia::nvml::{
-        milliwatts_to_watts, split_nvml_pci_id,
-    };
+    use crate::providers::windows::vendor::nvidia::nvml::{milliwatts_to_watts, split_nvml_pci_id};
     use crate::providers::windows::vendor::{
         VendorGpuBackend, VendorGpuTelemetry, parse_pci_device_id, take_matching_vendor_telemetry,
     };
@@ -564,7 +570,10 @@ fn pawnio_intel_msr_decoders_and_graceful_fallback() {
     // Valid bit (31) set, readout = 55 -> 100 - 55 = 45.0 °C
     let msr_1b1 = (1u64 << 31) | (55u64 << 16);
     assert_eq!(decode_intel_package_temp(100, msr_1b1), Some(45.0));
-    assert_eq!(decode_intel_core_temp(100, (1u64 << 31) | (52u64 << 16)), Some(48.0));
+    assert_eq!(
+        decode_intel_core_temp(100, (1u64 << 31) | (52u64 << 16)),
+        Some(48.0)
+    );
     // Valid bit unset -> None
     assert_eq!(decode_intel_package_temp(100, 55u64 << 16), None);
 
@@ -713,9 +722,202 @@ fn hardware_alerts_detect_nonpaged_leak_and_sata_faults() {
             && a.evidence == AlertEvidence::PossibleCause
             && a.message.contains("I/O fault")
     }));
-    assert!(alerts.iter().any(|a| {
-        a.severity == AlertSeverity::Critical && a.message.contains("82.0 °C")
-    }));
+    assert!(
+        alerts
+            .iter()
+            .any(|a| { a.severity == AlertSeverity::Critical && a.message.contains("82.0 °C") })
+    );
+
+    // Zero spare/threshold values must not trigger a false spare-threshold critical alert
+    let zero_thresh_storage = StorageSnapshot {
+        physical_disks: vec![PhysicalDiskInfo {
+            index: 2,
+            device_path: r"\\.\PhysicalDrive2".to_owned(),
+            model: "TestNVMe".to_owned(),
+            vendor: None,
+            serial: None,
+            firmware: None,
+            bus_type: "NVMe".to_owned(),
+            capacity_bytes: None,
+            read_bytes_per_sec: None,
+            write_bytes_per_sec: None,
+            read_iops: None,
+            write_iops: None,
+            avg_latency_ms: None,
+            queue_length: None,
+            health: DiskHealthInfo {
+                predict_failure: None,
+                temperature_celsius: None,
+                nvme_health: Some(NvmeHealthInfo {
+                    critical_warning: 0,
+                    temperature_celsius: None,
+                    available_spare_percent: 0,
+                    available_spare_threshold_percent: 0,
+                    percentage_used: 0,
+                    media_errors: 0,
+                }),
+                predict_failure_status: ReadingStatus::HardwareNotSupported,
+                temperature_status: ReadingStatus::HardwareNotSupported,
+                status: ReadingStatus::HardwareNotSupported,
+            },
+        }],
+        volumes: Vec::new(),
+        sensors: Vec::new(),
+    };
+    let clean_alerts = collect_hardware_alerts(
+        &MemorySnapshot {
+            total_physical_bytes: 16,
+            available_physical_bytes: 8,
+            used_physical_bytes: 8,
+            utilization_percent: 50.0,
+            total_pagefile_bytes: 16,
+            available_pagefile_bytes: 8,
+            total_virtual_bytes: 16,
+            available_virtual_bytes: 8,
+            commit_total_bytes: None,
+            commit_limit_bytes: None,
+            kernel_paged_bytes: None,
+            kernel_nonpaged_bytes: Some(500 * 1024 * 1024),
+            kernel_total_bytes: None,
+            system_cache_bytes: None,
+            handle_count: None,
+            thread_count: None,
+            sensors: Vec::new(),
+        },
+        &zero_thresh_storage,
+    );
+    assert!(
+        !clean_alerts
+            .iter()
+            .any(|a| a.source_id.ends_with(".nvme.spare"))
+    );
+}
+
+#[test]
+fn read_all_marks_cached_when_any_category_hit_micro_cache() {
+    let providers = ProviderSet {
+        cpu: Box::new(OkCpuProvider),
+        memory: Box::new(CountingMemoryProvider {
+            calls: Rc::new(Cell::new(0)),
+        }),
+        gpu: Box::new(MockGpuProvider),
+        storage: Box::new(MockStorageProvider),
+        network: Box::new(MockNetworkProvider),
+        system: Box::new(MockSystemProvider),
+        thermal: Box::new(MockThermalProvider),
+    };
+    let cfg = MonitorConfig::new().with_category_cache_ttl(Some(Duration::from_secs(10)));
+    let mut monitor = HardwareMonitor::with_providers(cfg, providers);
+
+    let _ = monitor.memory();
+    let snap = monitor.read_all().unwrap();
+    assert_eq!(snap.freshness, DataFreshness::Cached);
+    assert!(snap.sensor("memory.physical.utilization").is_some());
+}
+
+#[test]
+fn linux_parsers_cpu_memory_uptime_and_os_release() {
+    use crate::providers::linux::parsers::{
+        CpuTimes, compute_cpu_utilization, parse_os_release, parse_proc_cpuinfo,
+        parse_proc_meminfo, parse_proc_stat, parse_proc_uptime,
+    };
+
+    let stat = "cpu  100 0 50 850 0 0 0 0\ncpu0 50 0 25 425 0 0 0 0\ncpu1 50 0 25 425 0 0 0 0\n";
+    let (total1, cores1) = parse_proc_stat(stat);
+    assert_eq!(
+        total1,
+        Some(CpuTimes {
+            total: 1000,
+            idle: 850
+        })
+    );
+    assert_eq!(cores1.len(), 2);
+
+    let stat2 = "cpu  200 0 100 1700 0 0 0 0\ncpu0 100 0 50 850 0 0 0 0\n";
+    let (total2, _) = parse_proc_stat(stat2);
+    let util = compute_cpu_utilization(total1.unwrap(), total2.unwrap()).unwrap();
+    assert!((util - 15.0).abs() < 0.01);
+
+    let cpuinfo = "\
+processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Core Test\nphysical id\t: 0\ncore id\t\t: 0\ncpu MHz\t\t: 3600.5\n\n\
+processor\t: 1\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Core Test\nphysical id\t: 0\ncore id\t\t: 0\ncpu MHz\t\t: 3600.5\n\n\
+processor\t: 2\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Core Test\nphysical id\t: 0\ncore id\t\t: 1\ncpu MHz\t\t: 3700.0\n";
+    let info = parse_proc_cpuinfo(cpuinfo);
+    assert_eq!(info.name, "Intel Core Test");
+    assert_eq!(info.vendor, "GenuineIntel");
+    assert_eq!(info.physical_cores, 2);
+    assert_eq!(info.logical_processors, 3);
+    assert_eq!(info.packages, 1);
+    assert_eq!(info.per_core_mhz, vec![3601, 3601, 3700]);
+
+    let meminfo = "\
+MemTotal:       16384000 kB\nMemFree:         2048000 kB\nMemAvailable:    8192000 kB\n\
+Buffers:          512000 kB\nCached:          4096000 kB\nSwapTotal:       4096000 kB\nSwapFree:        4096000 kB\n\
+Slab:             524288 kB\nSReclaimable:     393216 kB\nSUnreclaim:       131072 kB\n\
+CommitLimit:    12288000 kB\nCommitted_AS:    6000000 kB\n";
+    let mem = parse_proc_meminfo(meminfo);
+    assert_eq!(mem.mem_total_bytes, 16_384_000 * 1024);
+    assert_eq!(mem.mem_available_bytes, Some(8_192_000 * 1024));
+    assert_eq!(mem.s_reclaimable_bytes, Some(393_216 * 1024));
+    assert_eq!(mem.s_unreclaim_bytes, Some(131_072 * 1024));
+
+    assert_eq!(parse_proc_uptime("12345.67 45678.90\n"), Some(12345));
+    let os_rel = "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n";
+    assert_eq!(
+        parse_os_release(os_rel),
+        ("Ubuntu 24.04.1 LTS".to_owned(), Some("24.04".to_owned()))
+    );
+}
+
+#[test]
+fn linux_parsers_diskstats_net_dev_hwmon_and_battery() {
+    use crate::providers::linux::parsers::{
+        compute_rate_delta, parse_battery_info, parse_hwmon_millidegrees, parse_proc_diskstats,
+        parse_proc_net_dev,
+    };
+
+    let diskstats = " 259 0 nvme0n1 100 0 4096 50 200 0 8192 80 3 120 130 0 0 0 0\n";
+    let disks = parse_proc_diskstats(diskstats);
+    assert_eq!(disks.len(), 1);
+    assert_eq!(disks[0].name, "nvme0n1");
+    assert_eq!(disks[0].sectors_read, 4096);
+    assert_eq!(disks[0].sectors_written, 8192);
+    assert_eq!(disks[0].io_in_progress, 3);
+
+    let netdev = "\
+Inter-|   Receive                                                |  Transmit\n\
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n\
+  eth0: 1048576 1000 1 0 0 0 0 0 524288 800 2 0 0 0 0 0\n";
+    let devs = parse_proc_net_dev(netdev);
+    assert_eq!(devs.len(), 1);
+    assert_eq!(devs[0].name, "eth0");
+    assert_eq!(devs[0].rx_bytes, 1_048_576);
+    assert_eq!(devs[0].tx_bytes, 524_288);
+    assert_eq!(devs[0].rx_errs, 1);
+    assert_eq!(devs[0].tx_errs, 2);
+
+    assert_eq!(compute_rate_delta(1000, 3000, 2.0), Some(1000));
+    assert_eq!(compute_rate_delta(5000, 1000, 2.0), None);
+    assert_eq!(parse_hwmon_millidegrees("45250\n"), Some(45.25));
+    assert_eq!(parse_hwmon_millidegrees("999000\n"), None);
+
+    let bat = parse_battery_info(true, Some(true), Some(85), Some("Charging\n"));
+    assert!(bat.has_battery);
+    assert_eq!(bat.ac_online, Some(true));
+    assert_eq!(bat.charge_percent, Some(85));
+    assert!(bat.is_charging);
+}
+
+#[test]
+fn linux_providers_graceful_fallback_without_proc_sys() {
+    let mut providers = crate::providers::linux::create_provider_set(&MonitorConfig::default())
+        .expect("linux provider set initializes cleanly");
+    assert!(providers.cpu.read().is_ok());
+    assert!(providers.gpu.read().is_ok());
+    assert!(providers.storage.read().is_ok());
+    assert!(providers.network.read().is_ok());
+    assert!(providers.system.read(false).is_ok());
+    assert!(providers.thermal.read().is_ok());
 }
 
 #[test]
@@ -742,7 +944,10 @@ fn windows_pdh_disk_and_pid_parsers() {
     assert_eq!(parse_pdh_disk_index("0 C: D:"), Some(0));
     assert_eq!(parse_pdh_disk_index("2"), Some(2));
     assert_eq!(parse_pdh_disk_index("_Total"), None);
-    assert_eq!(parse_pdh_pid("pid_4812_luid_0x00000000_0x00034156_phys_0"), Some(4812));
+    assert_eq!(
+        parse_pdh_pid("pid_4812_luid_0x00000000_0x00034156_phys_0"),
+        Some(4812)
+    );
     assert_eq!(parse_pdh_pid("luid_0x00000000_0x00034156"), None);
 
     // Network throughput delta helper
@@ -768,4 +973,9 @@ fn windows_pdh_disk_and_pid_parsers() {
     assert_eq!(parsed.available_spare_threshold_percent, 10);
     assert_eq!(parsed.percentage_used, 4);
     assert_eq!(parsed.media_errors, 7);
+
+    // Reject out-of-range spare percentage (> 100%)
+    let mut bad_log = log;
+    bad_log[3] = 150;
+    assert!(parse_nvme_smart_log(&bad_log).is_none());
 }

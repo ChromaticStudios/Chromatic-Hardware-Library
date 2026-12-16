@@ -54,7 +54,12 @@ impl HardwareMonitor {
             let providers = crate::providers::windows::create_provider_set(&config)?;
             Ok(Self::with_providers(config, providers))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let providers = crate::providers::linux::create_provider_set(&config)?;
+            Ok(Self::with_providers(config, providers))
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = config;
             Err(ChlError::UnsupportedPlatform)
@@ -121,13 +126,20 @@ impl HardwareMonitor {
         }
 
         let t0 = Instant::now();
-        let cpu = self.cpu();
-        let memory = self.memory();
-        let gpu = self.gpu();
-        let storage = self.storage();
-        let network = self.network();
-        let system = self.system();
-        let thermal = self.thermal();
+        let (cpu, cpu_cached) = self.cpu_inner();
+        let (memory, mem_cached) = self.memory_inner();
+        let (gpu, gpu_cached) = self.gpu_inner();
+        let (storage, storage_cached) = self.storage_inner();
+        let (network, net_cached) = self.network_inner();
+        let (system, sys_cached) = self.system_inner();
+        let (thermal, therm_cached) = self.thermal_inner();
+        let any_cached = cpu_cached
+            || mem_cached
+            || gpu_cached
+            || storage_cached
+            || net_cached
+            || sys_cached
+            || therm_cached;
 
         let total_sensors = cpu.sensors.len()
             + memory.sensors.len()
@@ -149,7 +161,11 @@ impl HardwareMonitor {
 
         let snapshot = HardwareSnapshot {
             timestamp: SystemTime::now(),
-            freshness: DataFreshness::Fresh,
+            freshness: if any_cached {
+                DataFreshness::Cached
+            } else {
+                DataFreshness::Fresh
+            },
             cpu,
             memory,
             gpu,
@@ -172,11 +188,15 @@ impl HardwareMonitor {
 
     /// Queries only CPU identification, utilization, and frequency.
     pub fn cpu(&mut self) -> CpuSnapshot {
+        self.cpu_inner().0
+    }
+
+    fn cpu_inner(&mut self) -> (CpuSnapshot, bool) {
         if let (Some(ttl), Some((ts, cached))) = (self.config.category_cache_ttl, &self.cpu_cache)
             && ts.elapsed() < ttl
         {
             self.metrics.cpu.record_hit();
-            return cached.clone();
+            return (cached.clone(), true);
         }
         let t0 = Instant::now();
         let mut is_err = false;
@@ -216,17 +236,21 @@ impl HardwareMonitor {
         if self.config.category_cache_ttl.is_some() {
             self.cpu_cache = Some((Instant::now(), snap.clone()));
         }
-        snap
+        (snap, false)
     }
 
     /// Queries only physical and virtual memory metrics.
     pub fn memory(&mut self) -> MemorySnapshot {
+        self.memory_inner().0
+    }
+
+    fn memory_inner(&mut self) -> (MemorySnapshot, bool) {
         if let (Some(ttl), Some((ts, cached))) =
             (self.config.category_cache_ttl, &self.memory_cache)
             && ts.elapsed() < ttl
         {
             self.metrics.memory.record_hit();
-            return cached.clone();
+            return (cached.clone(), true);
         }
         let t0 = Instant::now();
         let mut is_err = false;
@@ -266,16 +290,20 @@ impl HardwareMonitor {
         if self.config.category_cache_ttl.is_some() {
             self.memory_cache = Some((Instant::now(), snap.clone()));
         }
-        snap
+        (snap, false)
     }
 
     /// Queries only GPU adapter information, memory usage, and engine utilization.
     pub fn gpu(&mut self) -> GpuSnapshot {
+        self.gpu_inner().0
+    }
+
+    fn gpu_inner(&mut self) -> (GpuSnapshot, bool) {
         if let (Some(ttl), Some((ts, cached))) = (self.config.category_cache_ttl, &self.gpu_cache)
             && ts.elapsed() < ttl
         {
             self.metrics.gpu.record_hit();
-            return cached.clone();
+            return (cached.clone(), true);
         }
         let t0 = Instant::now();
         let mut is_err = false;
@@ -300,17 +328,21 @@ impl HardwareMonitor {
         if self.config.category_cache_ttl.is_some() {
             self.gpu_cache = Some((Instant::now(), snap.clone()));
         }
-        snap
+        (snap, false)
     }
 
     /// Queries only physical disks, logical volumes, and accessible SMART/NVMe probes.
     pub fn storage(&mut self) -> StorageSnapshot {
+        self.storage_inner().0
+    }
+
+    fn storage_inner(&mut self) -> (StorageSnapshot, bool) {
         if let (Some(ttl), Some((ts, cached))) =
             (self.config.category_cache_ttl, &self.storage_cache)
             && ts.elapsed() < ttl
         {
             self.metrics.storage.record_hit();
-            return cached.clone();
+            return (cached.clone(), true);
         }
         let t0 = Instant::now();
         let mut is_err = false;
@@ -336,17 +368,21 @@ impl HardwareMonitor {
         if self.config.category_cache_ttl.is_some() {
             self.storage_cache = Some((Instant::now(), snap.clone()));
         }
-        snap
+        (snap, false)
     }
 
     /// Queries network interface statistics, link speeds, and live throughput.
     pub fn network(&mut self) -> NetworkSnapshot {
+        self.network_inner().0
+    }
+
+    fn network_inner(&mut self) -> (NetworkSnapshot, bool) {
         if let (Some(ttl), Some((ts, cached))) =
             (self.config.category_cache_ttl, &self.network_cache)
             && ts.elapsed() < ttl
         {
             self.metrics.network.record_hit();
-            return cached.clone();
+            return (cached.clone(), true);
         }
         let t0 = Instant::now();
         let mut is_err = false;
@@ -373,17 +409,21 @@ impl HardwareMonitor {
         if self.config.category_cache_ttl.is_some() {
             self.network_cache = Some((Instant::now(), snap.clone()));
         }
-        snap
+        (snap, false)
     }
 
     /// Queries general system information, OS metadata, SMBIOS identity, and uptime.
     pub fn system(&mut self) -> SystemSnapshot {
+        self.system_inner().0
+    }
+
+    fn system_inner(&mut self) -> (SystemSnapshot, bool) {
         if let (Some(ttl), Some((ts, cached))) =
             (self.config.category_cache_ttl, &self.system_cache)
             && ts.elapsed() < ttl
         {
             self.metrics.system.record_hit();
-            return cached.clone();
+            return (cached.clone(), true);
         }
         let t0 = Instant::now();
         let mut is_err = false;
@@ -432,17 +472,21 @@ impl HardwareMonitor {
         if self.config.category_cache_ttl.is_some() {
             self.system_cache = Some((Instant::now(), snap.clone()));
         }
-        snap
+        (snap, false)
     }
 
     /// Queries documented user-mode thermal interfaces (such as ACPI thermal zones).
     pub fn thermal(&mut self) -> ThermalSnapshot {
+        self.thermal_inner().0
+    }
+
+    fn thermal_inner(&mut self) -> (ThermalSnapshot, bool) {
         if let (Some(ttl), Some((ts, cached))) =
             (self.config.category_cache_ttl, &self.thermal_cache)
             && ts.elapsed() < ttl
         {
             self.metrics.thermal.record_hit();
-            return cached.clone();
+            return (cached.clone(), true);
         }
         let t0 = Instant::now();
         let mut is_err = false;
@@ -466,7 +510,7 @@ impl HardwareMonitor {
         if self.config.category_cache_ttl.is_some() {
             self.thermal_cache = Some((Instant::now(), snap.clone()));
         }
-        snap
+        (snap, false)
     }
 
     /// Enumerates active OS processes on demand.
@@ -550,7 +594,9 @@ pub(crate) fn collect_hardware_alerts(
                     ),
                 });
             }
-            if nvme.available_spare_percent <= nvme.available_spare_threshold_percent {
+            if nvme.available_spare_threshold_percent > 0
+                && nvme.available_spare_percent <= nvme.available_spare_threshold_percent
+            {
                 alerts.push(HardwareAlert {
                     severity: AlertSeverity::Critical,
                     evidence: AlertEvidence::Confirmed,
@@ -616,7 +662,10 @@ pub(crate) fn collect_hardware_alerts(
                     evidence: AlertEvidence::StrongIndicator,
                     category: HardwareCategory::Storage,
                     source_id: format!("storage.disk.{}.temperature", disk.index),
-                    message: format!("Disk {} ({}) temperature critical: {temp:.1} °C", disk.index, disk.model),
+                    message: format!(
+                        "Disk {} ({}) temperature critical: {temp:.1} °C",
+                        disk.index, disk.model
+                    ),
                 });
             } else if temp >= 70.0 {
                 alerts.push(HardwareAlert {
@@ -624,7 +673,10 @@ pub(crate) fn collect_hardware_alerts(
                     evidence: AlertEvidence::StrongIndicator,
                     category: HardwareCategory::Storage,
                     source_id: format!("storage.disk.{}.temperature", disk.index),
-                    message: format!("Disk {} ({}) temperature high: {temp:.1} °C", disk.index, disk.model),
+                    message: format!(
+                        "Disk {} ({}) temperature high: {temp:.1} °C",
+                        disk.index, disk.model
+                    ),
                 });
             }
         }
@@ -654,9 +706,13 @@ fn provider_error_reading(
     err: &ChlError,
 ) -> SensorReading {
     match err {
-        ChlError::AccessDenied(_) => {
-            SensorReading::access_denied(id, name, category, SensorUnit::Unitless, DataSource::Unknown)
-        }
+        ChlError::AccessDenied(_) => SensorReading::access_denied(
+            id,
+            name,
+            category,
+            SensorUnit::Unitless,
+            DataSource::Unknown,
+        ),
         ChlError::UnsupportedPlatform => SensorReading::unsupported(
             id,
             name,

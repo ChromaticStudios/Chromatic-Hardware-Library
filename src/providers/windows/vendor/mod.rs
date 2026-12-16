@@ -35,7 +35,12 @@ pub(crate) struct VendorGpuTelemetry {
 }
 
 impl VendorGpuTelemetry {
-    pub(crate) fn empty(vendor_id: u32, device_id: Option<u32>, name: String, source: DataSource) -> Self {
+    pub(crate) fn empty(
+        vendor_id: u32,
+        device_id: Option<u32>,
+        name: String,
+        source: DataSource,
+    ) -> Self {
         Self {
             vendor_id,
             device_id,
