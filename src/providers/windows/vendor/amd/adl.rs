@@ -290,6 +290,7 @@ struct CachedAdlAdapter {
     device_id: Option<u32>,
     name: String,
     pmlog_supported: Option<bool>,
+    od5_fan_percent_supported: Option<bool>,
     vram_type: Option<String>,
     vram_bandwidth_mbps: Option<u64>,
 }
@@ -477,6 +478,7 @@ impl AdlSession {
                 device_id,
                 name,
                 pmlog_supported: None,
+                od5_fan_percent_supported: None,
                 vram_type,
                 vram_bandwidth_mbps,
             });
@@ -512,6 +514,7 @@ impl AdlSession {
                 context,
                 adapter.adapter_index,
                 &mut adapter.pmlog_supported,
+                &mut adapter.od5_fan_percent_supported,
                 &mut entry,
             );
             results.push(entry);
@@ -526,6 +529,7 @@ fn populate_adapter_telemetry(
     context: AdlContextHandle,
     idx: c_int,
     pmlog_supported: &mut Option<bool>,
+    od5_fan_percent_supported: &mut Option<bool>,
     out: &mut VendorGpuTelemetry,
 ) {
     // 1. Try modern ADL2 PMLog first (RDNA, Vega, and newer Polaris driver builds).
@@ -687,6 +691,7 @@ fn populate_adapter_telemetry(
     }
 
     if out.fan_speed_percent.is_none()
+        && *od5_fan_percent_supported != Some(false)
         && let Some(fan5_fn) = fns.od5_fan_fn
     {
         let mut fan = AdlFanSpeedValue {
@@ -697,8 +702,11 @@ fn populate_adapter_telemetry(
         if unsafe { fan5_fn(context, idx, 0, &mut fan) } == ADL_OK
             && (0..=100).contains(&fan.i_fan_speed)
         {
+            *od5_fan_percent_supported = Some(true);
             out.fan_speed_percent = Some(f64::from(fan.i_fan_speed));
             out.fan_speed_percent_status = ReadingStatus::Ok;
+        } else {
+            *od5_fan_percent_supported = Some(false);
         }
     }
 }

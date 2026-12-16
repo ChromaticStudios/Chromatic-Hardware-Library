@@ -47,15 +47,74 @@ fn print_stats(label: &str, s: &Stats) {
     );
 }
 
-fn current_rss_mib(monitor: &mut HardwareMonitor) -> Option<f64> {
+#[cfg(windows)]
+fn process_mem_mib(_monitor: &mut HardwareMonitor) -> (Option<f64>, Option<f64>) {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    let mut pmc = PROCESS_MEMORY_COUNTERS_EX::default();
+    let cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle and `pmc` is valid out-memory.
+    let ok =
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut pmc).cast(), cb) }.is_ok();
+    if ok {
+        const MIB: f64 = 1024.0 * 1024.0;
+        (
+            Some(pmc.WorkingSetSize as f64 / MIB),
+            Some(pmc.PrivateUsage as f64 / MIB),
+        )
+    } else {
+        (None, None)
+    }
+}
+
+#[cfg(not(windows))]
+fn process_mem_mib(monitor: &mut HardwareMonitor) -> (Option<f64>, Option<f64>) {
     let pid = std::process::id();
-    monitor
+    let ws = monitor
         .processes()
-        .ok()?
-        .into_iter()
-        .find(|p| p.pid == pid)
+        .ok()
+        .and_then(|list| list.into_iter().find(|p| p.pid == pid))
         .and_then(|p| p.memory_bytes)
-        .map(|b| b as f64 / (1024.0 * 1024.0))
+        .map(|b| b as f64 / (1024.0 * 1024.0));
+    (ws, None)
+}
+
+#[cfg(windows)]
+fn process_cpu_time_secs() -> Option<f64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: All `FILETIME` pointers point to initialized stack storage.
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .is_ok();
+    if !ok {
+        return None;
+    }
+    let to_u64 = |ft: FILETIME| (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+    let ticks = to_u64(kernel).saturating_add(to_u64(user));
+    Some(ticks as f64 * 1e-7)
+}
+
+#[cfg(not(windows))]
+fn process_cpu_time_secs() -> Option<f64> {
+    None
+}
+
+fn current_rss_mib(monitor: &mut HardwareMonitor) -> Option<f64> {
+    process_mem_mib(monitor).0
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -160,6 +219,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ]));
     });
     print_stats("read_selected(Cpu+Mem+Gpu)", &s_sel);
+
+    println!();
+    println!("=== ULTRA-LEAN PROFILE (no flatten_sensors, no GPU engine PDH) ===");
+    let mut lean_monitor = HardwareMonitor::with_config(
+        MonitorConfig::new()
+            .with_min_refresh_interval(None)
+            .with_category_cache_ttl(None)
+            .with_flatten_sensors(false)
+            .with_gpu_engine_pdh(false),
+    )?;
+    let _ = lean_monitor.read_all_shared()?;
+    let s_lean = bench(2, 30, || {
+        let _ = black_box(lean_monitor.read_all_shared());
+    });
+    print_stats("lean.read_all_shared()", &s_lean);
+    let (lean_ws, lean_priv) = process_mem_mib(&mut lean_monitor);
+    println!(
+        "Lean Memory: WorkingSet={} MiB | PrivateBytes={} MiB",
+        lean_ws.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}")),
+        lean_priv.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}"))
+    );
+
+    println!();
+    println!("=== SUSTAINED CPU% & MEMORY OVERHEAD ===");
+    let logical_cpus = lean_monitor.cpu().info.logical_processors.max(1) as f64;
+    for (label, hz, iters) in [
+        ("10 Hz (smart cache)", 10u64, 10usize),
+        ("60 Hz (Arc cache)", 60u64, 60usize),
+    ] {
+        let mut mon = HardwareMonitor::with_config(
+            MonitorConfig::new()
+                .with_smart_cache_defaults()
+                .with_min_refresh_interval(Some(Duration::from_millis(95)))
+                .with_flatten_sensors(false)
+                .with_gpu_engine_pdh(false),
+        )?;
+        let _ = mon.read_all_shared()?;
+        let t_start = Instant::now();
+        let cpu0 = process_cpu_time_secs();
+        let interval = Duration::from_millis(1000 / hz);
+        for _ in 0..iters {
+            let _ = black_box(mon.read_all_shared());
+            std::thread::sleep(interval);
+        }
+        let wall_s = t_start.elapsed().as_secs_f64();
+        let cpu_pct = cpu0
+            .zip(process_cpu_time_secs())
+            .map(|(c0, c1)| ((c1 - c0).max(0.0) / (wall_s * logical_cpus)) * 100.0);
+        let (ws, priv_b) = process_mem_mib(&mut mon);
+        println!(
+            "{label:<22} | CPU: {:>6} | WorkingSet: {:>6} MiB | Private: {:>6} MiB",
+            cpu_pct.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.3}%")),
+            ws.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}")),
+            priv_b.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}")),
+        );
+    }
 
     Ok(())
 }

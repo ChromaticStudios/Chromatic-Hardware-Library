@@ -1,6 +1,8 @@
 //! GPU sensor ID formatters and reading builders.
 
-use crate::types::{DataSource, HardwareCategory, SensorReading, SensorUnit, SensorValue};
+use crate::types::{
+    DataSource, HardwareCategory, SensorId, SensorReading, SensorUnit, SensorValue,
+};
 
 /// Formats the adapter overall utilization sensor ID.
 #[must_use]
@@ -102,7 +104,7 @@ pub fn power_id(adapter_index: u32) -> String {
 /// Builds a GPU byte-valued memory reading.
 #[must_use]
 pub fn bytes_reading(
-    id: impl Into<String>,
+    id: impl Into<SensorId>,
     name: impl Into<String>,
     bytes: Option<u64>,
     source: DataSource,

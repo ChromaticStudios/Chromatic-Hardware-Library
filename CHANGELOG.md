@@ -2,6 +2,16 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.0-beta.3] — Ultra-Lean Mode, Linux `Exact2` Fix & Sustained CPU/RAM Profiling (`beta` branch)
+
+### Fixed (Cross-Platform CI)
+- **Ubuntu Clippy `dead_code` Fix ([linux/cpu.rs](src/providers/linux/cpu.rs), [linux/gpu.rs](src/providers/linux/gpu.rs), [linux/mod.rs](src/providers/linux/mod.rs))**: Wired `ThermalSamplingMode::Exact2` cleanly into `LinuxCpuProvider` and `LinuxGpuProvider` (`with_thermal_sampling`), fixing the `-D warnings` error on `average_exact2` on Linux targets.
+
+### Added & Changed (Performance & Low-Memory)
+- **Ultra-Lean Configuration Flags ([config.rs](src/config.rs), [monitor.rs](src/monitor.rs), [gpu.rs](src/providers/windows/gpu.rs))**: Added `MonitorConfig::with_flatten_sensors(bool)` (skips cloning all readings into `HardwareSnapshot::sensors` when typed snapshots suffice) and `MonitorConfig::with_gpu_engine_pdh(bool)` (skips opening PDH `\GPU Engine(*)\Utilization Percentage` when vendor telemetry or ultra-low RAM/CPU footprint is preferred).
+- **Zero-Alloc Sensor Builders & ADL2 Overdrive5 Memoization ([sensors/cpu.rs](src/sensors/cpu.rs), [sensors/gpu.rs](src/sensors/gpu.rs), [adl.rs](src/providers/windows/vendor/amd/adl.rs))**: Changed sensor helpers to accept `impl Into<SensorId>` without allocating on `&'static str`, and memoized unsupported legacy Overdrive5 fan-percentage probes per AMD adapter.
+- **Sustained CPU % & Commit RAM Benchmark ([examples/benchmark.rs](examples/benchmark.rs))**: Added live sustained 10 Hz / 60 Hz CPU % (`GetProcessTimes`), Working Set & Private Bytes (`GetProcessMemoryInfo`), and Ultra-Lean profile timings.
+
 ## [0.5.0-beta.2] — `ThermalSamplingMode::Exact2` & GPU Memory/Revision Specs (`beta` branch)
 
 ### Added

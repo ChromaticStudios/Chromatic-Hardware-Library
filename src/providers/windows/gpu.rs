@@ -68,6 +68,7 @@ impl WindowsGpuProvider {
         enable_vendor_telemetry: bool,
         gpu_engine_refresh_interval: Option<Duration>,
         thermal_sampling: ThermalSamplingMode,
+        enable_gpu_engine_pdh: bool,
     ) -> Result<Self, ChlError> {
         let adapters = enumerate_dxgi_adapters(include_software_gpus)?;
         let adapter_count = adapters.len();
@@ -90,15 +91,21 @@ impl WindowsGpuProvider {
             Err(_) => (None, None, None),
         };
 
-        let (engine_pdh, engine_counter) = match PdhQuery::open() {
-            Ok(mut q) => match q.add_english_counter(r"\GPU Engine(*)\Utilization Percentage") {
-                Ok(eng) => {
-                    let _ = q.collect();
-                    (Some(q), Some(eng))
+        let (engine_pdh, engine_counter) = if enable_gpu_engine_pdh {
+            match PdhQuery::open() {
+                Ok(mut q) => {
+                    match q.add_english_counter(r"\GPU Engine(*)\Utilization Percentage") {
+                        Ok(eng) => {
+                            let _ = q.collect();
+                            (Some(q), Some(eng))
+                        }
+                        Err(_) => (None, None),
+                    }
                 }
                 Err(_) => (None, None),
-            },
-            Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
         };
 
         let has_amd = adapters

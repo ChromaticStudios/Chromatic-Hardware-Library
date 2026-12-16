@@ -1740,3 +1740,49 @@ fn adl_memory_info_abi_size_matches_amd_sdk() {
     use crate::providers::windows::vendor::amd::adl::AdlMemoryInfo;
     assert_eq!(std::mem::size_of::<AdlMemoryInfo>(), 272);
 }
+
+#[test]
+fn flatten_sensors_disabled_skips_cloning_but_keeps_typed_snapshots() {
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::new().with_flatten_sensors(false),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let snap = monitor.read_all_shared().expect("read_all_shared ok");
+    assert!(snap.sensors.is_empty());
+    assert_eq!(snap.cpu.info.name, "Mock CPU");
+    assert!(snap.memory.total_physical_bytes > 0);
+
+    let sel = monitor
+        .read_selected(&[HardwareCategory::Memory])
+        .expect("read_selected ok");
+    assert!(sel.sensors.is_empty());
+    assert!(sel.memory.total_physical_bytes > 0);
+}
+
+#[test]
+fn ultra_lean_config_and_linux_exact2_constructors() {
+    use crate::config::ThermalSamplingMode;
+    use crate::providers::linux::{cpu::LinuxCpuProvider, gpu::LinuxGpuProvider};
+
+    let cfg = MonitorConfig::new()
+        .with_flatten_sensors(false)
+        .with_gpu_engine_pdh(false);
+    assert!(!cfg.flatten_sensors);
+    assert!(!cfg.enable_gpu_engine_pdh);
+
+    let mut l_cpu = LinuxCpuProvider::with_thermal_sampling(ThermalSamplingMode::Exact2);
+    let mut l_gpu = LinuxGpuProvider::with_thermal_sampling(ThermalSamplingMode::Exact2);
+    assert!(l_cpu.read().is_ok());
+    assert!(l_gpu.read().is_ok());
+}

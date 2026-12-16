@@ -145,21 +145,26 @@ impl HardwareMonitor {
             || sys_cached
             || therm_cached;
 
-        let total_sensors = cpu.sensors.len()
-            + memory.sensors.len()
-            + gpu.sensors.len()
-            + storage.sensors.len()
-            + network.sensors.len()
-            + system.sensors.len()
-            + thermal.sensors.len();
-        let mut sensors = Vec::with_capacity(total_sensors);
-        sensors.extend(cpu.sensors.iter().cloned());
-        sensors.extend(memory.sensors.iter().cloned());
-        sensors.extend(gpu.sensors.iter().cloned());
-        sensors.extend(storage.sensors.iter().cloned());
-        sensors.extend(network.sensors.iter().cloned());
-        sensors.extend(system.sensors.iter().cloned());
-        sensors.extend(thermal.sensors.iter().cloned());
+        let sensors = if self.config.flatten_sensors {
+            let total_sensors = cpu.sensors.len()
+                + memory.sensors.len()
+                + gpu.sensors.len()
+                + storage.sensors.len()
+                + network.sensors.len()
+                + system.sensors.len()
+                + thermal.sensors.len();
+            let mut list = Vec::with_capacity(total_sensors);
+            list.extend(cpu.sensors.iter().cloned());
+            list.extend(memory.sensors.iter().cloned());
+            list.extend(gpu.sensors.iter().cloned());
+            list.extend(storage.sensors.iter().cloned());
+            list.extend(network.sensors.iter().cloned());
+            list.extend(system.sensors.iter().cloned());
+            list.extend(thermal.sensors.iter().cloned());
+            list
+        } else {
+            Vec::new()
+        };
 
         let alerts = collect_hardware_alerts(&memory, &storage);
 
@@ -270,21 +275,26 @@ impl HardwareMonitor {
         };
 
         let any_cached = cpu_c || mem_c || gpu_c || stor_c || net_c || sys_c || therm_c;
-        let total_sensors = cpu.sensors.len()
-            + memory.sensors.len()
-            + gpu.sensors.len()
-            + storage.sensors.len()
-            + network.sensors.len()
-            + system.sensors.len()
-            + thermal.sensors.len();
-        let mut sensors = Vec::with_capacity(total_sensors);
-        sensors.extend(cpu.sensors.iter().cloned());
-        sensors.extend(memory.sensors.iter().cloned());
-        sensors.extend(gpu.sensors.iter().cloned());
-        sensors.extend(storage.sensors.iter().cloned());
-        sensors.extend(network.sensors.iter().cloned());
-        sensors.extend(system.sensors.iter().cloned());
-        sensors.extend(thermal.sensors.iter().cloned());
+        let sensors = if self.config.flatten_sensors {
+            let total_sensors = cpu.sensors.len()
+                + memory.sensors.len()
+                + gpu.sensors.len()
+                + storage.sensors.len()
+                + network.sensors.len()
+                + system.sensors.len()
+                + thermal.sensors.len();
+            let mut list = Vec::with_capacity(total_sensors);
+            list.extend(cpu.sensors.iter().cloned());
+            list.extend(memory.sensors.iter().cloned());
+            list.extend(gpu.sensors.iter().cloned());
+            list.extend(storage.sensors.iter().cloned());
+            list.extend(network.sensors.iter().cloned());
+            list.extend(system.sensors.iter().cloned());
+            list.extend(thermal.sensors.iter().cloned());
+            list
+        } else {
+            Vec::new()
+        };
 
         let alerts = if want_mem || want_storage {
             collect_hardware_alerts(&memory, &storage)

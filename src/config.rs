@@ -208,6 +208,16 @@ pub struct MonitorConfig {
     pub gpu_engine_refresh_interval: Option<Duration>,
     /// Thermal sampling strategy (`Standard` single-read or `Exact2` 1 ms two-sample average).
     pub thermal_sampling: ThermalSamplingMode,
+    /// Whether `read_all()` / `read_selected()` also clones every reading into `HardwareSnapshot::sensors`.
+    ///
+    /// Set to `false` for zero-duplicate-allocation polling when reading typed category fields directly.
+    /// Defaults to `true`.
+    pub flatten_sensors: bool,
+    /// Whether to open Windows PDH `\GPU Engine(*)\Utilization Percentage` counters.
+    ///
+    /// Set to `false` when vendor utilization (ADL2/NVML) suffices or for minimum RAM/CPU overhead.
+    /// Defaults to `true`.
+    pub enable_gpu_engine_pdh: bool,
 }
 
 impl Default for MonitorConfig {
@@ -228,6 +238,8 @@ impl Default for MonitorConfig {
             category_cache_ttls: CategoryCacheTtls::new(),
             gpu_engine_refresh_interval: Some(Duration::from_millis(250)),
             thermal_sampling: ThermalSamplingMode::Standard,
+            flatten_sensors: true,
+            enable_gpu_engine_pdh: true,
         }
     }
 }
@@ -359,6 +371,20 @@ impl MonitorConfig {
         } else {
             ThermalSamplingMode::Standard
         };
+        self
+    }
+
+    /// Controls whether `HardwareSnapshot::sensors` is populated by cloning category sensors.
+    #[must_use]
+    pub fn with_flatten_sensors(mut self, flatten: bool) -> Self {
+        self.flatten_sensors = flatten;
+        self
+    }
+
+    /// Enables or disables Windows PDH `\GPU Engine(*)\Utilization Percentage` counter tracking.
+    #[must_use]
+    pub fn with_gpu_engine_pdh(mut self, enable: bool) -> Self {
+        self.enable_gpu_engine_pdh = enable;
         self
     }
 
