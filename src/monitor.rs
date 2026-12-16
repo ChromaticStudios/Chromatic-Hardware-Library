@@ -6,9 +6,10 @@ use crate::config::MonitorConfig;
 use crate::error::ChlError;
 use crate::providers::ProviderSet;
 use crate::types::{
-    CpuInfo, CpuSnapshot, DataSource, GpuSnapshot, HardwareCategory, HardwareIdentity,
-    HardwareSnapshot, MemorySnapshot, OsInfo, ProcessInfo, SensorReading, SensorUnit,
-    StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    AlertSeverity, BatteryInfo, CpuInfo, CpuSnapshot, DataSource, GpuProcessMemory, GpuSnapshot,
+    HardwareAlert, HardwareCategory, HardwareIdentity, HardwareSnapshot, MemorySnapshot, OsInfo,
+    ProcessInfo, ReadingStatus, SensorReading, SensorUnit, StorageSnapshot, SystemSnapshot,
+    ThermalSnapshot,
 };
 
 /// Main entry point for querying hardware telemetry in CHL.
@@ -29,6 +30,12 @@ pub struct HardwareMonitor {
     providers: ProviderSet,
     last_poll: Option<Instant>,
     cached_snapshot: Option<HardwareSnapshot>,
+    cpu_cache: Option<(Instant, CpuSnapshot)>,
+    memory_cache: Option<(Instant, MemorySnapshot)>,
+    gpu_cache: Option<(Instant, GpuSnapshot)>,
+    storage_cache: Option<(Instant, StorageSnapshot)>,
+    system_cache: Option<(Instant, SystemSnapshot)>,
+    thermal_cache: Option<(Instant, ThermalSnapshot)>,
 }
 
 impl HardwareMonitor {
@@ -61,6 +68,12 @@ impl HardwareMonitor {
             providers,
             last_poll: None,
             cached_snapshot: None,
+            cpu_cache: None,
+            memory_cache: None,
+            gpu_cache: None,
+            storage_cache: None,
+            system_cache: None,
+            thermal_cache: None,
         }
     }
 
@@ -109,6 +122,8 @@ impl HardwareMonitor {
         sensors.extend(system.sensors.iter().cloned());
         sensors.extend(thermal.sensors.iter().cloned());
 
+        let alerts = collect_hardware_alerts(&memory, &storage);
+
         let snapshot = HardwareSnapshot {
             timestamp: SystemTime::now(),
             cpu,
@@ -117,6 +132,7 @@ impl HardwareMonitor {
             storage,
             system,
             thermal,
+            alerts,
             sensors,
         };
 
@@ -128,7 +144,12 @@ impl HardwareMonitor {
 
     /// Queries only CPU identification, utilization, and frequency.
     pub fn cpu(&mut self) -> CpuSnapshot {
-        match self.providers.cpu.read() {
+        if let (Some(ttl), Some((ts, cached))) = (self.config.category_cache_ttl, &self.cpu_cache)
+            && ts.elapsed() < ttl
+        {
+            return cached.clone();
+        }
+        let snap = match self.providers.cpu.read() {
             Ok(snapshot) => snapshot,
             Err(err) => CpuSnapshot {
                 info: CpuInfo {
@@ -154,12 +175,22 @@ impl HardwareMonitor {
                     &err,
                 )],
             },
+        };
+        if self.config.category_cache_ttl.is_some() {
+            self.cpu_cache = Some((Instant::now(), snap.clone()));
         }
+        snap
     }
 
     /// Queries only physical and virtual memory metrics.
     pub fn memory(&mut self) -> MemorySnapshot {
-        match self.providers.memory.read() {
+        if let (Some(ttl), Some((ts, cached))) =
+            (self.config.category_cache_ttl, &self.memory_cache)
+            && ts.elapsed() < ttl
+        {
+            return cached.clone();
+        }
+        let snap = match self.providers.memory.read() {
             Ok(snapshot) => snapshot,
             Err(err) => MemorySnapshot {
                 total_physical_bytes: 0,
@@ -172,6 +203,12 @@ impl HardwareMonitor {
                 available_virtual_bytes: 0,
                 commit_total_bytes: None,
                 commit_limit_bytes: None,
+                kernel_paged_bytes: None,
+                kernel_nonpaged_bytes: None,
+                kernel_total_bytes: None,
+                system_cache_bytes: None,
+                handle_count: None,
+                thread_count: None,
                 sensors: vec![provider_error_reading(
                     "memory.provider.status",
                     "Memory Provider",
@@ -179,12 +216,21 @@ impl HardwareMonitor {
                     &err,
                 )],
             },
+        };
+        if self.config.category_cache_ttl.is_some() {
+            self.memory_cache = Some((Instant::now(), snap.clone()));
         }
+        snap
     }
 
     /// Queries only GPU adapter information, memory usage, and engine utilization.
     pub fn gpu(&mut self) -> GpuSnapshot {
-        match self.providers.gpu.read() {
+        if let (Some(ttl), Some((ts, cached))) = (self.config.category_cache_ttl, &self.gpu_cache)
+            && ts.elapsed() < ttl
+        {
+            return cached.clone();
+        }
+        let snap = match self.providers.gpu.read() {
             Ok(snapshot) => snapshot,
             Err(err) => GpuSnapshot {
                 adapters: Vec::new(),
@@ -195,12 +241,22 @@ impl HardwareMonitor {
                     &err,
                 )],
             },
+        };
+        if self.config.category_cache_ttl.is_some() {
+            self.gpu_cache = Some((Instant::now(), snap.clone()));
         }
+        snap
     }
 
     /// Queries only physical disks, logical volumes, and accessible SMART probes.
     pub fn storage(&mut self) -> StorageSnapshot {
-        match self.providers.storage.read() {
+        if let (Some(ttl), Some((ts, cached))) =
+            (self.config.category_cache_ttl, &self.storage_cache)
+            && ts.elapsed() < ttl
+        {
+            return cached.clone();
+        }
+        let snap = match self.providers.storage.read() {
             Ok(snapshot) => snapshot,
             Err(err) => StorageSnapshot {
                 physical_disks: Vec::new(),
@@ -212,12 +268,22 @@ impl HardwareMonitor {
                     &err,
                 )],
             },
+        };
+        if self.config.category_cache_ttl.is_some() {
+            self.storage_cache = Some((Instant::now(), snap.clone()));
         }
+        snap
     }
 
     /// Queries general system information, OS metadata, SMBIOS identity, and uptime.
     pub fn system(&mut self) -> SystemSnapshot {
-        match self.providers.system.read(self.config.include_processes) {
+        if let (Some(ttl), Some((ts, cached))) =
+            (self.config.category_cache_ttl, &self.system_cache)
+            && ts.elapsed() < ttl
+        {
+            return cached.clone();
+        }
+        let snap = match self.providers.system.read(self.config.include_processes) {
             Ok(snapshot) => snapshot,
             Err(err) => SystemSnapshot {
                 os: OsInfo {
@@ -236,6 +302,13 @@ impl HardwareMonitor {
                     bios_version: None,
                 },
                 uptime_seconds: 0,
+                battery: BatteryInfo {
+                    has_battery: false,
+                    ac_online: None,
+                    charge_percent: None,
+                    is_charging: false,
+                    remaining_seconds: None,
+                },
                 process_count: None,
                 processes: None,
                 sensors: vec![provider_error_reading(
@@ -245,12 +318,22 @@ impl HardwareMonitor {
                     &err,
                 )],
             },
+        };
+        if self.config.category_cache_ttl.is_some() {
+            self.system_cache = Some((Instant::now(), snap.clone()));
         }
+        snap
     }
 
     /// Queries documented user-mode thermal interfaces (such as ACPI thermal zones).
     pub fn thermal(&mut self) -> ThermalSnapshot {
-        match self.providers.thermal.read() {
+        if let (Some(ttl), Some((ts, cached))) =
+            (self.config.category_cache_ttl, &self.thermal_cache)
+            && ts.elapsed() < ttl
+        {
+            return cached.clone();
+        }
+        let snap = match self.providers.thermal.read() {
             Ok(snapshot) => snapshot,
             Err(err) => ThermalSnapshot {
                 sensors: vec![provider_error_reading(
@@ -260,13 +343,129 @@ impl HardwareMonitor {
                     &err,
                 )],
             },
+        };
+        if self.config.category_cache_ttl.is_some() {
+            self.thermal_cache = Some((Instant::now(), snap.clone()));
         }
+        snap
     }
 
     /// Enumerates active OS processes on demand.
     pub fn processes(&mut self) -> Result<Vec<ProcessInfo>, ChlError> {
         self.providers.system.read_processes()
     }
+
+    /// Returns the top `limit` processes sorted by working set memory usage descending.
+    pub fn top_processes_by_memory(&mut self, limit: usize) -> Result<Vec<ProcessInfo>, ChlError> {
+        let mut procs = self.processes()?;
+        procs.sort_by_key(|a| std::cmp::Reverse(a.memory_bytes.unwrap_or(0)));
+        procs.truncate(limit);
+        Ok(procs)
+    }
+
+    /// Returns the top `limit` processes sorted by dedicated GPU VRAM usage descending (on demand).
+    pub fn top_gpu_processes(&mut self, limit: usize) -> Vec<GpuProcessMemory> {
+        let mut list = self.providers.gpu.read_gpu_processes();
+        list.truncate(limit);
+        list
+    }
+}
+
+/// Evaluates memory & storage telemetry for critical hardware or kernel anomalies.
+pub(crate) fn collect_hardware_alerts(
+    memory: &MemorySnapshot,
+    storage: &StorageSnapshot,
+) -> Vec<HardwareAlert> {
+    let mut alerts = Vec::new();
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    if let Some(nonpaged) = memory.kernel_nonpaged_bytes {
+        if nonpaged >= 4 * GIB {
+            alerts.push(HardwareAlert {
+                severity: AlertSeverity::Critical,
+                category: HardwareCategory::Memory,
+                source_id: "memory.kernel.nonpaged".to_owned(),
+                message: format!(
+                    "Kernel Nonpaged Pool is critically high ({:.2} GiB) — possible kernel driver memory leak",
+                    nonpaged as f64 / GIB as f64
+                ),
+            });
+        } else if nonpaged >= 2 * GIB {
+            alerts.push(HardwareAlert {
+                severity: AlertSeverity::Warning,
+                category: HardwareCategory::Memory,
+                source_id: "memory.kernel.nonpaged".to_owned(),
+                message: format!(
+                    "Kernel Nonpaged Pool is elevated ({:.2} GiB)",
+                    nonpaged as f64 / GIB as f64
+                ),
+            });
+        }
+    }
+
+    for disk in &storage.physical_disks {
+        if disk.health.predict_failure == Some(true) {
+            alerts.push(HardwareAlert {
+                severity: AlertSeverity::Critical,
+                category: HardwareCategory::Storage,
+                source_id: format!("storage.disk.{}.smart.predict_failure", disk.index),
+                message: format!(
+                    "Disk {} ({}) predicts imminent hardware failure (SMART)",
+                    disk.index, disk.model
+                ),
+            });
+        }
+        for (field, st) in [
+            ("smart.predict_failure", &disk.health.predict_failure_status),
+            ("temperature", &disk.health.temperature_status),
+        ] {
+            if let ReadingStatus::QueryFailed(msg) = st
+                && msg.contains("Hardware I/O fault")
+            {
+                alerts.push(HardwareAlert {
+                    severity: AlertSeverity::Critical,
+                    category: HardwareCategory::Storage,
+                    source_id: format!("storage.disk.{}.{field}", disk.index),
+                    message: format!(
+                        "Disk {} ({}, {}) reported a link/controller I/O fault: {msg}",
+                        disk.index, disk.model, disk.bus_type
+                    ),
+                });
+            }
+        }
+        if let Some(temp) = disk.health.temperature_celsius {
+            if temp >= 80.0 {
+                alerts.push(HardwareAlert {
+                    severity: AlertSeverity::Critical,
+                    category: HardwareCategory::Storage,
+                    source_id: format!("storage.disk.{}.temperature", disk.index),
+                    message: format!("Disk {} ({}) temperature critical: {temp:.1} °C", disk.index, disk.model),
+                });
+            } else if temp >= 70.0 {
+                alerts.push(HardwareAlert {
+                    severity: AlertSeverity::Warning,
+                    category: HardwareCategory::Storage,
+                    source_id: format!("storage.disk.{}.temperature", disk.index),
+                    message: format!("Disk {} ({}) temperature high: {temp:.1} °C", disk.index, disk.model),
+                });
+            }
+        }
+    }
+
+    for s in &storage.sensors {
+        if s.id.as_str().ends_with(".link")
+            && let ReadingStatus::QueryFailed(msg) = &s.status
+        {
+            alerts.push(HardwareAlert {
+                severity: AlertSeverity::Critical,
+                category: HardwareCategory::Storage,
+                source_id: s.id.0.clone(),
+                message: msg.clone(),
+            });
+        }
+    }
+
+    alerts
 }
 
 fn provider_error_reading(

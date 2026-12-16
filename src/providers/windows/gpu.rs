@@ -19,8 +19,8 @@ use crate::providers::windows::vendor::{
 };
 use crate::sensors::gpu as gpu_sensors;
 use crate::types::{
-    DataSource, GpuAdapterInfo, GpuEngineUtilization, GpuSnapshot, HardwareCategory, ReadingStatus,
-    SensorReading, SensorUnit, SensorValue,
+    DataSource, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory, GpuSnapshot,
+    HardwareCategory, ReadingStatus, SensorReading, SensorUnit, SensorValue,
 };
 
 struct StaticAdapter {
@@ -43,6 +43,8 @@ pub struct WindowsGpuProvider {
     engine_counter: Option<PdhCounter>,
     amd_backend: Option<Box<dyn VendorGpuBackend>>,
     nvidia_backend: Option<Box<dyn VendorGpuBackend>>,
+    proc_pdh: Option<PdhQuery>,
+    proc_vram_counter: Option<PdhCounter>,
 }
 
 // SAFETY: `IDXGIAdapter1` COM pointers in `StaticAdapter` are free-threaded / apartment-safe
@@ -88,6 +90,8 @@ impl WindowsGpuProvider {
             engine_counter,
             amd_backend,
             nvidia_backend,
+            proc_pdh: None,
+            proc_vram_counter: None,
         })
     }
 }
@@ -460,6 +464,49 @@ impl GpuProvider for WindowsGpuProvider {
             sensors,
         })
     }
+
+    fn read_gpu_processes(&mut self) -> Vec<GpuProcessMemory> {
+        if self.proc_pdh.is_none()
+            && let Ok(mut q) = PdhQuery::open()
+            && let Ok(c) = q.add_english_counter(r"\GPU Process Memory(*)\Dedicated Usage")
+        {
+            self.proc_pdh = Some(q);
+            self.proc_vram_counter = Some(c);
+        }
+
+        let (Some(pdh), Some(counter)) = (self.proc_pdh.as_mut(), self.proc_vram_counter) else {
+            return Vec::new();
+        };
+        if pdh.collect().is_err() {
+            return Vec::new();
+        }
+        let Ok(items) = pdh.read_double_array(counter) else {
+            return Vec::new();
+        };
+
+        let mut by_key: HashMap<(u32, u64), u64> = HashMap::new();
+        for item in items {
+            if let (Some(pid), Some(luid)) =
+                (parse_pdh_pid(&item.instance_name), parse_pdh_luid(&item.instance_name))
+            {
+                let bytes = item.value.max(0.0) as u64;
+                if bytes > 0 {
+                    *by_key.entry((pid, luid)).or_insert(0) += bytes;
+                }
+            }
+        }
+
+        let mut list: Vec<GpuProcessMemory> = by_key
+            .into_iter()
+            .map(|((pid, luid), dedicated_vram_bytes)| GpuProcessMemory {
+                pid,
+                luid,
+                dedicated_vram_bytes,
+            })
+            .collect();
+        list.sort_by_key(|a| std::cmp::Reverse(a.dedicated_vram_bytes));
+        list
+    }
 }
 
 fn vendor_float_sensor(
@@ -587,6 +634,14 @@ fn query_dxgi_vram(adapter: &IDXGIAdapter1) -> (Option<u64>, Option<u64>) {
         local_ok.then_some(local.CurrentUsage),
         non_local_ok.then_some(non_local.CurrentUsage),
     )
+}
+
+/// Extracts PID from a PDH GPU instance name such as `"pid_1234_luid_0x00000000_0x00010D4F_phys_0"`.
+pub(crate) fn parse_pdh_pid(instance_name: &str) -> Option<u32> {
+    let lower = instance_name.to_ascii_lowercase();
+    let rest = lower.strip_prefix("pid_")?;
+    let pid_str = rest.split('_').next()?;
+    pid_str.parse::<u32>().ok()
 }
 
 /// Extracts a packed LUID `u64` from a PDH GPU instance name such as

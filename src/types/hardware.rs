@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use super::sensor::{ReadingStatus, SensorReading};
+use super::sensor::{HardwareCategory, ReadingStatus, SensorReading};
 
 /// Type of processor cache reported by the operating system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,6 +100,18 @@ pub struct MemorySnapshot {
     pub commit_total_bytes: Option<u64>,
     /// System commit limit in bytes (from `GetPerformanceInfo`), if available.
     pub commit_limit_bytes: Option<u64>,
+    /// Kernel paged pool size in bytes (RAMMap-style breakdown from `GetPerformanceInfo`).
+    pub kernel_paged_bytes: Option<u64>,
+    /// Kernel nonpaged pool size in bytes (elevated values indicate driver pool leaks).
+    pub kernel_nonpaged_bytes: Option<u64>,
+    /// Total kernel memory in bytes (`KernelTotal * PageSize`).
+    pub kernel_total_bytes: Option<u64>,
+    /// Windows system file cache in bytes (`SystemCache * PageSize`).
+    pub system_cache_bytes: Option<u64>,
+    /// System-wide open handle count (`HandleCount`).
+    pub handle_count: Option<u32>,
+    /// System-wide active OS thread count (`ThreadCount`).
+    pub thread_count: Option<u32>,
     /// Individual memory sensor readings.
     pub sensors: Vec<SensorReading>,
 }
@@ -214,6 +226,10 @@ pub struct PhysicalDiskInfo {
     pub bus_type: String,
     /// Disk capacity in bytes, if accessible.
     pub capacity_bytes: Option<u64>,
+    /// Live read throughput in bytes/sec (from PDH `\PhysicalDisk(*)\Disk Read Bytes/sec`).
+    pub read_bytes_per_sec: Option<u64>,
+    /// Live write throughput in bytes/sec (from PDH `\PhysicalDisk(*)\Disk Write Bytes/sec`).
+    pub write_bytes_per_sec: Option<u64>,
     /// Best-effort health and SMART probe results.
     pub health: DiskHealthInfo,
 }
@@ -302,6 +318,34 @@ pub struct ProcessInfo {
     pub memory_bytes: Option<u64>,
 }
 
+/// Per-process dedicated GPU memory usage reported by WDDM PDH (`\GPU Process Memory(*)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct GpuProcessMemory {
+    /// Process ID (`PID`).
+    pub pid: u32,
+    /// Adapter LUID packed into `u64`.
+    pub luid: u64,
+    /// Dedicated GPU video memory used by this process in bytes.
+    pub dedicated_vram_bytes: u64,
+}
+
+/// System battery and AC power summary (`GetSystemPowerStatus`).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BatteryInfo {
+    /// `true` if the system has a battery installed (laptop/UPS).
+    pub has_battery: bool,
+    /// `Some(true)` when connected to AC mains, `Some(false)` on battery, `None` if unknown.
+    pub ac_online: Option<bool>,
+    /// Battery charge percentage (`0..=100`), if present.
+    pub charge_percent: Option<u8>,
+    /// `true` when actively charging.
+    pub is_charging: bool,
+    /// Estimated remaining battery runtime in seconds, if reported by Windows.
+    pub remaining_seconds: Option<u32>,
+}
+
 /// General system snapshot.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -312,12 +356,37 @@ pub struct SystemSnapshot {
     pub hardware: HardwareIdentity,
     /// Seconds elapsed since last boot.
     pub uptime_seconds: u64,
+    /// Battery and AC power status.
+    pub battery: BatteryInfo,
     /// Number of active processes, if enumerated.
     pub process_count: Option<u32>,
     /// Detailed process list when [`crate::MonitorConfig::include_processes`] is enabled.
     pub processes: Option<Vec<ProcessInfo>>,
     /// Individual system sensor readings.
     pub sensors: Vec<SensorReading>,
+}
+
+/// Severity level for an automated [`HardwareAlert`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AlertSeverity {
+    Info,
+    Warning,
+    Critical,
+}
+
+/// Diagnostic hardware or system anomaly detected during polling (e.g., SMART failure, I/O fault, pool leak).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct HardwareAlert {
+    /// Alert severity.
+    pub severity: AlertSeverity,
+    /// Affected hardware domain.
+    pub category: HardwareCategory,
+    /// Associated sensor or device identifier.
+    pub source_id: String,
+    /// Human-readable diagnostic explanation.
+    pub message: String,
 }
 
 /// Thermal telemetry snapshot.
@@ -346,6 +415,8 @@ pub struct HardwareSnapshot {
     pub system: SystemSnapshot,
     /// Thermal telemetry.
     pub thermal: ThermalSnapshot,
+    /// Automated diagnostic hardware/system alerts (e.g., Nonpaged Pool spikes, disk I/O or SMART faults).
+    pub alerts: Vec<HardwareAlert>,
     /// Flattened list of all sensor readings across every category.
     pub sensors: Vec<SensorReading>,
 }

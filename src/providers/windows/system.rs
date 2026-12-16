@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::ProcessStatus::{
     GetPerformanceInfo, GetProcessMemoryInfo, PERFORMANCE_INFORMATION, PROCESS_MEMORY_COUNTERS,
 };
@@ -24,8 +25,8 @@ use crate::providers::SystemProvider;
 use crate::providers::windows::{OwnedWinHandle, utf16_z_to_string};
 use crate::sensors::system as sys_sensors;
 use crate::types::{
-    DataSource, HardwareCategory, HardwareIdentity, OsInfo, ProcessInfo, SensorReading, SensorUnit,
-    SensorValue, SystemSnapshot,
+    BatteryInfo, DataSource, HardwareCategory, HardwareIdentity, OsInfo, ProcessInfo, SensorReading,
+    SensorUnit, SensorValue, SystemSnapshot,
 };
 
 /// Native Windows system information provider.
@@ -91,10 +92,13 @@ impl SystemProvider for WindowsSystemProvider {
             )),
         }
 
+        let battery = query_battery_info();
+
         Ok(SystemSnapshot {
             os: self.os.clone(),
             hardware: self.hardware.clone(),
             uptime_seconds,
+            battery,
             process_count,
             processes,
             sensors,
@@ -379,6 +383,39 @@ pub(crate) fn parse_smbios_rsmb(buf: &[u8]) -> HardwareIdentity {
     }
 
     id
+}
+
+fn query_battery_info() -> BatteryInfo {
+    let mut sps = SYSTEM_POWER_STATUS::default();
+    // SAFETY: `sps` is an initialized out-struct for `GetSystemPowerStatus`.
+    if unsafe { GetSystemPowerStatus(&mut sps) }.is_err() {
+        return BatteryInfo {
+            has_battery: false,
+            ac_online: None,
+            charge_percent: None,
+            is_charging: false,
+            remaining_seconds: None,
+        };
+    }
+
+    let has_battery = sps.BatteryFlag != 128 && sps.BatteryFlag != 255;
+    let ac_online = match sps.ACLineStatus {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    let charge_percent = (has_battery && sps.BatteryLifePercent <= 100).then_some(sps.BatteryLifePercent);
+    let is_charging = has_battery && (sps.BatteryFlag & 8) != 0;
+    let remaining_seconds =
+        (has_battery && sps.BatteryLifeTime != u32::MAX).then_some(sps.BatteryLifeTime);
+
+    BatteryInfo {
+        has_battery,
+        ac_online,
+        charge_percent,
+        is_charging,
+        remaining_seconds,
+    }
 }
 
 fn query_process_count() -> Option<u32> {

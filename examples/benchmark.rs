@@ -62,7 +62,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let t_init = Instant::now();
     let mut monitor = HardwareMonitor::with_config(
-        MonitorConfig::new().with_min_refresh_interval(None),
+        MonitorConfig::new()
+            .with_min_refresh_interval(None)
+            .with_category_cache_ttl(None),
     )?;
     let init_ms = t_init.elapsed().as_secs_f64() * 1000.0;
     println!("Cold HardwareMonitor::new(): {init_ms:.2} ms");
@@ -108,6 +110,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(rss) = current_rss_mib(&mut monitor) {
         println!("\nProcess Working Set (after benchmarks): {rss:.2} MiB");
     }
+
+    // Burst benchmark with 1 ms category micro-cache enabled
+    let mut cached_monitor = HardwareMonitor::with_config(
+        MonitorConfig::new()
+            .with_min_refresh_interval(None)
+            .with_category_cache_ttl(Some(Duration::from_millis(1))),
+    )?;
+    let _ = cached_monitor.read_all()?;
+    let s_cached = bench(2, 50, || {
+        let _ = black_box(cached_monitor.read_all());
+    });
+    print_stats("read_all() (1ms cache)", &s_cached);
 
     Ok(())
 }

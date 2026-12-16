@@ -2,8 +2,8 @@
 
 use crate::error::ChlError;
 use crate::types::{
-    CpuSnapshot, GpuSnapshot, MemorySnapshot, ProcessInfo, StorageSnapshot, SystemSnapshot,
-    ThermalSnapshot,
+    CpuSnapshot, GpuProcessMemory, GpuSnapshot, MemorySnapshot, ProcessInfo, StorageSnapshot,
+    SystemSnapshot, ThermalSnapshot,
 };
 
 #[cfg(windows)]
@@ -25,6 +25,11 @@ pub trait MemoryProvider: Send {
 pub trait GpuProvider: Send {
     /// Captures a GPU telemetry snapshot.
     fn read(&mut self) -> Result<GpuSnapshot, ChlError>;
+
+    /// Queries per-process dedicated GPU VRAM usage on demand (sorted descending by VRAM).
+    fn read_gpu_processes(&mut self) -> Vec<GpuProcessMemory> {
+        Vec::new()
+    }
 }
 
 /// Provider for physical disks, logical volumes, and SMART health probes.

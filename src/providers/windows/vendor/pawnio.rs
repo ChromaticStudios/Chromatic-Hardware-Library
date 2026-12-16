@@ -246,10 +246,8 @@ fn default_pawnio_dll_path() -> PathBuf {
 }
 
 fn resolve_intel_msr_blob(explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = explicit
-        && p.is_file()
-    {
-        return Some(p.to_path_buf());
+    if let Some(p) = explicit {
+        return p.is_file().then(|| p.to_path_buf());
     }
     if let Some(env_p) = std::env::var_os("CHL_PAWNIO_INTEL_MSR_MODULE") {
         let pb = PathBuf::from(env_p);
@@ -261,7 +259,19 @@ fn resolve_intel_msr_blob(explicit: Option<&Path>) -> Option<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
     let default_blob = base.join("PawnIO").join("modules").join("IntelMSR.bin");
-    default_blob.is_file().then_some(default_blob)
+    if default_blob.is_file() {
+        return Some(default_blob);
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let user_blob = PathBuf::from(local)
+            .join("ChromaticHardware")
+            .join("pawnio")
+            .join("IntelMSR.bin");
+        if user_blob.is_file() {
+            return Some(user_blob);
+        }
+    }
+    None
 }
 
 fn map_hresult(hr: i32, context: &str) -> ReadingStatus {

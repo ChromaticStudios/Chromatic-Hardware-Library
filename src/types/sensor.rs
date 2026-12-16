@@ -72,6 +72,7 @@ impl fmt::Display for HardwareCategory {
 pub enum SensorUnit {
     Percent,
     Bytes,
+    BytesPerSecond,
     Megahertz,
     Celsius,
     Watts,
@@ -86,6 +87,7 @@ impl fmt::Display for SensorUnit {
         let symbol = match self {
             Self::Percent => "%",
             Self::Bytes => "B",
+            Self::BytesPerSecond => "B/s",
             Self::Megahertz => "MHz",
             Self::Celsius => "°C",
             Self::Watts => "W",

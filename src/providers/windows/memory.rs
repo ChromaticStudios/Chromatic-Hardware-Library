@@ -58,14 +58,29 @@ impl MemoryProvider for WindowsMemoryProvider {
         }
         .is_ok();
 
-        let (commit_total_bytes, commit_limit_bytes) = if perf_ok {
+        let (
+            commit_total_bytes,
+            commit_limit_bytes,
+            kernel_paged_bytes,
+            kernel_nonpaged_bytes,
+            kernel_total_bytes,
+            system_cache_bytes,
+            handle_count,
+            thread_count,
+        ) = if perf_ok {
             let page_size = perf.PageSize as u64;
             (
                 Some((perf.CommitTotal as u64).saturating_mul(page_size)),
                 Some((perf.CommitLimit as u64).saturating_mul(page_size)),
+                Some((perf.KernelPaged as u64).saturating_mul(page_size)),
+                Some((perf.KernelNonpaged as u64).saturating_mul(page_size)),
+                Some((perf.KernelTotal as u64).saturating_mul(page_size)),
+                Some((perf.SystemCache as u64).saturating_mul(page_size)),
+                Some(perf.HandleCount),
+                Some(perf.ThreadCount),
             )
         } else {
-            (None, None)
+            (None, None, None, None, None, None, None, None)
         };
 
         let mut sensors = vec![
@@ -153,6 +168,28 @@ impl MemoryProvider for WindowsMemoryProvider {
             )),
         }
 
+        for (id, name, val_opt) in [
+            (mem_sensors::ID_KERNEL_PAGED, "Kernel Paged Pool", kernel_paged_bytes),
+            (
+                mem_sensors::ID_KERNEL_NONPAGED,
+                "Kernel Nonpaged Pool",
+                kernel_nonpaged_bytes,
+            ),
+            (mem_sensors::ID_KERNEL_TOTAL, "Kernel Total Memory", kernel_total_bytes),
+            (mem_sensors::ID_SYSTEM_CACHE, "System File Cache", system_cache_bytes),
+        ] {
+            match val_opt {
+                Some(v) => sensors.push(mem_sensors::bytes_reading(id, name, v, DataSource::Win32Api)),
+                None => sensors.push(SensorReading::unavailable(
+                    id,
+                    name,
+                    HardwareCategory::Memory,
+                    SensorUnit::Bytes,
+                    DataSource::Win32Api,
+                )),
+            }
+        }
+
         Ok(MemorySnapshot {
             total_physical_bytes,
             available_physical_bytes,
@@ -164,6 +201,12 @@ impl MemoryProvider for WindowsMemoryProvider {
             available_virtual_bytes: status.ullAvailVirtual,
             commit_total_bytes,
             commit_limit_bytes,
+            kernel_paged_bytes,
+            kernel_nonpaged_bytes,
+            kernel_total_bytes,
+            system_cache_bytes,
+            handle_count,
+            thread_count,
             sensors,
         })
     }

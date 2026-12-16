@@ -18,6 +18,18 @@ pub fn disk_predict_failure_id(disk_index: u32) -> String {
     format!("storage.disk.{disk_index}.smart.predict_failure")
 }
 
+/// Formats a physical disk live read throughput sensor ID.
+#[must_use]
+pub fn disk_read_bps_id(disk_index: u32) -> String {
+    format!("storage.disk.{disk_index}.throughput.read")
+}
+
+/// Formats a physical disk live write throughput sensor ID.
+#[must_use]
+pub fn disk_write_bps_id(disk_index: u32) -> String {
+    format!("storage.disk.{disk_index}.throughput.write")
+}
+
 /// Formats a logical volume identifier suffix from a mount point like `"C:\\"`.
 #[must_use]
 pub fn normalize_mount_key(mount_point: &str) -> String {

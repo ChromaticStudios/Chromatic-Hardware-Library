@@ -84,6 +84,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Available RAM: {:.2} GiB",
         snap.memory.available_physical_bytes as f64 / GIB
     );
+    println!(
+        "Kernel Breakdown (RAMMap): Nonpaged {} | Paged {} | SystemCache {} | Handles: {:?} | Threads: {:?}",
+        snap.memory
+            .kernel_nonpaged_bytes
+            .map_or_else(|| "N/A".to_owned(), |b| format!("{:.1} MiB", b as f64 / MIB)),
+        snap.memory
+            .kernel_paged_bytes
+            .map_or_else(|| "N/A".to_owned(), |b| format!("{:.1} MiB", b as f64 / MIB)),
+        snap.memory
+            .system_cache_bytes
+            .map_or_else(|| "N/A".to_owned(), |b| format!("{:.1} MiB", b as f64 / MIB)),
+        snap.memory.handle_count,
+        snap.memory.thread_count
+    );
+    if snap.system.battery.has_battery {
+        println!(
+            "Battery: {:?}% (AC: {:?}, Charging: {})",
+            snap.system.battery.charge_percent,
+            snap.system.battery.ac_online,
+            snap.system.battery.is_charging
+        );
+    }
 
     println!("\n=== GPU ===");
     for gpu in &snap.gpu.adapters {
@@ -141,8 +163,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("\n=== STORAGE ===");
     for disk in &snap.storage.physical_disks {
+        let r_mb = disk.read_bytes_per_sec.map_or_else(|| "-".to_owned(), |b| format!("{:.2} MB/s", b as f64 / MIB));
+        let w_mb = disk.write_bytes_per_sec.map_or_else(|| "-".to_owned(), |b| format!("{:.2} MB/s", b as f64 / MIB));
         println!(
-            "Disk {}: {} [{}] — {} (PredictFailure: {:?} [{}], Temp: {:?} [{}])",
+            "Disk {}: {} [{}] — {} (R: {r_mb}, W: {w_mb}, PredictFailure: {:?} [{}], Temp: {:?} [{}])",
             disk.index,
             disk.model,
             disk.bus_type,
@@ -169,6 +193,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n=== THERMAL ===");
     for sensor in &snap.thermal.sensors {
         println!("{} -> {:?} ({})", sensor.name, sensor.value, sensor.status);
+    }
+
+    println!("\n=== TOP 3 RAM & GPU VRAM CONSUMERS ===");
+    if let Ok(top_ram) = monitor.top_processes_by_memory(3) {
+        for p in top_ram {
+            println!(
+                "  RAM PID {:>6} ({}): {:.1} MiB",
+                p.pid,
+                p.name,
+                p.memory_bytes.unwrap_or(0) as f64 / MIB
+            );
+        }
+    }
+    for g in monitor.top_gpu_processes(3) {
+        println!(
+            "  GPU PID {:>6} (LUID 0x{:X}): {:.1} MiB VRAM",
+            g.pid,
+            g.luid,
+            g.dedicated_vram_bytes as f64 / MIB
+        );
+    }
+
+    if !snap.alerts.is_empty() {
+        println!("\n=== HARDWARE ALERTS ===");
+        for alert in &snap.alerts {
+            println!("[{:?}] [{}] {}", alert.severity, alert.source_id, alert.message);
+        }
     }
 
     println!("\n=== EXPLICITLY UNSUPPORTED / UNAVAILABLE SENSORS ===");

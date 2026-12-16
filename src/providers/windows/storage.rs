@@ -1,5 +1,6 @@
 //! Windows storage provider: logical volumes, physical disks, and best-effort SMART/temperature probes.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
@@ -21,6 +22,7 @@ use windows::core::{HSTRING, PCWSTR};
 
 use crate::error::ChlError;
 use crate::providers::StorageProvider;
+use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
 use crate::providers::windows::{OwnedWinHandle, utf16_z_to_string};
 use crate::sensors::storage as storage_sensors;
 use crate::types::{
@@ -30,14 +32,18 @@ use crate::types::{
 
 const MAX_PHYSICAL_DRIVES: u32 = 16;
 
-/// Native Windows storage monitoring provider with configurable topology and health caching.
+/// Native Windows storage monitoring provider with configurable topology, health caching, and throughput PDH.
 pub struct WindowsStorageProvider {
     enable_smart_probe: bool,
     topology_refresh_interval: Option<Duration>,
     health_refresh_interval: Option<Duration>,
     cached_disks: Vec<PhysicalDiskInfo>,
+    known_internal_disks: Vec<(u32, String)>,
     last_topology_scan: Option<Instant>,
     last_health_scan: Option<Instant>,
+    pdh: Option<PdhQuery>,
+    read_counter: Option<PdhCounter>,
+    write_counter: Option<PdhCounter>,
 }
 
 impl WindowsStorageProvider {
@@ -47,15 +53,46 @@ impl WindowsStorageProvider {
         topology_refresh_interval: Option<Duration>,
         health_refresh_interval: Option<Duration>,
     ) -> Self {
+        let (pdh, read_counter, write_counter) = match PdhQuery::open() {
+            Ok(mut q) => {
+                let r = q
+                    .add_english_counter(r"\PhysicalDisk(*)\Disk Read Bytes/sec")
+                    .ok();
+                let w = q
+                    .add_english_counter(r"\PhysicalDisk(*)\Disk Write Bytes/sec")
+                    .ok();
+                if r.is_some() || w.is_some() {
+                    let _ = q.collect();
+                    (Some(q), r, w)
+                } else {
+                    (None, None, None)
+                }
+            }
+            Err(_) => (None, None, None),
+        };
+
         Self {
             enable_smart_probe,
             topology_refresh_interval,
             health_refresh_interval,
             cached_disks: Vec::new(),
+            known_internal_disks: Vec::new(),
             last_topology_scan: None,
             last_health_scan: None,
+            pdh,
+            read_counter,
+            write_counter,
         }
     }
+}
+
+/// Parses PDH `\PhysicalDisk(*)` instance name like `"0 C: D:"` into disk index `Some(0)`.
+pub(crate) fn parse_pdh_disk_index(instance_name: &str) -> Option<u32> {
+    let trimmed = instance_name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("_Total") {
+        return None;
+    }
+    trimmed.split_whitespace().next()?.parse::<u32>().ok()
 }
 
 fn is_refresh_due(last: Option<Instant>, interval: Option<Duration>) -> bool {
@@ -71,6 +108,13 @@ impl StorageProvider for WindowsStorageProvider {
         let topology_due = is_refresh_due(self.last_topology_scan, self.topology_refresh_interval);
         if topology_due {
             self.cached_disks = enumerate_physical_disks(self.enable_smart_probe);
+            for d in &self.cached_disks {
+                if matches!(d.bus_type.as_str(), "SATA" | "NVMe" | "ATA" | "SCSI" | "SAS")
+                    && !self.known_internal_disks.iter().any(|(idx, _)| *idx == d.index)
+                {
+                    self.known_internal_disks.push((d.index, d.model.clone()));
+                }
+            }
             let now = Instant::now();
             self.last_topology_scan = Some(now);
             if self.enable_smart_probe {
@@ -85,10 +129,55 @@ impl StorageProvider for WindowsStorageProvider {
             self.last_health_scan = Some(Instant::now());
         }
 
+        let mut read_bps_map: HashMap<u32, u64> = HashMap::new();
+        let mut write_bps_map: HashMap<u32, u64> = HashMap::new();
+        if let Some(pdh) = self.pdh.as_mut()
+            && pdh.collect().is_ok()
+            && pdh.samples_collected() >= 2
+        {
+            if let Some(c) = self.read_counter
+                && let Ok(items) = pdh.read_double_array(c)
+            {
+                for item in items {
+                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
+                        read_bps_map.insert(idx, item.value.max(0.0) as u64);
+                    }
+                }
+            }
+            if let Some(c) = self.write_counter
+                && let Ok(items) = pdh.read_double_array(c)
+            {
+                for item in items {
+                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
+                        write_bps_map.insert(idx, item.value.max(0.0) as u64);
+                    }
+                }
+            }
+        }
+
+        for disk in &mut self.cached_disks {
+            disk.read_bytes_per_sec = read_bps_map.get(&disk.index).copied();
+            disk.write_bytes_per_sec = write_bps_map.get(&disk.index).copied();
+        }
+
         let physical_disks = self.cached_disks.clone();
         let volumes = enumerate_logical_volumes();
 
         let mut sensors = Vec::new();
+
+        for (known_idx, known_model) in &self.known_internal_disks {
+            if !physical_disks.iter().any(|d| d.index == *known_idx) {
+                sensors.push(SensorReading::query_failed(
+                    format!("storage.disk.{known_idx}.link"),
+                    format!("Disk {known_idx} ({known_model}) Link"),
+                    HardwareCategory::Storage,
+                    SensorUnit::Unitless,
+                    DataSource::StorageIoctl,
+                    "Internal disk vanished (possible SATA/NVMe cable or controller link loss)"
+                        .to_owned(),
+                ));
+            }
+        }
 
         for disk in &physical_disks {
             if let Some(cap) = disk.capacity_bytes {
@@ -107,6 +196,27 @@ impl StorageProvider for WindowsStorageProvider {
                     HardwareCategory::Storage,
                     SensorUnit::Bytes,
                     DataSource::StorageIoctl,
+                ));
+            }
+
+            if let Some(rbps) = disk.read_bytes_per_sec {
+                sensors.push(SensorReading::ok(
+                    storage_sensors::disk_read_bps_id(disk.index),
+                    format!("Disk {} ({}) Read Throughput", disk.index, disk.model),
+                    HardwareCategory::Storage,
+                    SensorValue::Unsigned(rbps),
+                    SensorUnit::BytesPerSecond,
+                    DataSource::Pdh,
+                ));
+            }
+            if let Some(wbps) = disk.write_bytes_per_sec {
+                sensors.push(SensorReading::ok(
+                    storage_sensors::disk_write_bps_id(disk.index),
+                    format!("Disk {} ({}) Write Throughput", disk.index, disk.model),
+                    HardwareCategory::Storage,
+                    SensorValue::Unsigned(wbps),
+                    SensorUnit::BytesPerSecond,
+                    DataSource::Pdh,
                 ));
             }
 
@@ -371,6 +481,8 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> Vec<PhysicalDiskInfo> {
             firmware,
             bus_type,
             capacity_bytes,
+            read_bytes_per_sec: None,
+            write_bytes_per_sec: None,
             health,
         });
     }
@@ -737,6 +849,10 @@ fn map_ioctl_error_to_status(code: u32) -> ReadingStatus {
         ReadingStatus::AccessDenied
     } else if code == ERROR_INVALID_FUNCTION.0 || code == ERROR_NOT_SUPPORTED.0 {
         ReadingStatus::HardwareNotSupported
+    } else if matches!(code, 21 | 23 | 31 | 1117) {
+        ReadingStatus::QueryFailed(format!(
+            "Hardware I/O fault (Win32 error {code} — check SATA/power cable or controller)"
+        ))
     } else {
         ReadingStatus::QueryFailed(format!("Win32 error {code}"))
     }

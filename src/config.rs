@@ -50,6 +50,11 @@ pub struct MonitorConfig {
     ///
     /// Defaults to `Some(Duration::from_secs(5))`. Set to `None` to re-probe on every `storage()` call.
     pub storage_health_refresh_interval: Option<Duration>,
+    /// Coalescing micro-cache TTL for individual category queries (`cpu()`, `memory()`, `gpu()`, etc.).
+    ///
+    /// When two calls hit the same category within `category_cache_ttl` (default `1 ms`), CHL
+    /// returns the cached snapshot without sending duplicate syscalls to the OS/kernel.
+    pub category_cache_ttl: Option<Duration>,
 }
 
 impl Default for MonitorConfig {
@@ -64,6 +69,7 @@ impl Default for MonitorConfig {
             pawnio_intel_msr_module: None,
             storage_topology_refresh_interval: Some(Duration::from_secs(30)),
             storage_health_refresh_interval: Some(Duration::from_secs(5)),
+            category_cache_ttl: Some(Duration::from_millis(1)),
         }
     }
 }
@@ -135,6 +141,13 @@ impl MonitorConfig {
     #[must_use]
     pub fn with_storage_health_refresh_interval(mut self, interval: Option<Duration>) -> Self {
         self.storage_health_refresh_interval = interval;
+        self
+    }
+
+    /// Sets the per-category micro-cache TTL to coalesce duplicate calls within milliseconds.
+    #[must_use]
+    pub fn with_category_cache_ttl(mut self, ttl: Option<Duration>) -> Self {
+        self.category_cache_ttl = ttl;
         self
     }
 }
