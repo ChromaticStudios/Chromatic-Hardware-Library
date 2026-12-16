@@ -1,12 +1,12 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.4.0-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
-[![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-0.5.0--beta.1-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=beta)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
 
-> **Current stable release:** `v0.4.0` (`stable` branch, pure user-mode by default) | **Development branch:** `beta` (`v0.4.0` synced)
+> **Current branch version:** `v0.5.0-beta.1` (`beta` branch) | **Stable branch:** `v0.4.0` (`stable` branch, pure user-mode) | **PawnIO branch:** `CHL-PIO`
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
 
@@ -17,7 +17,8 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.4.0` | **Pure user-mode Windows 10/11 + native Linux (`/proc`, `/sys`, `hwmon`, `DRM`)** (`default = []`, zero kernel drivers or PawnIO active by default), already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), `MetricHistory` rollups (`rate_of_change`, `samples`, `to_csv`), SemVer `#[non_exhaustive]` & sealed internal modules, and multiplatform GitHub Actions CI. |
-| **Beta / Experimental** | `beta` | `0.4.0` | Synchronized with `stable` `v0.4.0` and ready for the next `v0.5.0-beta.1` cycle (plus opt-in `--features experimental-pawnio` testing on **Intel + AMD Ryzen**). |
+| **Beta / Development** | `beta` | `0.5.0-beta.1` | High-performance caching & telemetry upgrade: zero-clone `read_all_shared() -> Arc<HardwareSnapshot>`, thread-safe single-flight `SharedMonitor`, adaptive `CategoryCacheTtls` (`with_smart_cache_defaults()`), `read_selected(&[HardwareCategory])` partial polling, zero-alloc `SensorId(Cow<'static, str>)`, split `\GPU Engine` PDH cadence (`gpu_engine_refresh_interval`), `examples/dump_hardware.rs`, multi-GPU/Ryzen mocks, and standard `LICENSE-MIT` + `LICENSE-APACHE`. |
+| **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
 
@@ -88,7 +89,7 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capabilities (`v0.4.0`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capabilities (`v0.5.0-beta.1`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|
@@ -130,7 +131,8 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 1. **Phase 1 (`v0.1.0`, Closed)**: Windows 10/11 native documented user-mode APIs.
 2. **Phase 2 (`v0.2.0`, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
 3. **Phase 3 (`v0.3.0` / `v0.3.1`, Closed)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot`, NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
-4. **Phase 4 (`stable` v0.4.0, Released)**: Native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), History Engine export (`rate_of_change`/`samples`/`to_csv`), SemVer `#[non_exhaustive]` & sealed internal modules, and multiplatform GitHub Actions CI (`windows-latest` + `ubuntu-latest`). Default features (`default = []`) remain strictly user-mode without PawnIO.
+4. **Phase 4 (`stable` v0.4.0, Closed)**: Native Linux providers, `GetIfEntry2` + ADL2/GPU PDH latency optimizations, History Engine export, SemVer `#[non_exhaustive]` & multiplatform CI (`windows-latest` + `ubuntu-latest`), published on crates.io.
+5. **Phase 5 (`beta` v0.5.0-beta.1, Current)**: Zero-clone `Arc<HardwareSnapshot>` (`read_all_shared`), thread-safe single-flight `SharedMonitor`, `CategoryCacheTtls` (`with_smart_cache_defaults`), `read_selected`, zero-alloc `SensorId(Cow<'static, str>)`, split `\GPU Engine` PDH cadence (`gpu_engine_refresh_interval`), and anonymized `dump_hardware` diagnostics.
 
 ## License
 

@@ -2,6 +2,20 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.0-beta.1] — Zero-Clone `Arc` Cache, `SharedMonitor`, Adaptive TTLs & GPU PDH Split (`beta` branch)
+
+### Added
+- **Zero-Clone Shared Snapshots & Single-Flight Concurrency ([monitor.rs](src/monitor.rs), [lib.rs](src/lib.rs))**: Added `HardwareMonitor::read_all_shared() -> Result<Arc<HardwareSnapshot>, ChlError>` returning zero-copy `Arc` hits with `DataFreshness::Cached`, plus thread-safe `SharedMonitor` coalescing concurrent polling across threads cleanly.
+- **Selective Category Polling ([monitor.rs](src/monitor.rs))**: Added `HardwareMonitor::read_selected(&[HardwareCategory])` and `SharedMonitor::read_selected` so callers querying specific subsystems (e.g., CPU + Memory + GPU) skip unselected OS/IOCTL/network probes completely.
+- **Adaptive Per-Category Cache TTLs ([config.rs](src/config.rs))**: Added `CategoryCacheTtls`, `MonitorConfig::with_category_ttls()`, `MonitorConfig::with_smart_cache_defaults()` (`cpu`/`memory`/`gpu`/`network`: `100 ms`, `thermal`: `500 ms`, `storage`: `2 s`, `system`: `30 s`), and `MonitorConfig::with_gpu_engine_refresh_interval(Option<Duration>)` (default `250 ms`).
+- **Anonymized Diagnostic Dumper ([examples/dump_hardware.rs](examples/dump_hardware.rs))**: Added zero-dependency JSON hardware/status diagnostic example omitting hostnames and drive serials for bug reports.
+- **Multi-GPU, Ryzen Math & Cache Tests ([src/tests.rs](src/tests.rs))**: Added unit tests for `Arc::ptr_eq` cache hits, 4-thread `SharedMonitor` single-flight coalescing, `read_selected` skipping unrequested providers, `CategoryCacheTtls`, simulated RTX 4070 / Optimus / Intel Arc setups, and AMD Ryzen SMN/RAPL math.
+- **Dual-License Files ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE))**: Added explicit repository license files matching `Cargo.toml` (`MIT OR Apache-2.0`).
+
+### Changed (Performance)
+- **GPU PDH Engine Split ([gpu.rs](src/providers/windows/gpu.rs), [windows/mod.rs](src/providers/windows/mod.rs))**: Decoupled `\GPU Engine(*)\Utilization Percentage` polling into a dedicated `engine_pdh` refreshed on `gpu_engine_refresh_interval` (`250 ms` default) while keeping global VRAM counters and ADL2/NVML telemetry live every poll.
+- **Zero-Alloc `SensorId` ([sensor.rs](src/types/sensor.rs))**: Changed `SensorId` from `String` to `Cow<'static, str>` with `From<&'static str>`, avoiding heap allocations for static sensor IDs.
+
 ## [0.4.0] — Cross-Platform Linux Support, High-Speed Polling & SemVer Hardening (`stable` release)
 
 Promotes all validated user-mode, cross-platform, security, and performance work from `v0.4.0-beta.1` through `v0.4.0-beta.7` to `stable` (with `default = []` keeping PawnIO strictly opt-in so default `stable` remains 100% pure user-mode).

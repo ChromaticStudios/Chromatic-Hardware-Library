@@ -3,6 +3,119 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::types::HardwareCategory;
+
+/// Per-category cache TTL overrides for [`MonitorConfig`].
+///
+/// When a category field is `Some(duration)`, that category overrides the fallback
+/// [`MonitorConfig::category_cache_ttl`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CategoryCacheTtls {
+    pub cpu: Option<Duration>,
+    pub memory: Option<Duration>,
+    pub gpu: Option<Duration>,
+    pub storage: Option<Duration>,
+    pub network: Option<Duration>,
+    pub system: Option<Duration>,
+    pub thermal: Option<Duration>,
+}
+
+impl CategoryCacheTtls {
+    /// Creates an empty [`CategoryCacheTtls`] with no per-category overrides.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            cpu: None,
+            memory: None,
+            gpu: None,
+            storage: None,
+            network: None,
+            system: None,
+            thermal: None,
+        }
+    }
+
+    /// Preset with adaptive TTLs matched to each subsystem's volatility:
+    /// `cpu`/`memory`/`gpu`/`network` at `100 ms`, `thermal` at `500 ms`, `storage` at `2 s`, `system` at `30 s`.
+    #[must_use]
+    pub const fn smart_defaults() -> Self {
+        Self {
+            cpu: Some(Duration::from_millis(100)),
+            memory: Some(Duration::from_millis(100)),
+            gpu: Some(Duration::from_millis(100)),
+            storage: Some(Duration::from_secs(2)),
+            network: Some(Duration::from_millis(100)),
+            system: Some(Duration::from_secs(30)),
+            thermal: Some(Duration::from_millis(500)),
+        }
+    }
+
+    /// Sets CPU cache TTL override.
+    #[must_use]
+    pub const fn with_cpu(mut self, ttl: Option<Duration>) -> Self {
+        self.cpu = ttl;
+        self
+    }
+
+    /// Sets memory cache TTL override.
+    #[must_use]
+    pub const fn with_memory(mut self, ttl: Option<Duration>) -> Self {
+        self.memory = ttl;
+        self
+    }
+
+    /// Sets GPU cache TTL override.
+    #[must_use]
+    pub const fn with_gpu(mut self, ttl: Option<Duration>) -> Self {
+        self.gpu = ttl;
+        self
+    }
+
+    /// Sets storage cache TTL override.
+    #[must_use]
+    pub const fn with_storage(mut self, ttl: Option<Duration>) -> Self {
+        self.storage = ttl;
+        self
+    }
+
+    /// Sets network cache TTL override.
+    #[must_use]
+    pub const fn with_network(mut self, ttl: Option<Duration>) -> Self {
+        self.network = ttl;
+        self
+    }
+
+    /// Sets system cache TTL override.
+    #[must_use]
+    pub const fn with_system(mut self, ttl: Option<Duration>) -> Self {
+        self.system = ttl;
+        self
+    }
+
+    /// Sets thermal cache TTL override.
+    #[must_use]
+    pub const fn with_thermal(mut self, ttl: Option<Duration>) -> Self {
+        self.thermal = ttl;
+        self
+    }
+
+    /// Returns the override configured for `category`, if any.
+    #[must_use]
+    pub const fn get(&self, category: HardwareCategory) -> Option<Duration> {
+        match category {
+            HardwareCategory::Cpu => self.cpu,
+            HardwareCategory::Memory => self.memory,
+            HardwareCategory::Gpu => self.gpu,
+            HardwareCategory::Storage => self.storage,
+            HardwareCategory::Network => self.network,
+            HardwareCategory::System => self.system,
+            HardwareCategory::Thermal => self.thermal,
+        }
+    }
+}
+
 /// Controls polling behavior and optional hardware probes in [`crate::HardwareMonitor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -65,6 +178,12 @@ pub struct MonitorConfig {
     ///
     /// When `false`, network querying adds zero overhead. Defaults to `true`.
     pub enable_network: bool,
+    /// Optional per-category cache TTL overrides (takes precedence over `category_cache_ttl`).
+    pub category_cache_ttls: CategoryCacheTtls,
+    /// Minimum interval between polling Windows PDH `\GPU Engine(*)\Utilization Percentage` counters.
+    ///
+    /// Defaults to `Some(Duration::from_millis(250))`. Set to `None` to poll engine counters every `gpu()` call.
+    pub gpu_engine_refresh_interval: Option<Duration>,
 }
 
 impl Default for MonitorConfig {
@@ -82,6 +201,8 @@ impl Default for MonitorConfig {
             storage_health_refresh_interval: Some(Duration::from_secs(5)),
             category_cache_ttl: Some(Duration::from_millis(1)),
             enable_network: true,
+            category_cache_ttls: CategoryCacheTtls::new(),
+            gpu_engine_refresh_interval: Some(Duration::from_millis(250)),
         }
     }
 }
@@ -175,5 +296,35 @@ impl MonitorConfig {
     pub fn with_network(mut self, enable: bool) -> Self {
         self.enable_network = enable;
         self
+    }
+
+    /// Sets custom per-category cache TTL overrides.
+    #[must_use]
+    pub fn with_category_ttls(mut self, ttls: CategoryCacheTtls) -> Self {
+        self.category_cache_ttls = ttls;
+        self
+    }
+
+    /// Enables adaptive per-category cache TTLs ([`CategoryCacheTtls::smart_defaults`]).
+    #[must_use]
+    pub fn with_smart_cache_defaults(mut self) -> Self {
+        self.category_cache_ttls = CategoryCacheTtls::smart_defaults();
+        self
+    }
+
+    /// Sets the refresh interval for Windows PDH `\GPU Engine(*)\Utilization Percentage` polling.
+    #[must_use]
+    pub fn with_gpu_engine_refresh_interval(mut self, interval: Option<Duration>) -> Self {
+        self.gpu_engine_refresh_interval = interval;
+        self
+    }
+
+    /// Returns the effective cache TTL for `category` (category override or `category_cache_ttl`).
+    #[must_use]
+    pub const fn effective_category_ttl(&self, category: HardwareCategory) -> Option<Duration> {
+        match self.category_cache_ttls.get(category) {
+            Some(ttl) => Some(ttl),
+            None => self.category_cache_ttl,
+        }
     }
 }

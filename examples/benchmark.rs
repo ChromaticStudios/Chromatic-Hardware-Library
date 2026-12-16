@@ -145,7 +145,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let s_cached = bench(2, 50, || {
         let _ = black_box(cached_monitor.read_all());
     });
-    print_stats("read_all() (cached hit)", &s_cached);
+    print_stats("read_all() (cached clone)", &s_cached);
+
+    let s_arc = bench(2, 50, || {
+        let _ = black_box(cached_monitor.read_all_shared());
+    });
+    print_stats("read_all_shared() (Arc hit)", &s_arc);
+
+    let s_sel = bench(2, 30, || {
+        let _ = black_box(monitor.read_selected(&[
+            chromatic_hardware::HardwareCategory::Cpu,
+            chromatic_hardware::HardwareCategory::Memory,
+            chromatic_hardware::HardwareCategory::Gpu,
+        ]));
+    });
+    print_stats("read_selected(Cpu+Mem+Gpu)", &s_sel);
 
     Ok(())
 }
