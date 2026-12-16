@@ -53,7 +53,7 @@ impl<T> RingBuffer<T> {
     }
 
     /// Iterates from oldest to newest.
-    pub fn iter(&self) -> impl Iterator<Item = &T> {
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
         self.buf.iter()
     }
 
@@ -160,6 +160,37 @@ impl MetricHistory {
     #[must_use]
     pub fn p99(&self) -> Option<f64> {
         self.percentile(99.0)
+    }
+
+    /// Difference between the most recent sample and the immediately preceding sample.
+    #[must_use]
+    pub fn rate_of_change(&self) -> Option<f64> {
+        let len = self.samples.len();
+        if len < 2 {
+            return None;
+        }
+        let mut iter = self.samples.iter().rev();
+        let last = *iter.next()?;
+        let prev = *iter.next()?;
+        Some(last - prev)
+    }
+
+    /// Returns all stored samples in chronological order (oldest to newest).
+    #[must_use]
+    pub fn samples(&self) -> Vec<f64> {
+        self.samples.iter().copied().collect()
+    }
+
+    /// Exports stored samples as simple CSV (`index,value\n...`).
+    #[must_use]
+    pub fn to_csv(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(16 + self.samples.len() * 16);
+        out.push_str("index,value\n");
+        for (idx, val) in self.samples.iter().enumerate() {
+            let _ = writeln!(out, "{idx},{val}");
+        }
+        out
     }
 
     /// Number of stored samples.

@@ -1007,3 +1007,73 @@ fn windows_pdh_disk_and_pid_parsers() {
     bad_log[3] = 150;
     assert!(parse_nvme_smart_log(&bad_log).is_none());
 }
+
+#[test]
+fn metric_history_rate_of_change_and_csv_export() {
+    let mut hist = MetricHistory::with_capacity(4);
+    assert_eq!(hist.rate_of_change(), None);
+    hist.push(10.0);
+    assert_eq!(hist.rate_of_change(), None);
+    hist.push(15.5);
+    hist.push(12.5);
+    assert_eq!(hist.rate_of_change(), Some(-3.0));
+    assert_eq!(hist.samples(), vec![10.0, 15.5, 12.5]);
+    assert_eq!(hist.to_csv(), "index,value\n0,10\n1,15.5\n2,12.5\n");
+}
+
+#[test]
+fn adversarial_binary_and_text_parsers_never_panic() {
+    use crate::providers::linux::parsers::{
+        parse_proc_cpuinfo, parse_proc_diskstats, parse_proc_meminfo, parse_proc_net_dev,
+        parse_proc_stat,
+    };
+    #[cfg(windows)]
+    use crate::providers::windows::{
+        storage::{parse_nvme_smart_log, parse_storage_device_descriptor},
+        system::parse_smbios_rsmb,
+    };
+
+    let mut state: u64 = 0x5DEE_CE66_D1A4_F87D;
+    let mut next_u8 = || -> u8 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 32) as u8
+    };
+
+    for len in [0usize, 1, 7, 8, 36, 175, 176, 512, 600] {
+        for pat in [0u8, 0xFF, 0xAA] {
+            let buf = if pat == 0xAA {
+                (0..len).map(|_| next_u8()).collect::<Vec<u8>>()
+            } else {
+                vec![pat; len]
+            };
+
+            #[cfg(windows)]
+            {
+                let _ = parse_smbios_rsmb(&buf);
+                let _ = parse_storage_device_descriptor(&buf);
+                let _ = parse_nvme_smart_log(&buf);
+            }
+
+            let text: String = buf
+                .iter()
+                .map(|&b| {
+                    let ascii = b % 96 + 32;
+                    if ascii % 19 == 0 {
+                        '\n'
+                    } else if ascii % 13 == 0 {
+                        ':'
+                    } else {
+                        ascii as char
+                    }
+                })
+                .collect();
+            let _ = parse_proc_stat(&text);
+            let _ = parse_proc_cpuinfo(&text);
+            let _ = parse_proc_meminfo(&text);
+            let _ = parse_proc_diskstats(&text);
+            let _ = parse_proc_net_dev(&text);
+        }
+    }
+}

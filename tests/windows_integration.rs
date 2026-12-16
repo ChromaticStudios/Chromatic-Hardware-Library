@@ -118,3 +118,23 @@ fn repeated_polling_and_reinit_does_not_leak_memory() {
         );
     }
 }
+
+#[test]
+fn concurrent_monitors_poll_safely_across_threads() {
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        handles.push(thread::spawn(|| {
+            let mut monitor = HardwareMonitor::new().expect("threaded monitor init should succeed");
+            for _ in 0..5 {
+                let snap = monitor
+                    .read_all()
+                    .expect("threaded read_all should succeed");
+                assert!(snap.memory.total_physical_bytes > 0);
+                assert!(!snap.cpu.info.name.is_empty());
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("monitor worker thread must not panic");
+    }
+}

@@ -2,6 +2,14 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.4.0-beta.4] — History Engine Upgrade, Adversarial & Multi-Thread Tests (`beta` branch)
+
+### Added
+- **History Engine ([history.rs](src/history.rs))**: Added `MetricHistory::rate_of_change()`, `MetricHistory::samples()`, and `MetricHistory::to_csv()` for lightweight delta tracking and CSV export.
+- **Adversarial & Concurrency Tests ([tests.rs](src/tests.rs), [windows_integration.rs](tests/windows_integration.rs))**:
+  - Added deterministic fuzz-style parser resilience test (`adversarial_binary_and_text_parsers_never_panic`) covering SMBIOS, Storage descriptors, NVMe Health logs, and Linux `/proc` parsers across boundary/malformed buffers.
+  - Added 3-thread concurrent `HardwareMonitor` Windows integration test (`concurrent_monitors_poll_safely_across_threads`).
+
 ## [0.4.0-beta.3] — Security, Safety & Zero-Alloc Audit Fixes (`beta` branch)
 
 ### Fixed (Security & Safety)

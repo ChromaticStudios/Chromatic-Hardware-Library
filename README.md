@@ -1,11 +1,11 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.4.0--beta.3-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.4.0--beta.4-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(beta)-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.85%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
 
-> **Current branch version:** `v0.4.0-beta.3` (`beta` branch) | **Stable branch:** `v0.3.1` (`stable` branch)
+> **Current branch version:** `v0.4.0-beta.4` (`beta` branch) | **Stable branch:** `v0.3.1` (`stable` branch)
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
 
@@ -16,7 +16,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.3.1` | **100% user-mode Windows 10/11** + already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML with fan RPM & fallbacks). Includes `DataFreshness`, `MonitorMetrics`, `NetworkSnapshot`, NVMe Health Log, disk IOPS/latency/queue depth, `AlertEvidence`, RAMMap pools, battery, and `RingBuffer`/`MetricHistory`. |
-| **Beta / Experimental** | `beta` | `0.4.0-beta.3` | Everything in `stable` plus **Stage 1 native Linux providers** (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), adversarial security & zero-alloc PDH optimizations (`is_physical` NIC filtering, ADL struct fix), and `experimental-pawnio` supporting **Intel + AMD Ryzen**. |
+| **Beta / Experimental** | `beta` | `0.4.0-beta.4` | Everything in `stable` plus **Stage 1 native Linux providers**, adversarial security & zero-alloc PDH optimizations (`is_physical` NIC filtering, ADL struct fix), `MetricHistory::rate_of_change`/`to_csv`, deterministic fuzz-style & multi-threaded tests, and `experimental-pawnio` (**Intel + AMD Ryzen**). |
 
 ## Installation & Integrating into a Rust App
 
