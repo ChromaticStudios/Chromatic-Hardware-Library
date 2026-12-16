@@ -1,4 +1,4 @@
-//! Latency and memory footprint benchmark for CHL v0.3.0 (fresh vs cached measurements).
+//! Latency and memory footprint benchmark for CHL / CHL-BETA.
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -59,7 +59,12 @@ fn current_rss_mib(monitor: &mut HardwareMonitor) -> Option<f64> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("=== CHL v0.3.0 (Windows native user-mode) Benchmark ===");
+    let profile = if cfg!(feature = "experimental-pawnio") {
+        "CHL-BETA (experimental-pawnio)"
+    } else {
+        "CHL (standard user-mode)"
+    };
+    println!("=== Benchmark Profile: {profile} ===");
 
     let t_init = Instant::now();
     let mut monitor = HardwareMonitor::with_config(
@@ -102,7 +107,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = black_box(monitor.read_all());
     });
 
-    println!("\n=== FRESH READS (all caches disabled) ===");
+    println!();
+    println!("=== FRESH READS (all caches disabled) ===");
     print_stats("monitor.cpu()", &s_cpu);
     print_stats("monitor.memory()", &s_mem);
     print_stats("monitor.gpu()", &s_gpu);
@@ -114,7 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let m = monitor.metrics();
     println!(
-        "\nInternal Fresh Metrics (read_all): calls={}, misses={}, hits={}, p95={:.3} ms",
+        "\nInternal Metrics (read_all): calls={}, misses={}, hits={}, p95={:.3} ms",
         m.read_all.calls,
         m.read_all.cache_misses,
         m.read_all.cache_hits,
@@ -122,41 +128,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if let Some(rss) = current_rss_mib(&mut monitor) {
-        println!("Process Working Set (after fresh benchmarks): {rss:.2} MiB");
+        println!("\nProcess Working Set (after benchmarks): {rss:.2} MiB");
     }
 
-    // Explicit cached-hit measurement with long TTLs
-    let mut cached_snap_monitor = HardwareMonitor::with_config(
-        MonitorConfig::new().with_min_refresh_interval(Some(Duration::from_secs(60))),
+    println!();
+    println!("=== CACHED READS (explicit cache hit measurement) ===");
+    let mut cached_monitor = HardwareMonitor::with_config(
+        MonitorConfig::new()
+            .with_min_refresh_interval(Some(Duration::from_secs(10)))
+            .with_category_cache_ttl(Some(Duration::from_secs(10))),
     )?;
-    let _ = cached_snap_monitor.read_all()?;
-    let cached_snap = cached_snap_monitor.read_all()?;
-    assert_eq!(cached_snap.freshness, DataFreshness::Cached);
-    let s_cached_all = bench(5, 200, || {
-        let _ = black_box(cached_snap_monitor.read_all());
+    let first = cached_monitor.read_all()?;
+    assert_eq!(first.freshness, DataFreshness::Fresh);
+    let second = cached_monitor.read_all()?;
+    assert_eq!(second.freshness, DataFreshness::Cached);
+    let s_cached = bench(2, 50, || {
+        let _ = black_box(cached_monitor.read_all());
     });
-
-    let mut cached_cat_monitor = HardwareMonitor::with_config(
-        MonitorConfig::new().with_category_cache_ttl(Some(Duration::from_secs(10))),
-    )?;
-    let _ = cached_cat_monitor.memory();
-    let _ = cached_cat_monitor.cpu();
-    let s_cached_mem = bench(5, 200, || {
-        black_box(cached_cat_monitor.memory());
-    });
-    let s_cached_cpu = bench(5, 200, || {
-        black_box(cached_cat_monitor.cpu());
-    });
-
-    println!("\n=== CACHED READS (explicit cache hit measurement) ===");
-    print_stats("read_all() [Cached]", &s_cached_all);
-    print_stats("memory() [Cached]", &s_cached_mem);
-    print_stats("cpu() [Cached]", &s_cached_cpu);
-    println!(
-        "Cache Hit Ratio — read_all: {:.2}%, memory: {:.2}%",
-        cached_snap_monitor.metrics().read_all.hit_ratio() * 100.0,
-        cached_cat_monitor.metrics().memory.hit_ratio() * 100.0,
-    );
+    print_stats("read_all() (cached hit)", &s_cached);
 
     Ok(())
 }

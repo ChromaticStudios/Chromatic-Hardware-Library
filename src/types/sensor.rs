@@ -42,6 +42,7 @@ impl From<String> for SensorId {
 
 /// Hardware domain a sensor belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum HardwareCategory {
     Cpu,
@@ -70,6 +71,7 @@ impl fmt::Display for HardwareCategory {
 
 /// Physical or logical measurement unit for a sensor reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SensorUnit {
     Percent,
@@ -110,6 +112,7 @@ impl fmt::Display for SensorUnit {
 
 /// Strongly typed value carried by a successful [`SensorReading`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SensorValue {
     Float(f64),
@@ -155,6 +158,7 @@ impl fmt::Display for SensorValue {
 
 /// Documented interface that supplied the sensor reading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DataSource {
     Win32Api,
@@ -168,6 +172,11 @@ pub enum DataSource {
     AmdAdlx,
     AmdAdl,
     NvidiaNvml,
+    PawnIo,
+    ProcFs,
+    SysFs,
+    Hwmon,
+    Drm,
     Unknown,
 }
 
@@ -185,6 +194,11 @@ impl fmt::Display for DataSource {
             Self::AmdAdlx => "AMD ADLX",
             Self::AmdAdl => "AMD ADL",
             Self::NvidiaNvml => "NVIDIA NVML",
+            Self::PawnIo => "PawnIO",
+            Self::ProcFs => "/proc",
+            Self::SysFs => "/sys",
+            Self::Hwmon => "Linux hwmon",
+            Self::Drm => "Linux DRM",
             Self::Unknown => "Unknown",
         };
         f.write_str(label)
@@ -193,6 +207,7 @@ impl fmt::Display for DataSource {
 
 /// High-level availability classification of a sensor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Availability {
     /// Sensor is supported and produced a valid reading.
@@ -205,6 +220,7 @@ pub enum Availability {
 
 /// Freshness state of a returned snapshot so callers never mistake cached data for newly measured readings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DataFreshness {
     /// Newly measured from hardware/OS providers during this call.
@@ -217,6 +233,7 @@ pub enum DataFreshness {
 
 /// Exact outcome of attempting to read an individual sensor.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReadingStatus {
     /// Reading succeeded and `SensorReading::value` is `Some(...)`.

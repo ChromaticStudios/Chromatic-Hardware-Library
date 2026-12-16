@@ -3,6 +3,8 @@
 pub mod amd;
 pub mod loader;
 pub mod nvidia;
+#[cfg(feature = "experimental-pawnio")]
+pub mod pawnio;
 
 use crate::types::{DataSource, ReadingStatus};
 

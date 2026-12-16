@@ -205,9 +205,10 @@ impl NvmlSession {
             return Err(map_nvml_error(status));
         }
 
-        let mut results = Vec::with_capacity(count as usize);
+        let capped_count = count.min(256);
+        let mut results = Vec::with_capacity(capped_count as usize);
 
-        for idx in 0..count {
+        for idx in 0..capped_count {
             let mut dev: NvmlDevice = core::ptr::null_mut();
             // SAFETY: `idx < count` and `dev` is a valid out-pointer.
             if unsafe { (self.get_handle_fn)(idx, &mut dev) } != NVML_SUCCESS || dev.is_null() {

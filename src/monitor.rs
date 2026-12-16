@@ -54,7 +54,12 @@ impl HardwareMonitor {
             let providers = crate::providers::windows::create_provider_set(&config)?;
             Ok(Self::with_providers(config, providers))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let providers = crate::providers::linux::create_provider_set(&config)?;
+            Ok(Self::with_providers(config, providers))
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = config;
             Err(ChlError::UnsupportedPlatform)
@@ -172,8 +177,13 @@ impl HardwareMonitor {
             sensors,
         };
 
-        self.last_poll = Some(Instant::now());
-        self.cached_snapshot = Some(snapshot.clone());
+        if self.config.min_refresh_interval.is_some() {
+            self.last_poll = Some(Instant::now());
+            self.cached_snapshot = Some(snapshot.clone());
+        } else {
+            self.last_poll = None;
+            self.cached_snapshot = None;
+        }
         self.metrics
             .read_all
             .record_miss(t0.elapsed().as_micros() as u64, false);

@@ -4,6 +4,7 @@ use std::fmt;
 
 /// Errors returned by [`crate::HardwareMonitor`] initialization or explicit queries.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ChlError {
     /// Failed to initialize a monitoring subsystem or provider.
     InitializationFailed(String),
@@ -29,7 +30,10 @@ impl fmt::Display for ChlError {
         match self {
             Self::InitializationFailed(msg) => write!(f, "initialization failed: {msg}"),
             Self::UnsupportedPlatform => {
-                write!(f, "unsupported platform (Phase 1 targets Windows 10/11)")
+                write!(
+                    f,
+                    "unsupported platform (CHL targets Windows 10/11 and Linux)"
+                )
             }
             Self::InvalidConfig(msg) => write!(f, "invalid configuration: {msg}"),
             Self::ProviderFailed { provider, message } => {

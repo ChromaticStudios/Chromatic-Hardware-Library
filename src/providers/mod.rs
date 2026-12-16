@@ -9,6 +9,9 @@ use crate::types::{
 #[cfg(windows)]
 pub mod windows;
 
+#[cfg(any(target_os = "linux", test))]
+pub mod linux;
+
 /// Provider for CPU identification, topology, utilization, and frequency.
 pub trait CpuProvider: Send {
     /// Captures a CPU telemetry snapshot.

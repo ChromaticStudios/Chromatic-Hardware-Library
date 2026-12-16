@@ -2,14 +2,98 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
-## [0.3.1] — Stable Maintenance Release (NVML Hardening)
+## [0.4.0] — Cross-Platform Linux Support, High-Speed Polling & SemVer Hardening (`stable` release)
 
-### Improved
-- **Hardened NVIDIA NVML Provider ([nvml.rs](src/providers/windows/vendor/nvidia/nvml.rs))**:
-  - Added legacy symbol fallbacks (`nvmlInit_v2` -> `nvmlInit`, `nvmlDeviceGetCount_v2` -> `nvmlDeviceGetCount`, `nvmlDeviceGetHandleByIndex_v2` -> `nvmlDeviceGetHandleByIndex`).
-  - Added `nvmlDeviceGetFanSpeed_v2` (fan 0) with fallback to `nvmlDeviceGetFanSpeed` for fan percentage.
-  - Added `nvmlDeviceGetFanSpeedRPM` (`NvmlFanSpeedInfo` v1) to expose real GPU fan RPM on supported GeForce/RTX drivers.
-  - Added GPU temperature range guard (`<= 150 °C`) and explicit handling of `NVML_ERROR_GPU_IS_LOST` / `NVML_ERROR_RESET_REQUIRED`.
+Promotes all validated user-mode, cross-platform, security, and performance work from `v0.4.0-beta.1` through `v0.4.0-beta.7` to `stable` (with `default = []` keeping PawnIO strictly opt-in so default `stable` remains 100% pure user-mode).
+
+### Highlights
+- **Native Linux Providers ([docs/LINUX_SUPPORT.md](docs/LINUX_SUPPORT.md))**: Full pure-Rust user-mode monitoring on Linux (`/proc/stat`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/diskstats`, `/sys/block`, `/proc/net/dev`, `/sys/class/net`, `/sys/class/drm`, `hwmon`, `/sys/class/power_supply`, DMI, `statvfs`) + live integration tests ([tests/linux_integration.rs](tests/linux_integration.rs)).
+- **High-Speed Telemetry Paths ([docs/BENCHMARK_BETA6_VS_BETA1.md](docs/BENCHMARK_BETA6_VS_BETA1.md))**: `GetIfEntry2` LUID-cached network polling (`2.27x` faster p50, `15.3x` faster p99 vs `beta.1`), zero-alloc callback `PdhQuery::for_each_double_array` + ASCII fast path, zero-`HashMap` GPU PDH aggregation, ADL2 30s topology + PMLog capability caching, and `2.25x` faster fresh `monitor.read_all()` (`2.277 ms` p50 vs `5.127 ms` in `beta.1`).
+- **Security, UB & Soundness Audit**: Eliminated `STORAGE_DEVICE_DESCRIPTOR` `bool` UB via `core::mem::offset_of!`, fixed AMD ADL2 72-byte `AdlOdnPerformanceStatus` stack ABI layout, aligned `GetLogicalProcessorInformationEx` buffers to 8 bytes, guarded Linux `/proc/stat` parsing, and expanded deterministic fuzz-style, concurrency, and hardware edge-case tests (iGPU-only, 2C/2T CPUs, battery states, `AccessDenied` isolation).
+- **History Engine & Public API / SemVer Hardening**: Added `MetricHistory::rate_of_change()`, `samples()`, `to_csv()`, `DoubleEndedIterator` on `RingBuffer`, sealed internal `pdh`/`vendor`/`parsers` modules as `pub(crate)`, and guarded public enums and monitor-owned structs with `#[non_exhaustive]`.
+- **Multiplatform CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))**: Automated `windows-latest` and `ubuntu-latest` matrix checking `fmt`, `clippy --all-targets --all-features -- -D warnings`, `test`, `test --all-features`, and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` (`actions/checkout@v5`).
+
+## [0.4.0-beta.7] — Multiplatform CI, SemVer Audit & Graceful-Degradation Hardening (`beta` branch)
+
+### Added
+- **Multiplatform GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))**: Added automated matrix verification across `windows-latest` and `ubuntu-latest` (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo test --all-features`, and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features`).
+- **Linux Live Integration Tests ([tests/linux_integration.rs](tests/linux_integration.rs))**: Added `#![cfg(target_os = "linux")]` live hardware & `/proc` process integration tests plus 64-bit `clippy::unnecessary_cast` cleanliness on `query_statvfs` ([storage.rs](src/providers/linux/storage.rs)).
+- **Graceful Degradation Edge-Case Tests ([src/tests.rs](src/tests.rs))**: Added unit tests for headless/Intel-iGPU-only systems, 2C/2T non-hybrid CPUs without `core id`, desktop/charging/discharging battery states, and non-admin `AccessDenied` provider isolation.
+
+### Changed (Public API & SemVer)
+- **Sealed Internal Implementation Modules ([windows/mod.rs](src/providers/windows/mod.rs), [linux/mod.rs](src/providers/linux/mod.rs))**: Changed `pdh`, `vendor`, and `parsers` helper modules from `pub` to `pub(crate)` so FFI and OS-parser internals never leak into the public crate API.
+- **SemVer Evolution Guards (`#[non_exhaustive]`) ([error.rs](src/error.rs), [config.rs](src/config.rs), [metrics.rs](src/metrics.rs), [hardware.rs](src/types/hardware.rs), [sensor.rs](src/types/sensor.rs))**: Added `#[non_exhaustive]` on all 11 public enums (`ChlError`, `CacheType`, `AlertSeverity`, `AlertEvidence`, `HardwareCategory`, `SensorUnit`, `SensorValue`, `DataSource`, `Availability`, `DataFreshness`, `ReadingStatus`) and monitor-owned structs (`MonitorConfig`, `HardwareSnapshot`, `MonitorMetrics`, `ProviderMetrics`).
+- **MSRV & Documentation Sync ([Cargo.toml](Cargo.toml), [lib.rs](src/lib.rs), [error.rs](src/error.rs))**: Aligned `rust-version = "1.88"` with edition `2024` `let_chains` usage and updated platform docstrings and error text to reference Windows 10/11 and Linux.
+
+## [0.4.0-beta.6] — `GetIfEntry2` Fast Path, ADL2/GPU PDH Optimization & `beta.6` vs `beta.1` Benchmark (`beta` branch)
+
+### Changed (Performance)
+- **Network `GetIfEntry2` Fast Path ([network.rs](src/providers/windows/network.rs))**: Added 5-second LUID topology caching (`cached_luids` + reusable `row_scratch`) using `GetIfEntry2` on steady-state polls instead of reallocating `GetIfTable2` every cycle, with automatic full-table fallback on any error/change. Cut `monitor.network()` p50 from `0.670 ms` (`beta.1`) to `0.295 ms` (`2.27x` faster) and p99 from `20.009 ms` to `1.311 ms` (`15.3x` faster).
+- **AMD ADL2 Topology & PMLog Capability Cache ([adl.rs](src/providers/windows/vendor/amd/adl.rs))**: Cached active PCI-BDF-deduplicated adapters for 30 seconds and memoized `ADL2_New_QueryPMLogData_Get` support per adapter, skipping unsupported PMLog stacks on Polaris/RX 570 after the first poll.
+- **Zero-`HashMap` GPU PDH Aggregation & Vendor Gate ([gpu.rs](src/providers/windows/gpu.rs), [pdh.rs](src/providers/windows/pdh.rs))**: Gated AMD/NVIDIA DLL initialization on physical DXGI adapter vendor IDs, replaced 3 temporary PDH `HashMap`s/`BTreeMap`s with adapter-indexed vectors and deterministic engine sorting, and added a safe ASCII fast path for PDH UTF-16 instance names.
+- **Head-to-Head Benchmark (`v0.4.0-beta.6` vs `v0.4.0-beta.1`) ([docs/BENCHMARK_BETA6_VS_BETA1.md](docs/BENCHMARK_BETA6_VS_BETA1.md))**: Fresh `monitor.read_all()` improved from `5.127 ms` (`p50`) / `12.842 ms` (`p95`) / `23.277 ms` (`p99`) in `beta.1` to `2.277 ms` (`p50`) / `3.303 ms` (`p95`) / `4.369 ms` (`p99`) in `beta.6` (`2.25x` p50, `5.33x` p99), while lowering Working Set from `20.89 MiB` to `19.85 MiB`.
+
+### Added
+- **Regression Tests ([src/tests.rs](src/tests.rs), [tests/windows_integration.rs](tests/windows_integration.rs))**: Added `windows_gpu_engine_accumulation_and_deterministic_sort` and `network_fast_path_preserves_interfaces_across_polls`.
+
+## [0.4.0-beta.5] — Final Diff Audit, UB Fix & Fair Benchmark Sync (`beta` branch)
+
+### Fixed (Safety & Edge Cases)
+- **Storage Descriptor UB Elimination ([storage.rs](src/providers/windows/storage.rs))**: Replaced `.cast::<STORAGE_DEVICE_DESCRIPTOR>().read_unaligned()` (where `windows` 0.61.3 types `RemovableMedia` and `CommandQueueing` as Rust `bool`) with `core::mem::offset_of!` field-by-field unaligned reads and explicit `!= 0` boolean conversion.
+- **Volume Metadata Cache Stale Entry Prevention ([storage.rs](src/providers/windows/storage.rs))**: Excluded non-`"Fixed"` drives (`Removable`, `CD-ROM`, etc.) from `volume_meta_cache` and evicted cached entries whenever `GetDiskFreeSpaceExW` fails or reports zero capacity.
+- **Linux `/proc/stat` Core Count Overflow/OOM Guard ([cpu.rs](src/providers/linux/cpu.rs))**: Used `id.saturating_add(1).min(4096)` and clamped `logical_processors` to `1..=4096` before allocating `per_core_utilization_percent`.
+- **GPU Safety Comment Sync ([gpu.rs](src/providers/windows/gpu.rs))**: Updated `WindowsGpuProvider` `// SAFETY:` documentation to match `IDXGIAdapter3`.
+
+### Changed & Added
+- **Fair Fresh vs Cached Benchmark ([examples/benchmark.rs](examples/benchmark.rs))**: Synced `beta` benchmark with `stable` `v0.3.x` split (`=== FRESH READS (all caches disabled) ===` vs `=== CACHED READS (explicit cache hit measurement) ===` asserting `DataFreshness::Cached`).
+- **Overnight Audit & Regression Tests ([docs/OVERNIGHT_AUDIT_V040.md](docs/OVERNIGHT_AUDIT_V040.md), [tests.rs](src/tests.rs))**: Documented the full 3-iteration audit (`v0.4.0-beta.3`–`v0.4.0-beta.5`), verified release benchmarks, quota readings, and added targeted regression tests (`percentile` `len = 200` heap branch + wrapped `MetricHistory`, `cpuinfo` cap without `core id`, `map_ioctl_error_to_status`, non-bool `RemovableMedia = 0xAA`, and case-insensitive PDH GPU parsing).
+
+## [0.4.0-beta.4] — History Engine Upgrade, Adversarial & Multi-Thread Tests (`beta` branch)
+
+### Added
+- **History Engine ([history.rs](src/history.rs))**: Added `MetricHistory::rate_of_change()`, `MetricHistory::samples()`, and `MetricHistory::to_csv()` for lightweight delta tracking and CSV export.
+- **Adversarial & Concurrency Tests ([tests.rs](src/tests.rs), [windows_integration.rs](tests/windows_integration.rs))**:
+  - Added deterministic fuzz-style parser resilience test (`adversarial_binary_and_text_parsers_never_panic`) covering SMBIOS, Storage descriptors, NVMe Health logs, and Linux `/proc` parsers across boundary/malformed buffers.
+  - Added 3-thread concurrent `HardwareMonitor` Windows integration test (`concurrent_monitors_poll_safely_across_threads`).
+
+## [0.4.0-beta.3] — Security, Safety & Zero-Alloc Audit Fixes (`beta` branch)
+
+### Fixed (Security & Safety)
+- **ADL2 `AdlOdnPerformanceStatus` Stack Buffer Overflow ([adl.rs](src/providers/windows/vendor/amd/adl.rs))**: Fixed 60-byte vs 72-byte ABI mismatch with AMD's `ADLODNPerformanceStatus` (removed phantom `i_size`, added `iDCEFClock`, `iGFXClock`, `iUVDClock`, `iVCEClock`) and capped ADL/NVML adapter counts at 256.
+- **CPU Topology Alignment & Overflow ([cpu.rs](src/providers/windows/cpu.rs))**: Switched `GetLogicalProcessorInformationEx` backing buffer to 8-byte aligned `Vec<u64>` with `checked_add`.
+- **Storage IOCTL Bounds & False-Positive Alerts ([storage.rs](src/providers/windows/storage.rs))**: Clamped `bytes_returned` in `query_device_descriptor` and `probe_nvme_health`, skipped `RemovableMedia` drives and stopped early-break at gap 4, and narrowed `"Hardware I/O fault"` strictly to CRC/device errors (`23 | 1117`).
+- **Linux Parser Safety & Offline Cores ([parsers.rs](src/providers/linux/parsers.rs), [cpu.rs](src/providers/linux/cpu.rs))**: Prevented u64 `.sum()` overflow in `/proc/stat`, matched per-core stats by actual `cpuN` index, and capped `logical_processors` cleanly when `core id` is omitted.
+
+### Changed (Performance & API)
+- Eliminated full `HardwareSnapshot` deep-clone in `read_all()` when `min_refresh_interval` is `None`.
+- Replaced `PdhQuery::read_double_array` per-poll `Vec`/`String` allocations with zero-alloc `for_each_double_array` across GPU, Storage, and Thermal providers.
+- Pre-cast `IDXGIAdapter3`, eliminated temporary `HashMap`/`HashSet` allocations in Storage & Network, cached volume metadata, switched IOCTL scratch buffers to stack arrays, and replaced `MetricHistory::percentile` sort with `O(n)` `select_nth_unstable_by` on a stack buffer.
+- Added `NetworkInterfaceInfo::is_physical` (`HardwareInterface` bit on Windows, `/sys/class/net/<iface>/device` on Linux) and filtered noisy Windows `WAN Miniport` stubs prior to string allocation.
+
+## [0.4.0-beta.2] — AMD Ryzen PawnIO & NVML Hardening (`beta` branch)
+
+### Added
+- **AMD Ryzen CPU Telemetry (`AMDFamily17.bin`) via `experimental-pawnio`**:
+  - Added [`PawnIoAmdFamily17`](src/providers/windows/vendor/pawnio.rs) and unified [`PawnIoCpuSession`](src/providers/windows/vendor/pawnio.rs) dispatching on CPU vendor (`GenuineIntel` -> `IntelMSR.bin`, `AuthenticAMD` -> `AMDFamily17.bin`).
+  - Reads AMD Family 17h+ SMN `THM_TCON_CUR_TMP` (`0x00059800`) for `Tctl`/`Tdie` package temperature and RAPL MSRs (`0xC0010299`/`0xC001029B`) for package power in Watts (mock/decoder unit-tested on Windows; physical Ryzen verification pending).
+  - Added `MonitorConfig::with_pawnio_amd_module` and `CHL_PAWNIO_AMD_MODULE` env resolution.
+- **Synced `v0.3.1` NVIDIA NVML Hardening**:
+  - Added `nvmlDeviceGetFanSpeed_v2` / `nvmlDeviceGetFanSpeedRPM` (`NvmlFanSpeedInfo` v1) and legacy symbol fallbacks (`nvmlInit`, `nvmlDeviceGetCount`, `nvmlDeviceGetHandleByIndex`).
+
+## [0.4.0-beta.1] — Stage 1: Native Linux Providers (`beta` branch)
+
+### Added
+- **Linux Native Providers (`src/providers/linux/`)**:
+  - CPU identification, topology, `/proc/stat` total/per-core utilization deltas, `cpufreq` clocks, and `hwmon` package temperature (`coretemp` / `k10temp` / `zenpower`) when exposed.
+  - Memory breakdown via `/proc/meminfo` (`MemTotal`, `MemAvailable`, `Slab`/`SReclaimable`/`SUnreclaim`, `Buffers + Cached`, swap, and commit counters).
+  - GPU monitoring via `/sys/class/drm/card*` and device `hwmon` (`gpu_busy_percent`, VRAM total/used, temp, fan RPM, power watts).
+  - Storage monitoring via `/sys/block`, `/proc/diskstats` throughput/IOPS/queue depth deltas, NVMe `hwmon` temps, and `/proc/mounts` + `statvfs`.
+  - Network monitoring via `/sys/class/net` + `/proc/net/dev` upload/download deltas with automatic pruning for offline/vanished interfaces.
+  - System, DMI, battery (`/sys/class/power_supply/*`), `/proc` process listings, and `/sys/class/hwmon` + `/sys/class/thermal` sensors.
+  - Added [`DataSource`](src/types/sensor.rs) variants `ProcFs`, `SysFs`, `Hwmon`, and `Drm`.
+  - Documented Linux distro/hardware compatibility matrix in [docs/LINUX_SUPPORT.md](docs/LINUX_SUPPORT.md) (parser and provider behavior unit-tested on Windows; physical Linux hardware test pending).
+- **Synced `v0.3.0` Audit Improvements**:
+  - `DataFreshness` micro-cache propagation in `read_all()`, dynamic network LUID pruning, NVMe spare bounds/threshold guards, and `HardwareSnapshot::sensor()`.
 
 ## [0.3.0] — Stable Release (Windows Native User-Mode)
 

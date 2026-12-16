@@ -7,24 +7,34 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 | Document | Scope |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Crate layout, provider traits, partial failure isolation, sensor model |
+| [LINUX_SUPPORT.md](LINUX_SUPPORT.md) | Linux `/proc`, `/sys`, `hwmon`, DRM, network, and battery coverage (`v0.4.0-beta.1`) |
+| [OVERNIGHT_AUDIT_V040.md](OVERNIGHT_AUDIT_V040.md) | 3-iteration overnight audit, UB/security/zero-alloc fixes, benchmarks, and `v0.4.0-beta.6` roadmap (`v0.4.0-beta.3`–`beta.5`) |
 | [PHASE1_API_ANALYSIS.md](PHASE1_API_ANALYSIS.md) | Windows 10/11 user-mode API matrix, quirks, and Phase 1 boundaries |
 | [PHASE1_FINAL_AUDIT.md](PHASE1_FINAL_AUDIT.md) | Final Phase 1 technical audit, fixes, and Win32/IOCTL safety review |
 | [PHASE2_COMPATIBILITY.md](PHASE2_COMPATIBILITY.md) | AMD ADLX/ADL2 & NVIDIA NVML compatibility and Cargo dependency audit |
 | [PHASE2_IMPLEMENTATION.md](PHASE2_IMPLEMENTATION.md) | Safe DLL loading, vendor provider integration, and verified hardware matrix |
 | [BENCHMARK_AND_COMPARISON.md](BENCHMARK_AND_COMPARISON.md) | Measured release benchmarks: CHL vs CHL-BETA (`experimental-pawnio`) vs LibreHardwareMonitor |
+| [BENCHMARK_BETA6_VS_BETA1.md](BENCHMARK_BETA6_VS_BETA1.md) | Head-to-head release benchmark: `v0.4.0-beta.6` vs `v0.4.0-beta.1` (`2.25x` faster `read_all()` p50) |
 
 ---
 
 ## Branches & Versions
 
-- **`stable` (`v0.3.0`)**: 100% pure user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel/PawnIO access, `0` C/C++). Includes `DataFreshness`, `MonitorMetrics` (`p50`/`p95`/`p99`), `NetworkSnapshot` (`GetIfTable2`), NVMe SMART/Health log + disk IOPS/latency/queue length, `AlertEvidence`, RAMMap kernel pool breakdown, battery telemetry, 30 s/5 s storage caching, 1 ms micro-cache, and `RingBuffer`/`MetricHistory`.
-- **`beta` (`v0.3.0-beta.5+`)**: Experimental branch keeping opt-in `experimental-pawnio` and upcoming Linux `v0.4.0-beta` work isolated from `stable`.
+- **`stable` (`v0.4.0`)**: Pure user-mode Windows 10/11 & native Linux (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`) monitoring (`default = []` keeps `0` custom drivers and `0` PawnIO active by default), hardened NVIDIA NVML + AMD ADL2/ADLX, `GetIfEntry2` + ADL2/GPU PDH optimizations (`2.25x` faster `read_all()` vs `beta.1`), `MetricHistory` export (`rate_of_change`/`samples`/`to_csv`), SemVer `#[non_exhaustive]` hardening, and multiplatform GitHub Actions CI.
+- **`beta` (`v0.4.0`)**: Synchronized with `stable` `v0.4.0` as the staging branch for upcoming `v0.5.0-beta.1` work (and opt-in `--features experimental-pawnio` testing on Intel `IntelMSR.bin` + AMD Ryzen `AMDFamily17.bin`).
 
 ---
 
-## Pure User-Mode Guarantee (`stable`)
+## Using `experimental-pawnio` (`beta`)
 
-`stable` never bundles or loads custom kernel drivers, never exposes MSR writes, and never requires administrator elevation. Experimental kernel/MSR integrations remain isolated on `beta`.
+When compiled with `--features experimental-pawnio`, CHL looks for:
+1. `C:\Program Files\PawnIO\PawnIOLib.dll` (loaded via `SafeDll::load_absolute`).
+2. Signed CPU modules matching `GenuineIntel` (`IntelMSR.bin`) or `AuthenticAMD` (`AMDFamily17.bin`):
+   - `MonitorConfig::with_pawnio_intel_msr_module` / `with_pawnio_amd_module`, or
+   - environment variables `CHL_PAWNIO_INTEL_MSR_MODULE` / `CHL_PAWNIO_AMD_MODULE`, or
+   - `C:\Program Files\PawnIO\modules\{IntelMSR,AMDFamily17}.bin` / `%LOCALAPPDATA%\ChromaticHardware\pawnio\`.
+
+If either the DLL or the signed `.bin` module is absent, `cpu.temperature.package` and `cpu.power.package` gracefully report `ReadingStatus::Unavailable` without affecting other sensors.
 
 ---
 

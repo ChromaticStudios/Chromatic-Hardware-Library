@@ -469,7 +469,7 @@ fn windows_parsers_handle_valid_and_malformed_inputs() {
 #[test]
 fn phase2_vendor_conversions_matching_and_safe_loader() {
     use crate::providers::windows::vendor::amd::adl::{
-        millidegrees_to_celsius, od_clock_10khz_to_mhz, q8_to_watts,
+        AdlOdnPerformanceStatus, millidegrees_to_celsius, od_clock_10khz_to_mhz, q8_to_watts,
     };
     use crate::providers::windows::vendor::loader::SafeDll;
     use crate::providers::windows::vendor::nvidia::nvml::{
@@ -490,6 +490,7 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
     assert!((milliwatts_to_watts(145_250) - 145.25).abs() < 0.001);
     assert_eq!(sanitize_nvml_temp(62), Some(62.0));
     assert_eq!(sanitize_nvml_temp(250), None);
+    assert_eq!(size_of::<AdlOdnPerformanceStatus>(), 72);
     assert_eq!(size_of::<NvmlFanSpeedInfo>(), 12);
     assert_eq!(NVML_FAN_SPEED_INFO_V1, 0x0100_000C);
 
@@ -561,6 +562,50 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
         failing_backend.read_adapters().unwrap_err(),
         ReadingStatus::Unavailable
     );
+}
+
+#[cfg(all(windows, feature = "experimental-pawnio"))]
+#[test]
+fn pawnio_intel_msr_decoders_and_graceful_fallback() {
+    use crate::providers::windows::vendor::pawnio::{
+        PawnIoAmdFamily17, PawnIoCpuSession, PawnIoIntelMsr, compute_rapl_watts,
+        decode_amd_f17h_tctl_temp, decode_intel_core_temp, decode_intel_package_temp,
+        decode_intel_tjmax, decode_rapl_energy_unit,
+    };
+    use std::path::Path;
+
+    // TjMax = 100 °C in bits 23:16 -> 0x64 << 16
+    assert_eq!(decode_intel_tjmax(100u64 << 16), Some(100));
+    // Valid bit (31) set, readout = 55 -> 100 - 55 = 45.0 °C
+    let msr_1b1 = (1u64 << 31) | (55u64 << 16);
+    assert_eq!(decode_intel_package_temp(100, msr_1b1), Some(45.0));
+    assert_eq!(
+        decode_intel_core_temp(100, (1u64 << 31) | (52u64 << 16)),
+        Some(48.0)
+    );
+    // Valid bit unset -> None
+    assert_eq!(decode_intel_package_temp(100, 55u64 << 16), None);
+
+    // AMD Family 17h+ SMN Tctl/Tdie: 440 * 0.125 = 55.0 °C (offset bit 19 clear)
+    assert_eq!(decode_amd_f17h_tctl_temp(440u32 << 21), Some(55.0));
+    // With -49 °C offset bit 19 set: 832 * 0.125 - 49.0 = 104.0 - 49.0 = 55.0 °C
+    assert_eq!(
+        decode_amd_f17h_tctl_temp((832u32 << 21) | (1u32 << 19)),
+        Some(55.0)
+    );
+
+    // ESU = 14 -> 0.5^14 J/tick (~61.035 uJ)
+    let unit = decode_rapl_energy_unit(14u64 << 8).expect("valid ESU");
+    let watts = compute_rapl_watts(100_000, 100_000 + 327_680, unit, 1.0).expect("valid watts");
+    assert!((watts - 20.0).abs() < 0.05);
+
+    // Missing IntelMSR.bin and AMDFamily17.bin degrade cleanly to Unavailable
+    let intel_res = PawnIoIntelMsr::open(Some(Path::new(r"C:\nonexistent\IntelMSR.bin")));
+    assert!(matches!(intel_res, Err(ReadingStatus::Unavailable)));
+    let amd_res = PawnIoAmdFamily17::open(Some(Path::new(r"C:\nonexistent\AMDFamily17.bin")));
+    assert!(matches!(amd_res, Err(ReadingStatus::Unavailable)));
+    let unknown = PawnIoCpuSession::open("UnknownVendor", &MonitorConfig::default());
+    assert!(matches!(unknown, Err(ReadingStatus::Unsupported)));
 }
 
 #[test]
@@ -792,6 +837,118 @@ fn read_all_marks_cached_when_any_category_hit_micro_cache() {
 }
 
 #[test]
+fn linux_parsers_cpu_memory_uptime_and_os_release() {
+    use crate::providers::linux::parsers::{
+        CpuTimes, compute_cpu_utilization, parse_os_release, parse_proc_cpuinfo,
+        parse_proc_meminfo, parse_proc_stat, parse_proc_uptime,
+    };
+
+    let stat = "cpu  100 0 50 850 0 0 0 0\ncpu0 50 0 25 425 0 0 0 0\ncpu2 50 0 25 425 0 0 0 0\n";
+    let (total1, cores1) = parse_proc_stat(stat);
+    assert_eq!(
+        total1,
+        Some(CpuTimes {
+            total: 1000,
+            idle: 850
+        })
+    );
+    assert_eq!(cores1.len(), 2);
+    assert_eq!(cores1[0].0, 0);
+    assert_eq!(cores1[1].0, 2);
+
+    // Huge jiffy counts must saturate instead of panicking in debug builds
+    let huge_stat = format!("cpu  {} {} 0 100\n", u64::MAX, 100);
+    let (huge_tot, _) = parse_proc_stat(&huge_stat);
+    assert_eq!(huge_tot.map(|t| t.total), Some(u64::MAX));
+
+    let stat2 = "cpu  200 0 100 1700 0 0 0 0\ncpu0 100 0 50 850 0 0 0 0\n";
+    let (total2, _) = parse_proc_stat(stat2);
+    let util = compute_cpu_utilization(total1.unwrap(), total2.unwrap()).unwrap();
+    assert!((util - 15.0).abs() < 0.01);
+
+    let cpuinfo = "\
+processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Core Test\nphysical id\t: 0\ncore id\t\t: 0\ncpu MHz\t\t: 3600.5\n\n\
+processor\t: 1\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Core Test\nphysical id\t: 0\ncore id\t\t: 0\ncpu MHz\t\t: 3600.5\n\n\
+processor\t: 2\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Core Test\nphysical id\t: 0\ncore id\t\t: 1\ncpu MHz\t\t: 3700.0\n";
+    let info = parse_proc_cpuinfo(cpuinfo);
+    assert_eq!(info.name, "Intel Core Test");
+    assert_eq!(info.vendor, "GenuineIntel");
+    assert_eq!(info.physical_cores, 2);
+    assert_eq!(info.logical_processors, 3);
+    assert_eq!(info.packages, 1);
+    assert_eq!(info.per_core_mhz, vec![3601, 3601, 3700]);
+
+    let meminfo = "\
+MemTotal:       16384000 kB\nMemFree:         2048000 kB\nMemAvailable:    8192000 kB\n\
+Buffers:          512000 kB\nCached:          4096000 kB\nSwapTotal:       4096000 kB\nSwapFree:        4096000 kB\n\
+Slab:             524288 kB\nSReclaimable:     393216 kB\nSUnreclaim:       131072 kB\n\
+CommitLimit:    12288000 kB\nCommitted_AS:    6000000 kB\n";
+    let mem = parse_proc_meminfo(meminfo);
+    assert_eq!(mem.mem_total_bytes, 16_384_000 * 1024);
+    assert_eq!(mem.mem_available_bytes, Some(8_192_000 * 1024));
+    assert_eq!(mem.s_reclaimable_bytes, Some(393_216 * 1024));
+    assert_eq!(mem.s_unreclaim_bytes, Some(131_072 * 1024));
+
+    assert_eq!(parse_proc_uptime("12345.67 45678.90\n"), Some(12345));
+    let os_rel = "NAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n";
+    assert_eq!(
+        parse_os_release(os_rel),
+        ("Ubuntu 24.04.1 LTS".to_owned(), Some("24.04".to_owned()))
+    );
+}
+
+#[test]
+fn linux_parsers_diskstats_net_dev_hwmon_and_battery() {
+    use crate::providers::linux::parsers::{
+        compute_rate_delta, parse_battery_info, parse_hwmon_millidegrees, parse_proc_diskstats,
+        parse_proc_net_dev,
+    };
+
+    let diskstats = " 259 0 nvme0n1 100 0 4096 50 200 0 8192 80 3 120 130 0 0 0 0\n";
+    let disks = parse_proc_diskstats(diskstats);
+    assert_eq!(disks.len(), 1);
+    assert_eq!(disks[0].name, "nvme0n1");
+    assert_eq!(disks[0].sectors_read, 4096);
+    assert_eq!(disks[0].sectors_written, 8192);
+    assert_eq!(disks[0].io_in_progress, 3);
+
+    let netdev = "\
+Inter-|   Receive                                                |  Transmit\n\
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n\
+  eth0: 1048576 1000 1 0 0 0 0 0 524288 800 2 0 0 0 0 0\n";
+    let devs = parse_proc_net_dev(netdev);
+    assert_eq!(devs.len(), 1);
+    assert_eq!(devs[0].name, "eth0");
+    assert_eq!(devs[0].rx_bytes, 1_048_576);
+    assert_eq!(devs[0].tx_bytes, 524_288);
+    assert_eq!(devs[0].rx_errs, 1);
+    assert_eq!(devs[0].tx_errs, 2);
+
+    assert_eq!(compute_rate_delta(1000, 3000, 2.0), Some(1000));
+    assert_eq!(compute_rate_delta(5000, 1000, 2.0), None);
+    assert_eq!(parse_hwmon_millidegrees("45250\n"), Some(45.25));
+    assert_eq!(parse_hwmon_millidegrees("999000\n"), None);
+
+    let bat = parse_battery_info(true, Some(true), Some(85), Some("Charging\n"));
+    assert!(bat.has_battery);
+    assert_eq!(bat.ac_online, Some(true));
+    assert_eq!(bat.charge_percent, Some(85));
+    assert!(bat.is_charging);
+}
+
+#[test]
+fn linux_providers_graceful_fallback_without_proc_sys() {
+    let mut providers = crate::providers::linux::create_provider_set(&MonitorConfig::default())
+        .expect("linux provider set initializes cleanly");
+    assert!(providers.cpu.read().is_ok());
+    assert!(providers.gpu.read().is_ok());
+    assert!(providers.storage.read().is_ok());
+    assert!(providers.network.read().is_ok());
+    assert!(providers.system.read(false).is_ok());
+    assert!(providers.thermal.read().is_ok());
+}
+
+#[test]
 fn metric_history_percentiles_compute_p50_p95_p99() {
     let mut hist = MetricHistory::with_capacity(100);
     for v in 1..=100 {
@@ -849,4 +1006,402 @@ fn windows_pdh_disk_and_pid_parsers() {
     let mut bad_log = log;
     bad_log[3] = 150;
     assert!(parse_nvme_smart_log(&bad_log).is_none());
+}
+
+#[test]
+fn metric_history_rate_of_change_and_csv_export() {
+    let mut hist = MetricHistory::with_capacity(4);
+    assert_eq!(hist.rate_of_change(), None);
+    hist.push(10.0);
+    assert_eq!(hist.rate_of_change(), None);
+    hist.push(15.5);
+    hist.push(12.5);
+    assert_eq!(hist.rate_of_change(), Some(-3.0));
+    assert_eq!(hist.samples(), vec![10.0, 15.5, 12.5]);
+    assert_eq!(hist.to_csv(), "index,value\n0,10\n1,15.5\n2,12.5\n");
+}
+
+#[test]
+fn adversarial_binary_and_text_parsers_never_panic() {
+    use crate::providers::linux::parsers::{
+        parse_proc_cpuinfo, parse_proc_diskstats, parse_proc_meminfo, parse_proc_net_dev,
+        parse_proc_stat,
+    };
+    #[cfg(windows)]
+    use crate::providers::windows::{
+        storage::{parse_nvme_smart_log, parse_storage_device_descriptor},
+        system::parse_smbios_rsmb,
+    };
+
+    let mut state: u64 = 0x5DEE_CE66_D1A4_F87D;
+    let mut next_u8 = || -> u8 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 32) as u8
+    };
+
+    for len in [0usize, 1, 7, 8, 36, 175, 176, 512, 600] {
+        for pat in [0u8, 0xFF, 0xAA] {
+            let buf = if pat == 0xAA {
+                (0..len).map(|_| next_u8()).collect::<Vec<u8>>()
+            } else {
+                vec![pat; len]
+            };
+
+            #[cfg(windows)]
+            {
+                let _ = parse_smbios_rsmb(&buf);
+                let _ = parse_storage_device_descriptor(&buf);
+                let _ = parse_nvme_smart_log(&buf);
+            }
+
+            let text: String = buf
+                .iter()
+                .map(|&b| {
+                    let ascii = b % 96 + 32;
+                    if ascii % 19 == 0 {
+                        '\n'
+                    } else if ascii % 13 == 0 {
+                        ':'
+                    } else {
+                        ascii as char
+                    }
+                })
+                .collect();
+            let _ = parse_proc_stat(&text);
+            let _ = parse_proc_cpuinfo(&text);
+            let _ = parse_proc_meminfo(&text);
+            let _ = parse_proc_diskstats(&text);
+            let _ = parse_proc_net_dev(&text);
+        }
+    }
+}
+
+#[test]
+fn metric_history_large_percentile_and_wrapped_rollups() {
+    let mut large = MetricHistory::with_capacity(200);
+    for i in 1..=200 {
+        large.push(i as f64);
+    }
+    assert_eq!(large.len(), 200);
+    assert_eq!(large.percentile(50.0), Some(100.0));
+    assert_eq!(large.percentile(95.0), Some(190.0));
+    assert_eq!(large.percentile(99.0), Some(198.0));
+
+    let mut wrapped = MetricHistory::with_capacity(3);
+    for v in [10.0, 20.0, 30.0, 45.0] {
+        wrapped.push(v);
+    }
+    assert_eq!(wrapped.rate_of_change(), Some(15.0));
+    assert_eq!(wrapped.samples(), vec![20.0, 30.0, 45.0]);
+    assert_eq!(wrapped.to_csv(), "index,value\n0,20\n1,30\n2,45\n");
+}
+
+#[test]
+fn linux_cpuinfo_without_core_id_caps_physical_cores() {
+    use crate::providers::linux::parsers::parse_proc_cpuinfo;
+
+    let sample = "\
+processor\t: 0
+vendor_id\t: AuthenticAMD
+model name\t: AMD Test CPU
+physical id\t: 0
+cpu cores\t: 64
+
+processor\t: 1
+vendor_id\t: AuthenticAMD
+model name\t: AMD Test CPU
+physical id\t: 0
+cpu cores\t: 64
+";
+    let parsed = parse_proc_cpuinfo(sample);
+    assert_eq!(parsed.logical_processors, 2);
+    assert_eq!(parsed.physical_cores, 2);
+    assert_eq!(parsed.packages, 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_storage_ioctl_error_mapping_and_non_bool_descriptor() {
+    use crate::providers::windows::storage::{
+        map_ioctl_error_to_status, parse_storage_device_descriptor_full,
+    };
+    use windows::Win32::System::Ioctl::STORAGE_DEVICE_DESCRIPTOR;
+
+    assert_eq!(map_ioctl_error_to_status(21), ReadingStatus::Unavailable);
+    assert_eq!(
+        map_ioctl_error_to_status(31),
+        ReadingStatus::HardwareNotSupported
+    );
+    for code in [23, 1117] {
+        match map_ioctl_error_to_status(code) {
+            ReadingStatus::QueryFailed(msg) => assert!(msg.contains("Hardware I/O fault")),
+            other => panic!("expected QueryFailed, got {other:?}"),
+        }
+    }
+
+    let mut buf = vec![0u8; std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() + 16];
+    buf[core::mem::offset_of!(STORAGE_DEVICE_DESCRIPTOR, RemovableMedia)] = 0xAA;
+    buf[core::mem::offset_of!(STORAGE_DEVICE_DESCRIPTOR, CommandQueueing)] = 0xFF;
+    let (_, _, _, _, _, removable) =
+        parse_storage_device_descriptor_full(&buf).expect("descriptor should parse cleanly");
+    assert!(removable);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_pdh_gpu_instance_parsing_is_case_insensitive() {
+    use crate::providers::windows::gpu::{
+        parse_pdh_gpu_engine_instance, parse_pdh_luid, parse_pdh_pid,
+    };
+
+    let inst = "PID_1234_LUID_0X00000000_0X00010D4F_PHYS_0_ENG_0_ENGTYPE_3D";
+    assert_eq!(parse_pdh_pid(inst), Some(1234));
+    assert_eq!(parse_pdh_luid(inst), Some(0x0001_0D4F));
+    assert_eq!(
+        parse_pdh_gpu_engine_instance(inst),
+        Some((0x0001_0D4F, "3D".to_owned()))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_gpu_engine_accumulation_and_deterministic_sort() {
+    use crate::providers::windows::gpu::accumulate_gpu_engine;
+
+    let mut engines = Vec::new();
+    accumulate_gpu_engine(&mut engines, "VideoDecode", 12.5);
+    accumulate_gpu_engine(&mut engines, "3D", 20.0);
+    accumulate_gpu_engine(&mut engines, "VideoDecode", 7.5);
+    accumulate_gpu_engine(&mut engines, "Copy", 5.0);
+
+    engines.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        engines,
+        vec![
+            ("3D".to_owned(), 20.0),
+            ("Copy".to_owned(), 5.0),
+            ("VideoDecode".to_owned(), 20.0),
+        ]
+    );
+}
+
+#[test]
+fn edge_case_igpu_only_and_no_gpu_degrade_cleanly() {
+    use crate::providers::linux::gpu::LinuxGpuProvider;
+    use crate::types::GpuAdapterInfo;
+
+    struct IntelIgpuOnlyProvider;
+    impl GpuProvider for IntelIgpuOnlyProvider {
+        fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
+            Ok(GpuSnapshot {
+                adapters: vec![GpuAdapterInfo {
+                    index: 0,
+                    name: "Intel(R) UHD Graphics 770".to_owned(),
+                    vendor_id: 0x8086,
+                    device_id: 0x4690,
+                    luid: 0x1001,
+                    is_software: false,
+                    dedicated_vram_total_bytes: 128 * 1024 * 1024,
+                    dedicated_vram_used_bytes: Some(64 * 1024 * 1024),
+                    shared_memory_total_bytes: 8 * 1024 * 1024 * 1024,
+                    shared_memory_used_bytes: Some(512 * 1024 * 1024),
+                    process_dedicated_vram_used_bytes: Some(0),
+                    process_shared_memory_used_bytes: Some(0),
+                    utilization_percent: Some(5.0),
+                    engines: Vec::new(),
+                    temperature_celsius: None,
+                    hotspot_temperature_celsius: None,
+                    memory_temperature_celsius: None,
+                    fan_speed_rpm: None,
+                    fan_speed_percent: None,
+                    core_clock_mhz: None,
+                    memory_clock_mhz: None,
+                    power_watts: None,
+                }],
+                sensors: vec![SensorReading::unsupported(
+                    gpu_sensors::temperature_id(0),
+                    "GPU 0 Temperature",
+                    HardwareCategory::Gpu,
+                    SensorUnit::Celsius,
+                    DataSource::Dxgi,
+                )],
+            })
+        }
+    }
+
+    let mut headless = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    let headless_snap = headless
+        .read_all()
+        .expect("headless read_all should succeed");
+    assert!(headless_snap.gpu.adapters.is_empty());
+    assert!(
+        headless_snap
+            .sensors
+            .iter()
+            .filter(|s| s.category == HardwareCategory::Gpu)
+            .all(|s| s.value.is_none() && s.status == ReadingStatus::Unsupported)
+    );
+
+    let mut igpu = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(IntelIgpuOnlyProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    let igpu_snap = igpu.read_all().expect("iGPU read_all should succeed");
+    assert_eq!(igpu_snap.gpu.adapters.len(), 1);
+    assert_eq!(igpu_snap.gpu.adapters[0].vendor_id, 0x8086);
+    assert!(igpu_snap.gpu.adapters[0].temperature_celsius.is_none());
+    assert!(igpu_snap.gpu.adapters[0].fan_speed_rpm.is_none());
+    assert!(igpu_snap.gpu.adapters[0].power_watts.is_none());
+
+    // Linux DRM provider on systems without /sys/class/drm degrades without panic.
+    let mut linux_gpu = LinuxGpuProvider::new();
+    let _ = linux_gpu.read().expect("linux gpu read should never panic");
+}
+
+#[test]
+fn edge_case_low_core_non_hybrid_cpu_and_battery_states() {
+    use crate::providers::linux::parsers::{parse_battery_info, parse_proc_cpuinfo};
+
+    struct PentiumGoldCpuProvider;
+    impl CpuProvider for PentiumGoldCpuProvider {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            Ok(CpuSnapshot {
+                info: CpuInfo {
+                    name: "Intel(R) Pentium(R) Gold G6400 CPU @ 4.00GHz".to_owned(),
+                    vendor: "GenuineIntel".to_owned(),
+                    physical_cores: 2,
+                    logical_processors: 2,
+                    packages: 1,
+                    caches: Vec::new(),
+                    efficiency_classes: Vec::new(),
+                },
+                total_utilization_percent: Some(12.5),
+                per_core_utilization_percent: vec![Some(10.0), Some(15.0)],
+                current_frequency_mhz: Some(4000),
+                max_frequency_mhz: Some(4000),
+                per_core_frequency_mhz: vec![4000, 4000],
+                package_temperature_celsius: None,
+                package_power_watts: None,
+                sensors: vec![SensorReading::unsupported(
+                    "cpu.temperature.package",
+                    "CPU Package Temperature",
+                    HardwareCategory::Cpu,
+                    SensorUnit::Celsius,
+                    DataSource::Win32Api,
+                )],
+            })
+        }
+    }
+
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(PentiumGoldCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    let snap = monitor.read_all().expect("2C/2T read_all should succeed");
+    assert_eq!(snap.cpu.info.physical_cores, 2);
+    assert_eq!(snap.cpu.info.logical_processors, 2);
+    assert!(snap.cpu.info.efficiency_classes.is_empty());
+    assert!(snap.cpu.package_temperature_celsius.is_none());
+
+    let linux_pentium = "\
+processor\t: 0
+vendor_id\t: GenuineIntel
+model name\t: Intel(R) Pentium(R) Gold G6400
+cpu MHz\t\t: 4000.000
+
+processor\t: 1
+vendor_id\t: GenuineIntel
+model name\t: Intel(R) Pentium(R) Gold G6400
+cpu MHz\t\t: 4000.000
+";
+    let parsed = parse_proc_cpuinfo(linux_pentium);
+    assert_eq!(parsed.physical_cores, 2);
+    assert_eq!(parsed.logical_processors, 2);
+
+    let desktop = parse_battery_info(false, Some(true), None, None);
+    assert!(!desktop.has_battery);
+    assert!(!desktop.is_charging);
+
+    let discharging = parse_battery_info(true, Some(false), Some(64), Some("Discharging"));
+    assert!(discharging.has_battery);
+    assert_eq!(discharging.charge_percent, Some(64));
+    assert!(!discharging.is_charging);
+
+    let charging = parse_battery_info(true, Some(true), Some(90), Some("Charging"));
+    assert!(charging.has_battery);
+    assert_eq!(charging.charge_percent, Some(90));
+    assert!(charging.is_charging);
+}
+
+#[test]
+fn edge_case_access_denied_provider_isolates_error_without_panic() {
+    struct AccessDeniedStorageProvider;
+    impl StorageProvider for AccessDeniedStorageProvider {
+        fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+            Err(ChlError::AccessDenied(
+                "administrator privilege required".to_owned(),
+            ))
+        }
+    }
+
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(AccessDeniedStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let snap = monitor
+        .read_all()
+        .expect("AccessDenied on one provider must not fail read_all()");
+    assert!(snap.cpu.total_utilization_percent.is_some());
+    assert!(snap.memory.total_physical_bytes > 0);
+    let storage_err = snap
+        .sensor("storage.provider.status")
+        .expect("storage status sensor must record AccessDenied");
+    assert_eq!(storage_err.status, ReadingStatus::AccessDenied);
+    assert!(storage_err.value.is_none());
 }

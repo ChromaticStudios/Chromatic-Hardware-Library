@@ -4,11 +4,11 @@ pub mod cpu;
 pub mod gpu;
 pub mod memory;
 pub mod network;
-pub mod pdh;
+pub(crate) mod pdh;
 pub mod storage;
 pub mod system;
 pub mod thermal;
-pub mod vendor;
+pub(crate) mod vendor;
 
 use std::ops::Deref;
 

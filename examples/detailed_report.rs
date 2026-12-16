@@ -255,8 +255,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             |b| format!("{:.0} Mbps", b as f64 / 1_000_000.0),
         );
         println!(
-            "Net [{}] {} ({}) — Link: {link} | DL: {dl} | UL: {ul} | Err: {}/{}",
-            iface.interface_type, iface.alias, iface.description, iface.in_errors, iface.out_errors
+            "Net [{}, {}] {} ({}) — Link: {link} | DL: {dl} | UL: {ul} | Err: {}/{}",
+            if iface.is_physical { "Phys" } else { "Virt" },
+            iface.interface_type,
+            iface.alias,
+            iface.description,
+            iface.in_errors,
+            iface.out_errors
         );
     }
 

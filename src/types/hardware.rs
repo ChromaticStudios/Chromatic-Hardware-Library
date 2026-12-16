@@ -6,6 +6,7 @@ use super::sensor::{DataFreshness, HardwareCategory, ReadingStatus, SensorReadin
 
 /// Type of processor cache reported by the operating system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CacheType {
     Unified,
@@ -68,9 +69,9 @@ pub struct CpuSnapshot {
     pub max_frequency_mhz: Option<u32>,
     /// Per-logical-processor OS-reported frequency in MHz (subject to HWP nominal reporting).
     pub per_core_frequency_mhz: Vec<u32>,
-    /// CPU package temperature in Celsius (reports `None` / `ReadingStatus::Unsupported` under standard Windows user-mode APIs).
+    /// CPU package temperature in Celsius (available only with `experimental-pawnio` feature + PawnIO).
     pub package_temperature_celsius: Option<f64>,
-    /// CPU package power draw in Watts (reports `None` / `ReadingStatus::Unsupported` under standard Windows user-mode APIs).
+    /// CPU package power draw in Watts via RAPL MSR (available only with `experimental-pawnio` + PawnIO).
     pub package_power_watts: Option<f64>,
     /// Individual sensor readings for this CPU snapshot.
     pub sensors: Vec<SensorReading>,
@@ -409,6 +410,8 @@ pub struct NetworkInterfaceInfo {
     pub interface_type: String,
     /// Whether the operational link state is Up.
     pub is_up: bool,
+    /// True when backed by a physical hardware adapter (excludes virtual/software adapters).
+    pub is_physical: bool,
     /// Negotiated transmit link speed in bits/sec, if reported.
     pub transmit_link_speed_bps: Option<u64>,
     /// Negotiated receive link speed in bits/sec, if reported.
@@ -447,6 +450,7 @@ pub struct NetworkSnapshot {
 
 /// Severity level for automated diagnostic hardware/kernel alerts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AlertSeverity {
     Info,
@@ -456,6 +460,7 @@ pub enum AlertSeverity {
 
 /// Confidence / evidence grade attached to a [`HardwareAlert`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AlertEvidence {
     /// Hardware/firmware explicitly reported a verified fault flag (e.g., SMART predict failure or NVMe CriticalWarning).
@@ -494,6 +499,7 @@ pub struct ThermalSnapshot {
 
 /// Complete snapshot across all hardware monitoring categories.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HardwareSnapshot {
     /// Snapshot capture timestamp.
