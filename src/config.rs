@@ -5,6 +5,7 @@ use std::time::Duration;
 
 /// Controls polling behavior and optional hardware probes in [`crate::HardwareMonitor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MonitorConfig {
     /// Minimum time between consecutive full polls in [`crate::HardwareMonitor::read_all`].

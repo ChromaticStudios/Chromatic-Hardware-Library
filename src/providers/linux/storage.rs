@@ -270,6 +270,7 @@ fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(clippy::unnecessary_cast)]
 fn query_statvfs(mount_point: &str) -> Option<(u64, u64)> {
     use std::ffi::CString;
     let c_path = CString::new(mount_point).ok()?;

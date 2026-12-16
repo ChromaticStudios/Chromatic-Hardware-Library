@@ -4,7 +4,7 @@ pub mod cpu;
 pub mod gpu;
 pub mod memory;
 pub mod network;
-pub mod parsers;
+pub(crate) mod parsers;
 pub mod storage;
 pub mod system;
 pub mod thermal;

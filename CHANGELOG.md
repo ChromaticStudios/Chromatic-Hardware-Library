@@ -2,6 +2,18 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.4.0-beta.7] — Multiplatform CI, SemVer Audit & Graceful-Degradation Hardening (`beta` branch)
+
+### Added
+- **Multiplatform GitHub Actions CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))**: Added automated matrix verification across `windows-latest` and `ubuntu-latest` (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test`, `cargo test --all-features`, and `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features`).
+- **Linux Live Integration Tests ([tests/linux_integration.rs](tests/linux_integration.rs))**: Added `#![cfg(target_os = "linux")]` live hardware & `/proc` process integration tests plus 64-bit `clippy::unnecessary_cast` cleanliness on `query_statvfs` ([storage.rs](src/providers/linux/storage.rs)).
+- **Graceful Degradation Edge-Case Tests ([src/tests.rs](src/tests.rs))**: Added unit tests for headless/Intel-iGPU-only systems, 2C/2T non-hybrid CPUs without `core id`, desktop/charging/discharging battery states, and non-admin `AccessDenied` provider isolation.
+
+### Changed (Public API & SemVer)
+- **Sealed Internal Implementation Modules ([windows/mod.rs](src/providers/windows/mod.rs), [linux/mod.rs](src/providers/linux/mod.rs))**: Changed `pdh`, `vendor`, and `parsers` helper modules from `pub` to `pub(crate)` so FFI and OS-parser internals never leak into the public crate API.
+- **SemVer Evolution Guards (`#[non_exhaustive]`) ([error.rs](src/error.rs), [config.rs](src/config.rs), [metrics.rs](src/metrics.rs), [hardware.rs](src/types/hardware.rs), [sensor.rs](src/types/sensor.rs))**: Added `#[non_exhaustive]` on all 11 public enums (`ChlError`, `CacheType`, `AlertSeverity`, `AlertEvidence`, `HardwareCategory`, `SensorUnit`, `SensorValue`, `DataSource`, `Availability`, `DataFreshness`, `ReadingStatus`) and monitor-owned structs (`MonitorConfig`, `HardwareSnapshot`, `MonitorMetrics`, `ProviderMetrics`).
+- **MSRV & Documentation Sync ([Cargo.toml](Cargo.toml), [lib.rs](src/lib.rs), [error.rs](src/error.rs))**: Aligned `rust-version = "1.88"` with edition `2024` `let_chains` usage and updated platform docstrings and error text to reference Windows 10/11 and Linux.
+
 ## [0.4.0-beta.6] — `GetIfEntry2` Fast Path, ADL2/GPU PDH Optimization & `beta.6` vs `beta.1` Benchmark (`beta` branch)
 
 ### Changed (Performance)

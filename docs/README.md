@@ -21,7 +21,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ## Branches & Versions
 
 - **`stable` (`v0.3.1`)**: 100% pure user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel access, `0` C/C++), with hardened NVIDIA NVML fan RPM & legacy symbol fallbacks.
-- **`beta` (`v0.4.0-beta.6`)**: Adds Stage 1 native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), synced `v0.3.1` NVML hardening, security/UB & zero-alloc hardening (`beta.3`–`beta.5`), `GetIfEntry2` + ADL2 topology/PMLog cache + zero-`HashMap` GPU PDH fast path (`beta.6`, `2.25x` faster `read_all()` vs `beta.1`), plus `experimental-pawnio` supporting Intel (`IntelMSR.bin`) and AMD Ryzen (`AMDFamily17.bin`). Next up: final `v0.4.0-beta.7` stabilization before **`v0.4.0` `stable`**.
+- **`beta` (`v0.4.0-beta.7`)**: Final stabilization beta before **`v0.4.0` `stable`**: multiplatform GitHub Actions CI (`windows-latest` + `ubuntu-latest`), SemVer hardening (`#[non_exhaustive]` on public enums & monitor-owned structs; sealed internal `pdh`/`vendor`/`parsers` modules), Stage 1 native Linux providers, `GetIfEntry2` + ADL2/GPU PDH fast paths (`2.25x` faster `read_all()` vs `beta.1`), graceful-degradation tests, and opt-in `experimental-pawnio` (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---
 

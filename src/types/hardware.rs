@@ -6,6 +6,7 @@ use super::sensor::{DataFreshness, HardwareCategory, ReadingStatus, SensorReadin
 
 /// Type of processor cache reported by the operating system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CacheType {
     Unified,
@@ -449,6 +450,7 @@ pub struct NetworkSnapshot {
 
 /// Severity level for automated diagnostic hardware/kernel alerts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AlertSeverity {
     Info,
@@ -458,6 +460,7 @@ pub enum AlertSeverity {
 
 /// Confidence / evidence grade attached to a [`HardwareAlert`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AlertEvidence {
     /// Hardware/firmware explicitly reported a verified fault flag (e.g., SMART predict failure or NVMe CriticalWarning).
@@ -496,6 +499,7 @@ pub struct ThermalSnapshot {
 
 /// Complete snapshot across all hardware monitoring categories.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HardwareSnapshot {
     /// Snapshot capture timestamp.

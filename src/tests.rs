@@ -1186,3 +1186,222 @@ fn windows_gpu_engine_accumulation_and_deterministic_sort() {
         ]
     );
 }
+
+#[test]
+fn edge_case_igpu_only_and_no_gpu_degrade_cleanly() {
+    use crate::providers::linux::gpu::LinuxGpuProvider;
+    use crate::types::GpuAdapterInfo;
+
+    struct IntelIgpuOnlyProvider;
+    impl GpuProvider for IntelIgpuOnlyProvider {
+        fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
+            Ok(GpuSnapshot {
+                adapters: vec![GpuAdapterInfo {
+                    index: 0,
+                    name: "Intel(R) UHD Graphics 770".to_owned(),
+                    vendor_id: 0x8086,
+                    device_id: 0x4690,
+                    luid: 0x1001,
+                    is_software: false,
+                    dedicated_vram_total_bytes: 128 * 1024 * 1024,
+                    dedicated_vram_used_bytes: Some(64 * 1024 * 1024),
+                    shared_memory_total_bytes: 8 * 1024 * 1024 * 1024,
+                    shared_memory_used_bytes: Some(512 * 1024 * 1024),
+                    process_dedicated_vram_used_bytes: Some(0),
+                    process_shared_memory_used_bytes: Some(0),
+                    utilization_percent: Some(5.0),
+                    engines: Vec::new(),
+                    temperature_celsius: None,
+                    hotspot_temperature_celsius: None,
+                    memory_temperature_celsius: None,
+                    fan_speed_rpm: None,
+                    fan_speed_percent: None,
+                    core_clock_mhz: None,
+                    memory_clock_mhz: None,
+                    power_watts: None,
+                }],
+                sensors: vec![SensorReading::unsupported(
+                    gpu_sensors::temperature_id(0),
+                    "GPU 0 Temperature",
+                    HardwareCategory::Gpu,
+                    SensorUnit::Celsius,
+                    DataSource::Dxgi,
+                )],
+            })
+        }
+    }
+
+    let mut headless = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    let headless_snap = headless
+        .read_all()
+        .expect("headless read_all should succeed");
+    assert!(headless_snap.gpu.adapters.is_empty());
+    assert!(
+        headless_snap
+            .sensors
+            .iter()
+            .filter(|s| s.category == HardwareCategory::Gpu)
+            .all(|s| s.value.is_none() && s.status == ReadingStatus::Unsupported)
+    );
+
+    let mut igpu = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(IntelIgpuOnlyProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    let igpu_snap = igpu.read_all().expect("iGPU read_all should succeed");
+    assert_eq!(igpu_snap.gpu.adapters.len(), 1);
+    assert_eq!(igpu_snap.gpu.adapters[0].vendor_id, 0x8086);
+    assert!(igpu_snap.gpu.adapters[0].temperature_celsius.is_none());
+    assert!(igpu_snap.gpu.adapters[0].fan_speed_rpm.is_none());
+    assert!(igpu_snap.gpu.adapters[0].power_watts.is_none());
+
+    // Linux DRM provider on systems without /sys/class/drm degrades without panic.
+    let mut linux_gpu = LinuxGpuProvider::new();
+    let _ = linux_gpu.read().expect("linux gpu read should never panic");
+}
+
+#[test]
+fn edge_case_low_core_non_hybrid_cpu_and_battery_states() {
+    use crate::providers::linux::parsers::{parse_battery_info, parse_proc_cpuinfo};
+
+    struct PentiumGoldCpuProvider;
+    impl CpuProvider for PentiumGoldCpuProvider {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            Ok(CpuSnapshot {
+                info: CpuInfo {
+                    name: "Intel(R) Pentium(R) Gold G6400 CPU @ 4.00GHz".to_owned(),
+                    vendor: "GenuineIntel".to_owned(),
+                    physical_cores: 2,
+                    logical_processors: 2,
+                    packages: 1,
+                    caches: Vec::new(),
+                    efficiency_classes: Vec::new(),
+                },
+                total_utilization_percent: Some(12.5),
+                per_core_utilization_percent: vec![Some(10.0), Some(15.0)],
+                current_frequency_mhz: Some(4000),
+                max_frequency_mhz: Some(4000),
+                per_core_frequency_mhz: vec![4000, 4000],
+                package_temperature_celsius: None,
+                package_power_watts: None,
+                sensors: vec![SensorReading::unsupported(
+                    "cpu.temperature.package",
+                    "CPU Package Temperature",
+                    HardwareCategory::Cpu,
+                    SensorUnit::Celsius,
+                    DataSource::Win32Api,
+                )],
+            })
+        }
+    }
+
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(PentiumGoldCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    let snap = monitor.read_all().expect("2C/2T read_all should succeed");
+    assert_eq!(snap.cpu.info.physical_cores, 2);
+    assert_eq!(snap.cpu.info.logical_processors, 2);
+    assert!(snap.cpu.info.efficiency_classes.is_empty());
+    assert!(snap.cpu.package_temperature_celsius.is_none());
+
+    let linux_pentium = "\
+processor\t: 0
+vendor_id\t: GenuineIntel
+model name\t: Intel(R) Pentium(R) Gold G6400
+cpu MHz\t\t: 4000.000
+
+processor\t: 1
+vendor_id\t: GenuineIntel
+model name\t: Intel(R) Pentium(R) Gold G6400
+cpu MHz\t\t: 4000.000
+";
+    let parsed = parse_proc_cpuinfo(linux_pentium);
+    assert_eq!(parsed.physical_cores, 2);
+    assert_eq!(parsed.logical_processors, 2);
+
+    let desktop = parse_battery_info(false, Some(true), None, None);
+    assert!(!desktop.has_battery);
+    assert!(!desktop.is_charging);
+
+    let discharging = parse_battery_info(true, Some(false), Some(64), Some("Discharging"));
+    assert!(discharging.has_battery);
+    assert_eq!(discharging.charge_percent, Some(64));
+    assert!(!discharging.is_charging);
+
+    let charging = parse_battery_info(true, Some(true), Some(90), Some("Charging"));
+    assert!(charging.has_battery);
+    assert_eq!(charging.charge_percent, Some(90));
+    assert!(charging.is_charging);
+}
+
+#[test]
+fn edge_case_access_denied_provider_isolates_error_without_panic() {
+    struct AccessDeniedStorageProvider;
+    impl StorageProvider for AccessDeniedStorageProvider {
+        fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+            Err(ChlError::AccessDenied(
+                "administrator privilege required".to_owned(),
+            ))
+        }
+    }
+
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(AccessDeniedStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let snap = monitor
+        .read_all()
+        .expect("AccessDenied on one provider must not fail read_all()");
+    assert!(snap.cpu.total_utilization_percent.is_some());
+    assert!(snap.memory.total_physical_bytes > 0);
+    let storage_err = snap
+        .sensor("storage.provider.status")
+        .expect("storage status sensor must record AccessDenied");
+    assert_eq!(storage_err.status, ReadingStatus::AccessDenied);
+    assert!(storage_err.value.is_none());
+}

@@ -6,6 +6,7 @@ const DEFAULT_LATENCY_WINDOW: usize = 128;
 
 /// Execution latency and cache statistics for a single hardware provider or poll path.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ProviderMetrics {
     /// Total invocations (cache hits + cache misses).
     pub calls: u64,
@@ -89,6 +90,7 @@ impl ProviderMetrics {
 
 /// Aggregated internal performance instrumentation across all subsystems in [`crate::HardwareMonitor`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct MonitorMetrics {
     pub cpu: ProviderMetrics,
     pub memory: ProviderMetrics,

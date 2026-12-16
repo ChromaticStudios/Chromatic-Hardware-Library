@@ -1,9 +1,9 @@
 //! # CHL — Chromatic Hardware Library
 //!
-//! Pure-Rust, user-mode hardware monitoring library for Windows 10/11 created by Chromatic Studios.
+//! Pure-Rust, user-mode hardware monitoring library for Windows 10/11 and Linux created by Chromatic Studios.
 //!
 //! ## Design Principles
-//! - **100% Pure Rust**: Uses only documented Windows user-mode APIs via the official `windows` crate.
+//! - **100% Pure Rust**: Uses only documented OS user-mode interfaces (`windows` crate on Windows; `/proc`, `/sys`, `hwmon`, `DRM`, and `libc` on Linux).
 //! - **No custom drivers, kernel access, or external executables**.
 //! - **No fabricated metrics**: Unavailable or unsupported sensors report `value: None` with an explicit
 //!   [`ReadingStatus`].
