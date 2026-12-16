@@ -708,9 +708,8 @@ fn hardware_alerts_detect_nonpaged_leak_and_sata_faults() {
                     media_errors: 3,
                 }),
                 predict_failure_status: ReadingStatus::Ok,
-                temperature_status: ReadingStatus::QueryFailed(
-                    "Hardware I/O fault (Win32 error 23 — check SATA/power cable or controller)"
-                        .to_owned(),
+                temperature_status: ReadingStatus::IoFault(
+                    "Win32 error 23 — check SATA/power cable or controller".to_owned(),
                 ),
                 status: ReadingStatus::Ok,
             },
@@ -719,7 +718,7 @@ fn hardware_alerts_detect_nonpaged_leak_and_sata_faults() {
         sensors: Vec::new(),
     };
 
-    let alerts = collect_hardware_alerts(&mem, &storage);
+    let alerts = collect_hardware_alerts(&mem, &storage, &crate::AlertThresholds::default());
     assert!(alerts.iter().any(|a| {
         a.severity == AlertSeverity::Critical
             && a.evidence == AlertEvidence::StrongIndicator
@@ -808,6 +807,7 @@ fn hardware_alerts_detect_nonpaged_leak_and_sata_faults() {
             sensors: Vec::new(),
         },
         &zero_thresh_storage,
+        &crate::AlertThresholds::default(),
     );
     assert!(
         !clean_alerts
@@ -1138,8 +1138,8 @@ fn windows_storage_ioctl_error_mapping_and_non_bool_descriptor() {
     );
     for code in [23, 1117] {
         match map_ioctl_error_to_status(code) {
-            ReadingStatus::QueryFailed(msg) => assert!(msg.contains("Hardware I/O fault")),
-            other => panic!("expected QueryFailed, got {other:?}"),
+            ReadingStatus::IoFault(msg) => assert!(msg.contains("SATA/power cable")),
+            other => panic!("expected IoFault, got {other:?}"),
         }
     }
 
@@ -2060,7 +2060,7 @@ fn snapshot_and_monitor_ergonomic_one_liners_work() {
     assert_eq!(mon.gpu_temp_celsius(), Some(64.0));
     assert_eq!(mon.gpu_usage_percent(), Some(72.0));
     assert_eq!(mon.measured_power_watts(), Some(153.0));
-    assert!((mon.memory_usage_percent() - 50.0).abs() < f64::EPSILON);
+    assert!((mon.memory_usage_percent().expect("mem ok") - 50.0).abs() < f64::EPSILON);
 
     let snap = mon.read_all_shared().expect("read_all_shared ok");
     assert_eq!(snap.cpu_usage_percent(), Some(33.5));
@@ -2071,8 +2071,8 @@ fn snapshot_and_monitor_ergonomic_one_liners_work() {
     assert_eq!(snap.gpu_temp_celsius(), Some(64.0));
     assert_eq!(snap.gpu_usage_percent(), Some(72.0));
     assert_eq!(snap.measured_power_watts(), Some(153.0));
-    assert!((snap.memory_used_gib() - 8.0).abs() < 0.01);
-    assert!((snap.memory_total_gib() - 16.0).abs() < 0.01);
+    assert!((snap.memory_used_gib().expect("gib ok") - 8.0).abs() < 0.01);
+    assert!((snap.memory_total_gib().expect("total ok") - 16.0).abs() < 0.01);
     assert_eq!(snap.battery_percent(), None);
     assert_eq!(snap.download_mbps(), None);
     assert_eq!(snap.upload_mbps(), None);
@@ -2088,4 +2088,132 @@ fn snapshot_and_monitor_ergonomic_one_liners_work() {
     };
     assert_eq!(empty_gpu.power_watts(), None);
     assert_eq!(empty_gpu.total_power_watts(), None);
+}
+
+#[test]
+fn failed_provider_never_fabricates_zero_percent_or_hides_status() {
+    struct FailingMemoryProvider;
+    impl MemoryProvider for FailingMemoryProvider {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            Err(ChlError::AccessDenied("blocked".into()))
+        }
+    }
+
+    let mut mon = HardwareMonitor::with_providers(
+        MonitorConfig::new().with_category_cache_ttl(None),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(FailingMemoryProvider),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let mem = mon.memory();
+    assert!(!mem.is_ok());
+    assert_eq!(mem.provider_status(), ReadingStatus::AccessDenied);
+    assert_eq!(mon.memory_usage_percent(), None);
+
+    let snap = mon.read_all_shared().expect("read_all isolates error");
+    assert!(snap.is_degraded());
+    assert!(!snap.memory.is_ok());
+    assert!(snap.cpu.is_ok());
+    assert_eq!(snap.memory_usage_percent(), None);
+    assert_eq!(snap.memory_used_gib(), None);
+    assert_eq!(snap.memory_total_gib(), None);
+}
+
+#[test]
+fn provider_breaker_trips_after_three_failures_and_quick_summary_skips_unrelated() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::prelude::*;
+
+    struct CountingFailingStorage {
+        calls: Arc<AtomicUsize>,
+    }
+    impl StorageProvider for CountingFailingStorage {
+        fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Err(ChlError::ProviderFailed {
+                provider: "storage",
+                message: "simulated ioctl stall".into(),
+            })
+        }
+    }
+
+    let storage_calls = Arc::new(AtomicUsize::new(0));
+    let mut mon = HardwareMonitor::with_providers(
+        MonitorConfig::new()
+            .with_category_cache_ttl(None)
+            .with_provider_failure_backoff(Some(Duration::from_secs(30)))
+            .with_alerts(false),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(CountingFailingStorage {
+                calls: Arc::clone(&storage_calls),
+            }),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    // QuickSummary polls ONLY CPU + Memory + GPU — never touches storage/network/system/thermal.
+    let summary: QuickSummary = mon.quick_summary();
+    assert_eq!(summary.memory_usage_percent, Some(50.0));
+    assert_eq!(storage_calls.load(Ordering::Relaxed), 0);
+
+    // 3 consecutive storage failures trip the breaker; 4th & 5th calls short-circuit without calling read().
+    for _ in 0..5 {
+        let st = mon.storage();
+        assert!(!st.is_ok());
+    }
+    assert_eq!(storage_calls.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn configurable_alert_thresholds_respect_disabled_and_custom_limits() {
+    use crate::AlertThresholds;
+
+    let mem = MemorySnapshot {
+        total_physical_bytes: 16 * 1024 * 1024 * 1024,
+        available_physical_bytes: 8 * 1024 * 1024 * 1024,
+        used_physical_bytes: 8 * 1024 * 1024 * 1024,
+        utilization_percent: 50.0,
+        total_pagefile_bytes: 16 * 1024 * 1024 * 1024,
+        available_pagefile_bytes: 8 * 1024 * 1024 * 1024,
+        total_virtual_bytes: 16 * 1024 * 1024 * 1024,
+        available_virtual_bytes: 8 * 1024 * 1024 * 1024,
+        commit_total_bytes: None,
+        commit_limit_bytes: None,
+        kernel_paged_bytes: None,
+        kernel_nonpaged_bytes: Some(3 * 1024 * 1024 * 1024),
+        kernel_total_bytes: None,
+        system_cache_bytes: None,
+        handle_count: None,
+        thread_count: None,
+        sensors: Vec::new(),
+    };
+    let storage = StorageSnapshot {
+        physical_disks: Vec::new(),
+        volumes: Vec::new(),
+        sensors: Vec::new(),
+    };
+
+    assert!(collect_hardware_alerts(&mem, &storage, &AlertThresholds::disabled()).is_empty());
+    let custom = AlertThresholds::new().with_nonpaged_pool_gib(4, 8);
+    assert!(collect_hardware_alerts(&mem, &storage, &custom).is_empty());
+    let strict = AlertThresholds::new().with_nonpaged_pool_gib(1, 2);
+    let alerts = collect_hardware_alerts(&mem, &storage, &strict);
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].severity, AlertSeverity::Critical);
 }

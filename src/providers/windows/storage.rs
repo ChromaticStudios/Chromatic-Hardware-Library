@@ -899,6 +899,14 @@ fn status_to_reading(
             DataSource::StorageIoctl,
             msg.clone(),
         ),
+        ReadingStatus::IoFault(msg) => SensorReading::io_fault(
+            id,
+            name,
+            HardwareCategory::Storage,
+            unit,
+            DataSource::StorageIoctl,
+            msg.clone(),
+        ),
         ReadingStatus::Unavailable | ReadingStatus::Ok => SensorReading::unavailable(
             id,
             name,
@@ -1225,8 +1233,8 @@ pub(crate) fn map_ioctl_error_to_status(code: u32) -> ReadingStatus {
         ReadingStatus::Unavailable
     } else if matches!(code, 23 | 1117) {
         // ERROR_CRC / ERROR_IO_DEVICE: genuine communication/media I/O errors.
-        ReadingStatus::QueryFailed(format!(
-            "Hardware I/O fault (Win32 error {code} — check SATA/power cable or controller)"
+        ReadingStatus::IoFault(format!(
+            "Win32 error {code} — check SATA/power cable or controller"
         ))
     } else {
         ReadingStatus::QueryFailed(format!("Win32 error {code}"))

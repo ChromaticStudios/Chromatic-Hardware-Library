@@ -37,7 +37,9 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-pub use config::{CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode};
+pub use config::{
+    AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode,
+};
 pub use error::ChlError;
 pub use history::{MetricHistory, RingBuffer};
 pub use metrics::{MonitorMetrics, ProviderMetrics};
@@ -51,6 +53,18 @@ pub use types::{
     CpuSnapshot, DataFreshness, DataSource, DiskHealthInfo, GpuAdapterInfo, GpuEngineUtilization,
     GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCategory, HardwareIdentity,
     HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot, NetworkInterfaceInfo, NetworkSnapshot,
-    NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo, ReadingStatus, SensorId, SensorReading,
-    SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo, QuickSummary, ReadingStatus, SensorId,
+    SensorReading, SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
+
+/// Ergonomic 1-line import prelude for common CHL types (`use chromatic_hardware::prelude::*;`).
+pub mod prelude {
+    pub use crate::config::{
+        AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode,
+    };
+    pub use crate::error::ChlError;
+    pub use crate::monitor::{HardwareMonitor, SharedMonitor};
+    pub use crate::types::{
+        DataFreshness, HardwareCategory, HardwareSnapshot, QuickSummary, ReadingStatus,
+    };
+}

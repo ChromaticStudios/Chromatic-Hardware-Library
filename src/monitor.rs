@@ -1,9 +1,9 @@
 //! Core monitoring engine and snapshot orchestration.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use crate::config::{MonitorConfig, MonitorState};
+use crate::config::{AlertThresholds, MonitorConfig, MonitorState};
 use crate::error::ChlError;
 use crate::metrics::MonitorMetrics;
 use crate::providers::ProviderSet;
@@ -11,8 +11,8 @@ use crate::types::hardware::sum_opt_watts;
 use crate::types::{
     AlertEvidence, AlertSeverity, BatteryInfo, CpuInfo, CpuSnapshot, DataFreshness, DataSource,
     GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCategory, HardwareIdentity,
-    HardwareSnapshot, MemorySnapshot, NetworkSnapshot, OsInfo, ProcessInfo, ReadingStatus,
-    SensorReading, SensorUnit, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    HardwareSnapshot, MemorySnapshot, NetworkSnapshot, OsInfo, ProcessInfo, QuickSummary,
+    ReadingStatus, SensorReading, SensorUnit, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
 
 /// Main entry point for querying hardware telemetry in CHL.
@@ -43,6 +43,7 @@ pub struct HardwareMonitor {
     network_cache: Option<(Instant, NetworkSnapshot)>,
     system_cache: Option<(Instant, SystemSnapshot)>,
     thermal_cache: Option<(Instant, ThermalSnapshot)>,
+    breakers: [ProviderBreaker; 7],
     metrics: MonitorMetrics,
 }
 
@@ -113,6 +114,7 @@ impl HardwareMonitor {
             network_cache: None,
             system_cache: None,
             thermal_cache: None,
+            breakers: std::array::from_fn(|_| ProviderBreaker::new()),
             metrics: MonitorMetrics::new(),
         }
     }
@@ -150,6 +152,7 @@ impl HardwareMonitor {
             network_cache: None,
             system_cache: None,
             thermal_cache: None,
+            breakers: std::array::from_fn(|_| ProviderBreaker::new()),
             metrics: MonitorMetrics::new(),
         }
     }
@@ -207,6 +210,35 @@ impl HardwareMonitor {
             .expect("providers initialized above"))
     }
 
+    fn poll_with_breaker<T>(
+        &mut self,
+        category: HardwareCategory,
+        op: impl FnOnce(&mut ProviderSet, bool) -> Result<T, ChlError>,
+    ) -> Result<T, ChlError> {
+        let idx = breaker_index(category);
+        let backoff = self.config.provider_failure_backoff;
+        if let Some(cached_err) = self.breakers[idx].check_open(backoff) {
+            return Err(cached_err);
+        }
+        if self.providers.is_none() {
+            self.providers = Some(create_native_providers(&self.config)?);
+        }
+        self.state = MonitorState::Active;
+        let include_processes = self.config.include_processes;
+        let res = {
+            let providers = self
+                .providers
+                .as_mut()
+                .expect("providers initialized above");
+            op(providers, include_processes)
+        };
+        match &res {
+            Ok(_) => self.breakers[idx].record_success(),
+            Err(err) => self.breakers[idx].record_failure(err, backoff),
+        }
+        res
+    }
+
     /// Returns internal latency and cache hit/miss instrumentation across all providers.
     #[must_use]
     pub fn metrics(&self) -> &MonitorMetrics {
@@ -234,6 +266,9 @@ impl HardwareMonitor {
         self.network_cache = None;
         self.system_cache = None;
         self.thermal_cache = None;
+        for b in &mut self.breakers {
+            b.reset();
+        }
 
         #[cfg(windows)]
         {
@@ -295,7 +330,7 @@ impl HardwareMonitor {
             Vec::new()
         };
 
-        let alerts = collect_hardware_alerts(&memory, &storage);
+        let alerts = collect_hardware_alerts(&memory, &storage, &self.config.alert_thresholds);
 
         let arc = Arc::new(HardwareSnapshot {
             timestamp: SystemTime::now(),
@@ -412,7 +447,7 @@ impl HardwareMonitor {
         };
 
         let alerts = if want_mem || want_storage {
-            collect_hardware_alerts(&memory, &storage)
+            collect_hardware_alerts(&memory, &storage, &self.config.alert_thresholds)
         } else {
             Vec::new()
         };
@@ -464,10 +499,7 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let read_res = match self.ensure_providers_ready() {
-            Ok(providers) => providers.cpu.read(),
-            Err(err) => Err(err),
-        };
+        let read_res = self.poll_with_breaker(HardwareCategory::Cpu, |p, _| p.cpu.read());
         let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -506,10 +538,7 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let read_res = match self.ensure_providers_ready() {
-            Ok(providers) => providers.memory.read(),
-            Err(err) => Err(err),
-        };
+        let read_res = self.poll_with_breaker(HardwareCategory::Memory, |p, _| p.memory.read());
         let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -548,10 +577,7 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let read_res = match self.ensure_providers_ready() {
-            Ok(providers) => providers.gpu.read(),
-            Err(err) => Err(err),
-        };
+        let read_res = self.poll_with_breaker(HardwareCategory::Gpu, |p, _| p.gpu.read());
         let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -593,10 +619,7 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let read_res = match self.ensure_providers_ready() {
-            Ok(providers) => providers.storage.read(),
-            Err(err) => Err(err),
-        };
+        let read_res = self.poll_with_breaker(HardwareCategory::Storage, |p, _| p.storage.read());
         let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -639,10 +662,7 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let read_res = match self.ensure_providers_ready() {
-            Ok(providers) => providers.network.read(),
-            Err(err) => Err(err),
-        };
+        let read_res = self.poll_with_breaker(HardwareCategory::Network, |p, _| p.network.read());
         let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -684,11 +704,9 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let include_processes = self.config.include_processes;
-        let read_res = match self.ensure_providers_ready() {
-            Ok(providers) => providers.system.read(include_processes),
-            Err(err) => Err(err),
-        };
+        let read_res = self.poll_with_breaker(HardwareCategory::System, |p, include_proc| {
+            p.system.read(include_proc)
+        });
         let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -729,10 +747,7 @@ impl HardwareMonitor {
         }
         let t0 = Instant::now();
         let mut is_err = false;
-        let read_res = match self.ensure_providers_ready() {
-            Ok(providers) => providers.thermal.read(),
-            Err(err) => Err(err),
-        };
+        let read_res = self.poll_with_breaker(HardwareCategory::Thermal, |p, _| p.thermal.read());
         let snap = match read_res {
             Ok(snapshot) => snapshot,
             Err(err) => {
@@ -821,10 +836,12 @@ impl HardwareMonitor {
         self.cpu().total_utilization_percent
     }
 
-    /// 1-liner: queries only memory and returns physical RAM utilization percentage (`0.0..=100.0`).
+    /// 1-liner: queries only memory and returns physical RAM utilization percentage (`0.0..=100.0`),
+    /// or `None` if memory telemetry failed (never returns a fabricated `0.0`).
     #[must_use]
-    pub fn memory_usage_percent(&mut self) -> f64 {
-        self.memory().utilization_percent
+    pub fn memory_usage_percent(&mut self) -> Option<f64> {
+        let mem = self.memory();
+        (mem.is_ok() && mem.total_physical_bytes > 0).then_some(mem.utilization_percent)
     }
 
     /// 1-liner: queries only CPU + GPU and sums directly measured power draw in Watts (`cpu + gpu`).
@@ -833,6 +850,33 @@ impl HardwareMonitor {
     #[must_use]
     pub fn measured_power_watts(&mut self) -> Option<f64> {
         sum_opt_watts(self.cpu_power_watts(), self.total_gpu_power_watts())
+    }
+
+    /// Polls **only** CPU, memory, and GPU and returns a minimal flat [`QuickSummary`] for overlays/HUDs.
+    ///
+    /// Skips storage, network, SMBIOS/system, and ACPI thermal queries completely.
+    #[must_use]
+    pub fn quick_summary(&mut self) -> QuickSummary {
+        let cpu = self.cpu();
+        let mem = self.memory();
+        let gpu = self.gpu();
+
+        let mem_ok = mem.is_ok() && mem.total_physical_bytes > 0;
+        let cpu_watts = cpu.package_power_watts;
+        let gpu_watts = gpu.power_watts();
+        let total_gpu_watts = gpu.total_power_watts();
+
+        QuickSummary {
+            cpu_usage_percent: cpu.total_utilization_percent,
+            cpu_temp_celsius: cpu.package_temperature_celsius,
+            cpu_power_watts: cpu_watts,
+            memory_usage_percent: mem_ok.then_some(mem.utilization_percent),
+            memory_used_gib: mem_ok.then_some(mem.used_physical_bytes as f64 / 1_073_741_824.0),
+            gpu_usage_percent: gpu.utilization_percent(),
+            gpu_temp_celsius: gpu.temperature_celsius(),
+            gpu_power_watts: gpu_watts,
+            measured_power_watts: sum_opt_watts(cpu_watts, total_gpu_watts),
+        }
     }
 }
 
@@ -1011,9 +1055,10 @@ impl SharedMonitor {
         self.lock().cpu_usage_percent()
     }
 
-    /// 1-liner: queries only memory and returns physical RAM utilization percentage (`0.0..=100.0`).
+    /// 1-liner: queries only memory and returns physical RAM utilization percentage (`0.0..=100.0`),
+    /// or `None` if memory telemetry failed.
     #[must_use]
-    pub fn memory_usage_percent(&self) -> f64 {
+    pub fn memory_usage_percent(&self) -> Option<f64> {
         self.lock().memory_usage_percent()
     }
 
@@ -1021,6 +1066,12 @@ impl SharedMonitor {
     #[must_use]
     pub fn measured_power_watts(&self) -> Option<f64> {
         self.lock().measured_power_watts()
+    }
+
+    /// Polls **only** CPU, memory, and GPU and returns a minimal flat [`QuickSummary`] for overlays/HUDs.
+    #[must_use]
+    pub fn quick_summary(&self) -> QuickSummary {
+        self.lock().quick_summary()
     }
 }
 
@@ -1142,16 +1193,120 @@ fn empty_system_snapshot() -> SystemSnapshot {
     }
 }
 
+const fn breaker_index(cat: HardwareCategory) -> usize {
+    match cat {
+        HardwareCategory::Cpu => 0,
+        HardwareCategory::Memory => 1,
+        HardwareCategory::Gpu => 2,
+        HardwareCategory::Storage => 3,
+        HardwareCategory::Network => 4,
+        HardwareCategory::System => 5,
+        HardwareCategory::Thermal => 6,
+    }
+}
+
+#[derive(Debug, Clone)]
+enum CachedErrorKind {
+    AccessDenied(String),
+    UnsupportedPlatform,
+    InitializationFailed(String),
+    ProviderFailed(&'static str, String),
+}
+
+impl CachedErrorKind {
+    fn from_error(err: &ChlError) -> Self {
+        match err {
+            ChlError::AccessDenied(msg) => Self::AccessDenied(msg.clone()),
+            ChlError::UnsupportedPlatform => Self::UnsupportedPlatform,
+            ChlError::InitializationFailed(msg) => Self::InitializationFailed(msg.clone()),
+            ChlError::ProviderFailed { provider, message } => {
+                Self::ProviderFailed(provider, message.clone())
+            }
+            ChlError::InvalidConfig(msg) => Self::ProviderFailed("config", msg.clone()),
+            ChlError::Io(e) => Self::ProviderFailed("io", e.to_string()),
+        }
+    }
+
+    fn to_error(&self) -> ChlError {
+        match self {
+            Self::AccessDenied(msg) => ChlError::AccessDenied(msg.clone()),
+            Self::UnsupportedPlatform => ChlError::UnsupportedPlatform,
+            Self::InitializationFailed(msg) => ChlError::InitializationFailed(msg.clone()),
+            Self::ProviderFailed(provider, message) => ChlError::ProviderFailed {
+                provider,
+                message: message.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ProviderBreaker {
+    consecutive_failures: u8,
+    open_until: Option<Instant>,
+    last_error: Option<CachedErrorKind>,
+}
+
+impl ProviderBreaker {
+    const FAILURE_TRIP_THRESHOLD: u8 = 3;
+
+    const fn new() -> Self {
+        Self {
+            consecutive_failures: 0,
+            open_until: None,
+            last_error: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.consecutive_failures = 0;
+        self.open_until = None;
+        self.last_error = None;
+    }
+
+    fn check_open(&mut self, backoff: Option<Duration>) -> Option<ChlError> {
+        let _ = backoff?;
+        if let Some(until) = self.open_until {
+            if Instant::now() < until {
+                return self.last_error.as_ref().map(CachedErrorKind::to_error);
+            }
+            // Cooldown expired: allow one retry attempt.
+            self.open_until = None;
+        }
+        None
+    }
+
+    fn record_success(&mut self) {
+        if self.consecutive_failures > 0 {
+            self.reset();
+        }
+    }
+
+    fn record_failure(&mut self, err: &ChlError, backoff: Option<Duration>) {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        if let Some(cooldown) = backoff
+            && self.consecutive_failures >= Self::FAILURE_TRIP_THRESHOLD
+        {
+            self.last_error = Some(CachedErrorKind::from_error(err));
+            self.open_until = Some(Instant::now() + cooldown);
+        }
+    }
+}
+
 /// Evaluates memory & storage telemetry for critical hardware or kernel anomalies.
 pub(crate) fn collect_hardware_alerts(
     memory: &MemorySnapshot,
     storage: &StorageSnapshot,
+    thresholds: &AlertThresholds,
 ) -> Vec<HardwareAlert> {
+    if !thresholds.enabled {
+        return Vec::new();
+    }
     let mut alerts = Vec::new();
     const GIB: u64 = 1024 * 1024 * 1024;
 
     if let Some(nonpaged) = memory.kernel_nonpaged_bytes {
-        if nonpaged >= 4 * GIB {
+        if nonpaged >= thresholds.nonpaged_pool_critical_bytes {
             alerts.push(HardwareAlert {
                 severity: AlertSeverity::Critical,
                 evidence: AlertEvidence::StrongIndicator,
@@ -1162,7 +1317,7 @@ pub(crate) fn collect_hardware_alerts(
                     nonpaged as f64 / GIB as f64
                 ),
             });
-        } else if nonpaged >= 2 * GIB {
+        } else if nonpaged >= thresholds.nonpaged_pool_warn_bytes {
             alerts.push(HardwareAlert {
                 severity: AlertSeverity::Warning,
                 evidence: AlertEvidence::StrongIndicator,
@@ -1219,7 +1374,7 @@ pub(crate) fn collect_hardware_alerts(
                     ),
                 });
             }
-            if nvme.percentage_used >= 90 {
+            if nvme.percentage_used >= thresholds.nvme_wear_warn_percent {
                 alerts.push(HardwareAlert {
                     severity: AlertSeverity::Warning,
                     evidence: AlertEvidence::StrongIndicator,
@@ -1248,9 +1403,7 @@ pub(crate) fn collect_hardware_alerts(
             ("smart.predict_failure", &disk.health.predict_failure_status),
             ("temperature", &disk.health.temperature_status),
         ] {
-            if let ReadingStatus::QueryFailed(msg) = st
-                && msg.contains("Hardware I/O fault")
-            {
+            if let ReadingStatus::IoFault(msg) = st {
                 alerts.push(HardwareAlert {
                     severity: AlertSeverity::Critical,
                     evidence: AlertEvidence::PossibleCause,
@@ -1264,7 +1417,7 @@ pub(crate) fn collect_hardware_alerts(
             }
         }
         if let Some(temp) = disk.health.temperature_celsius {
-            if temp >= 80.0 {
+            if temp >= f64::from(thresholds.disk_temp_critical_celsius) {
                 alerts.push(HardwareAlert {
                     severity: AlertSeverity::Critical,
                     evidence: AlertEvidence::StrongIndicator,
@@ -1275,7 +1428,7 @@ pub(crate) fn collect_hardware_alerts(
                         disk.index, disk.model
                     ),
                 });
-            } else if temp >= 70.0 {
+            } else if temp >= f64::from(thresholds.disk_temp_warn_celsius) {
                 alerts.push(HardwareAlert {
                     severity: AlertSeverity::Warning,
                     evidence: AlertEvidence::StrongIndicator,

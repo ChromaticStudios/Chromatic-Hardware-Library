@@ -171,8 +171,7 @@ impl PawnIoIntelMsr {
     /// Opens `C:\Program Files\PawnIO\PawnIOLib.dll` and loads `IntelMSR.bin` if present.
     pub(crate) fn open(module_path: Option<&Path>) -> Result<Self, ReadingStatus> {
         let blob_path =
-            resolve_module_blob(module_path, "CHL_PAWNIO_INTEL_MSR_MODULE", "IntelMSR.bin")
-                .ok_or(ReadingStatus::Unavailable)?;
+            resolve_module_blob(module_path, "IntelMSR.bin").ok_or(ReadingStatus::Unavailable)?;
         let raw = RawPawnIoSession::open_with_blob(blob_path)?;
 
         let mut session = Self {
@@ -273,9 +272,8 @@ pub(crate) struct PawnIoAmdFamily17 {
 impl PawnIoAmdFamily17 {
     /// Opens `C:\Program Files\PawnIO\PawnIOLib.dll` and loads `AMDFamily17.bin` if present.
     pub(crate) fn open(module_path: Option<&Path>) -> Result<Self, ReadingStatus> {
-        let blob_path =
-            resolve_module_blob(module_path, "CHL_PAWNIO_AMD_MODULE", "AMDFamily17.bin")
-                .ok_or(ReadingStatus::Unavailable)?;
+        let blob_path = resolve_module_blob(module_path, "AMDFamily17.bin")
+            .ok_or(ReadingStatus::Unavailable)?;
         let raw = RawPawnIoSession::open_with_blob(blob_path)?;
 
         let mut session = Self {
@@ -392,33 +390,15 @@ fn default_pawnio_dll_path() -> PathBuf {
     base.join("PawnIO").join("PawnIOLib.dll")
 }
 
-fn resolve_module_blob(explicit: Option<&Path>, env_var: &str, file_name: &str) -> Option<PathBuf> {
+fn resolve_module_blob(explicit: Option<&Path>, file_name: &str) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return p.is_file().then(|| p.to_path_buf());
-    }
-    if let Some(env_p) = std::env::var_os(env_var) {
-        let pb = PathBuf::from(env_p);
-        if pb.is_file() {
-            return Some(pb);
-        }
     }
     let base = std::env::var_os("ProgramFiles")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
     let default_blob = base.join("PawnIO").join("modules").join(file_name);
-    if default_blob.is_file() {
-        return Some(default_blob);
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let user_blob = PathBuf::from(local)
-            .join("ChromaticHardware")
-            .join("pawnio")
-            .join(file_name);
-        if user_blob.is_file() {
-            return Some(user_blob);
-        }
-    }
-    None
+    default_blob.is_file().then_some(default_blob)
 }
 
 fn map_hresult(hr: i32, context: &str) -> ReadingStatus {

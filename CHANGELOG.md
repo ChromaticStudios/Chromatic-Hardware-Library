@@ -2,6 +2,19 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.0-beta.7] — Honest Failure Statuses, `QuickSummary`, Circuit Breaker, `prelude` & Security Hardening (`beta` branch)
+
+### Fixed & Hardened
+- **No-Lies Provider Status (`is_ok()` / `is_degraded()` + `Option<f64>` Memory Helpers) ([src/types/hardware.rs](src/types/hardware.rs), [src/monitor.rs](src/monitor.rs))**: Added `provider_status()` and `is_ok()` on all 7 category snapshots plus `HardwareSnapshot::is_degraded()`, and updated `memory_usage_percent()`, `memory_used_gib()`, and `memory_total_gib()` to return `Option<f64>` (`None` when the memory provider fails instead of reporting a misleading `0.0%`).
+- **Typed Storage I/O Fault Status ([src/types/sensor.rs](src/types/sensor.rs), [src/providers/windows/storage.rs](src/providers/windows/storage.rs))**: Added `ReadingStatus::IoFault(String)` for Win32 `ERROR_CRC` / `ERROR_IO_DEVICE` errors and replaced fragile `msg.contains("Hardware I/O fault")` alert checks with typed matching.
+- **PawnIO Elevated Path Hardening ([src/providers/windows/vendor/pawnio.rs](src/providers/windows/vendor/pawnio.rs))**: Removed implicit `CHL_PAWNIO_*` environment variable and user-writable `%LOCALAPPDATA%` module fallback when resolving signed `.bin` modules; CHL now loads only explicit `MonitorConfig` paths or Admin-protected `C:\Program Files\PawnIO\modules\`.
+- **`docs.rs` Multi-Target Metadata ([Cargo.toml](Cargo.toml))**: Configured `[package.metadata.docs.rs]` with `default-target = "x86_64-pc-windows-msvc"` and both Windows/Linux targets so Windows APIs render cleanly on docs.rs.
+
+### Added
+- **Configurable `AlertThresholds` ([src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs))**: Made Nonpaged Pool warning/critical GiB, disk temperature warning/critical °C, and NVMe endurance wear % configurable (or disableable via `AlertThresholds::disabled()` / `MonitorConfig::with_alerts(false)`).
+- **Per-Provider Circuit Breaker ([src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs))**: After 3 consecutive failures, failing providers back off for `provider_failure_backoff` (default `5 s`) without stalling the rest of the snapshot.
+- **`QuickSummary` & `prelude` ([src/types/hardware.rs](src/types/hardware.rs), [src/lib.rs](src/lib.rs))**: Added `monitor.quick_summary()` (polls only CPU + RAM + GPU for HUDs/overlays) and `use chromatic_hardware::prelude::*;`.
+
 ## [0.5.0-beta.6] — Ergonomic 1-Liners (`gpu_power_watts()`, `measured_power_watts()`, Snapshot Helpers) (`beta` branch)
 
 ### Added

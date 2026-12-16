@@ -257,6 +257,8 @@ pub enum ReadingStatus {
     InitializationFailed(String),
     /// Querying the underlying OS interface failed with an error.
     QueryFailed(String),
+    /// Hardware controller or link reported a media/communication I/O fault (e.g., CRC/device I/O).
+    IoFault(String),
 }
 
 impl ReadingStatus {
@@ -277,6 +279,7 @@ impl fmt::Display for ReadingStatus {
             Self::HardwareNotSupported => f.write_str("HardwareNotSupported"),
             Self::InitializationFailed(msg) => write!(f, "InitializationFailed({msg})"),
             Self::QueryFailed(msg) => write!(f, "QueryFailed({msg})"),
+            Self::IoFault(msg) => write!(f, "IoFault({msg})"),
         }
     }
 }
@@ -460,6 +463,29 @@ impl SensorReading {
             availability: Availability::Unavailable,
             timestamp: SystemTime::now(),
             status: ReadingStatus::QueryFailed(message.into()),
+        }
+    }
+
+    /// Constructs a reading whose hardware bus/controller reported a media or link I/O fault.
+    #[must_use]
+    pub fn io_fault(
+        id: impl Into<SensorId>,
+        name: impl Into<String>,
+        category: HardwareCategory,
+        unit: SensorUnit,
+        source: DataSource,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            category,
+            value: None,
+            unit,
+            source,
+            availability: Availability::Unavailable,
+            timestamp: SystemTime::now(),
+            status: ReadingStatus::IoFault(message.into()),
         }
     }
 }

@@ -5,6 +5,80 @@ use std::time::Duration;
 
 use crate::types::HardwareCategory;
 
+/// Configurable thresholds and enable toggle for automated diagnostic [`crate::HardwareAlert`]s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AlertThresholds {
+    /// Whether `HardwareMonitor` evaluates alerts on `read_all()` / `read_selected()`. Defaults to `true`.
+    pub enabled: bool,
+    /// Kernel Nonpaged Pool warning threshold in bytes (default `2 GiB`).
+    pub nonpaged_pool_warn_bytes: u64,
+    /// Kernel Nonpaged Pool critical threshold in bytes (default `4 GiB`).
+    pub nonpaged_pool_critical_bytes: u64,
+    /// Physical disk warning temperature threshold in Celsius (default `70 °C`).
+    pub disk_temp_warn_celsius: i16,
+    /// Physical disk critical temperature threshold in Celsius (default `80 °C`).
+    pub disk_temp_critical_celsius: i16,
+    /// NVMe percentage-used endurance warning threshold (`0..=100`, default `90`).
+    pub nvme_wear_warn_percent: u8,
+}
+
+impl Default for AlertThresholds {
+    fn default() -> Self {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        Self {
+            enabled: true,
+            nonpaged_pool_warn_bytes: 2 * GIB,
+            nonpaged_pool_critical_bytes: 4 * GIB,
+            disk_temp_warn_celsius: 70,
+            disk_temp_critical_celsius: 80,
+            nvme_wear_warn_percent: 90,
+        }
+    }
+}
+
+impl AlertThresholds {
+    /// Creates [`AlertThresholds`] with default safety/diagnostic thresholds.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Disables automated hardware alert evaluation so only raw sensor telemetry is collected.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+
+    /// Sets custom kernel Nonpaged Pool warning/critical thresholds in GiB.
+    #[must_use]
+    pub const fn with_nonpaged_pool_gib(mut self, warn_gib: u64, critical_gib: u64) -> Self {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        self.nonpaged_pool_warn_bytes = warn_gib.saturating_mul(GIB);
+        self.nonpaged_pool_critical_bytes = critical_gib.saturating_mul(GIB);
+        self
+    }
+
+    /// Sets custom disk temperature warning/critical thresholds in Celsius.
+    #[must_use]
+    pub const fn with_disk_temp_celsius(mut self, warn_c: i16, critical_c: i16) -> Self {
+        self.disk_temp_warn_celsius = warn_c;
+        self.disk_temp_critical_celsius = critical_c;
+        self
+    }
+
+    /// Sets custom NVMe endurance percentage-used warning threshold (`0..=100`).
+    #[must_use]
+    pub const fn with_nvme_wear_percent(mut self, warn_percent: u8) -> Self {
+        self.nvme_wear_warn_percent = warn_percent;
+        self
+    }
+}
+
 /// Lifecycle operating mode for [`crate::HardwareMonitor`] and [`crate::SharedMonitor`].
 ///
 /// Choose the mode that fits how frequently your application polls hardware:
@@ -200,13 +274,11 @@ pub struct MonitorConfig {
     pub enable_vendor_telemetry: bool,
     /// Optional path to a signed PawnIO `IntelMSR.bin` module (used only with `experimental-pawnio`).
     ///
-    /// When `None`, CHL checks `CHL_PAWNIO_INTEL_MSR_MODULE` and
-    /// `C:\Program Files\PawnIO\modules\IntelMSR.bin`. Defaults to `None`.
+    /// When `None`, CHL checks only the Admin-protected `C:\Program Files\PawnIO\modules\IntelMSR.bin`. Defaults to `None`.
     pub pawnio_intel_msr_module: Option<PathBuf>,
     /// Optional path to a signed PawnIO `AMDFamily17.bin` module (used only with `experimental-pawnio`).
     ///
-    /// When `None`, CHL checks `CHL_PAWNIO_AMD_MODULE`, `C:\Program Files\PawnIO\modules\AMDFamily17.bin`,
-    /// and `%LOCALAPPDATA%\ChromaticHardware\pawnio\AMDFamily17.bin`. Defaults to `None`.
+    /// When `None`, CHL checks only the Admin-protected `C:\Program Files\PawnIO\modules\AMDFamily17.bin`. Defaults to `None`.
     pub pawnio_amd_module: Option<PathBuf>,
     /// Minimum interval between re-scanning physical drive topology (`\\.\PhysicalDrive0..15`).
     ///
@@ -248,6 +320,12 @@ pub struct MonitorConfig {
     /// Defaults to [`MonitorState::Active`]. Set to [`MonitorState::Inactive`] when embedding
     /// CHL lazily in applications that may only read hardware later or conditionally.
     pub initial_state: MonitorState,
+    /// Configurable thresholds and enable flag for diagnostic [`crate::HardwareAlert`]s.
+    pub alert_thresholds: AlertThresholds,
+    /// Backoff cooldown applied to a failing provider after 3 consecutive errors.
+    ///
+    /// Defaults to `Some(Duration::from_secs(5))`. Set to `None` to retry failing OS/driver calls on every tick.
+    pub provider_failure_backoff: Option<Duration>,
 }
 
 impl Default for MonitorConfig {
@@ -271,6 +349,8 @@ impl Default for MonitorConfig {
             flatten_sensors: true,
             enable_gpu_engine_pdh: true,
             initial_state: MonitorState::Active,
+            alert_thresholds: AlertThresholds::default(),
+            provider_failure_backoff: Some(Duration::from_secs(5)),
         }
     }
 }
@@ -436,6 +516,27 @@ impl MonitorConfig {
     #[must_use]
     pub fn with_initial_state(mut self, state: MonitorState) -> Self {
         self.initial_state = state;
+        self
+    }
+
+    /// Configures diagnostic [`crate::HardwareAlert`] thresholds.
+    #[must_use]
+    pub fn with_alert_thresholds(mut self, thresholds: AlertThresholds) -> Self {
+        self.alert_thresholds = thresholds;
+        self
+    }
+
+    /// Enables or disables diagnostic [`crate::HardwareAlert`] evaluation.
+    #[must_use]
+    pub fn with_alerts(mut self, enabled: bool) -> Self {
+        self.alert_thresholds.enabled = enabled;
+        self
+    }
+
+    /// Sets the per-provider circuit-breaker cooldown after 3 consecutive failures (`None` disables backoff).
+    #[must_use]
+    pub fn with_provider_failure_backoff(mut self, backoff: Option<Duration>) -> Self {
+        self.provider_failure_backoff = backoff;
         self
     }
 

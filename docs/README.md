@@ -36,7 +36,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ## Branches & Versions
 
 - **`stable` (`v0.4.0`)**: Pure user-mode Windows 10/11 & native Linux (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`) monitoring (`default = []` keeps `0` custom drivers and `0` PawnIO active by default), hardened NVIDIA NVML + AMD ADL2/ADLX, `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster `read_all()` vs `beta.1`), `MetricHistory` export (`rate_of_change`/`samples`/`to_csv`), SemVer `#[non_exhaustive]` hardening, and multiplatform GitHub Actions CI.
-- **`beta` (`v0.5.0-beta.6`)**: Ergonomic 1-liners (`gpu_power_watts()`, `measured_power_watts()`, snapshot shortcuts), `MonitorState::{Inactive, Waiting, Active}` lifecycle modes (near-`0 B` dormant `Inactive`, trimmed armed `Waiting`, parallel cold init), exponential concurrency/endurance stress example (`examples/endurance_stress.rs`), lazy Storage/Thermal/GPU-Engine PDH init + `trim_memory()` + `MonitorConfig::low_memory_profile()`, zero-clone `read_all_shared()`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `with_flatten_sensors(false)`, `with_gpu_engine_pdh(false)`, cross-platform `ThermalSamplingMode::Exact2`, GPU `subsys_id`/`revision`/`vram_type`/`vram_bandwidth_mbps`, and `examples/dump_hardware.rs`.
+- **`beta` (`v0.5.0-beta.7`)**: Honest failure status (`is_ok()`, `is_degraded()`, `Option` memory helpers), typed `ReadingStatus::IoFault`, configurable `AlertThresholds`, per-provider circuit breaker (`provider_failure_backoff`), hardened PawnIO elevated paths, `prelude`, `QuickSummary` (`quick_summary()`), ergonomic 1-liners (`gpu_power_watts()`, `measured_power_watts()`), `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, exponential endurance stress example, lazy PDH init + `trim_memory()` + `low_memory_profile()`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `ThermalSamplingMode::Exact2`, GPU `subsys_id`/`revision`/`vram_type`/`vram_bandwidth_mbps`, `[package.metadata.docs.rs]` Windows target, and `examples/dump_hardware.rs`.
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---
@@ -47,8 +47,7 @@ When compiled with `--features experimental-pawnio`, CHL looks for:
 1. `C:\Program Files\PawnIO\PawnIOLib.dll` (loaded via `SafeDll::load_absolute`).
 2. Signed CPU modules matching `GenuineIntel` (`IntelMSR.bin`) or `AuthenticAMD` (`AMDFamily17.bin`):
    - `MonitorConfig::with_pawnio_intel_msr_module` / `with_pawnio_amd_module`, or
-   - environment variables `CHL_PAWNIO_INTEL_MSR_MODULE` / `CHL_PAWNIO_AMD_MODULE`, or
-   - `C:\Program Files\PawnIO\modules\{IntelMSR,AMDFamily17}.bin` / `%LOCALAPPDATA%\ChromaticHardware\pawnio\`.
+   - Admin-protected `C:\Program Files\PawnIO\modules\{IntelMSR,AMDFamily17}.bin` (environment variables and user-writable `%LOCALAPPDATA%` paths are ignored when elevated).
 
 If either the DLL or the signed `.bin` module is absent, `cpu.temperature.package` and `cpu.power.package` gracefully report `ReadingStatus::Unavailable` without affecting other sensors.
 

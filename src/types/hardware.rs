@@ -580,11 +580,77 @@ pub struct HardwareSnapshot {
     pub sensors: Vec<SensorReading>,
 }
 
+/// Minimal flat summary tailored for lightweight overlays, status bars, and HUDs.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct QuickSummary {
+    pub cpu_usage_percent: Option<f64>,
+    pub cpu_temp_celsius: Option<f64>,
+    pub cpu_power_watts: Option<f64>,
+    pub memory_usage_percent: Option<f64>,
+    pub memory_used_gib: Option<f64>,
+    pub gpu_usage_percent: Option<f64>,
+    pub gpu_temp_celsius: Option<f64>,
+    pub gpu_power_watts: Option<f64>,
+    pub measured_power_watts: Option<f64>,
+}
+
+fn snapshot_provider_status(sensors: &[SensorReading]) -> ReadingStatus {
+    sensors
+        .iter()
+        .find(|s| s.id.as_str().ends_with(".provider.status") && !s.status.is_ok())
+        .map_or(ReadingStatus::Ok, |s| s.status.clone())
+}
+
+macro_rules! impl_snapshot_status {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl $ty {
+                /// Returns [`ReadingStatus::Ok`] when this subsystem queried cleanly, or the
+                /// provider-level failure status (`AccessDenied`, `QueryFailed`, `IoFault`, etc.).
+                #[must_use]
+                pub fn provider_status(&self) -> ReadingStatus {
+                    snapshot_provider_status(&self.sensors)
+                }
+
+                /// Returns `true` when no provider-level failure is recorded on this snapshot.
+                #[must_use]
+                pub fn is_ok(&self) -> bool {
+                    self.provider_status().is_ok()
+                }
+            }
+        )+
+    };
+}
+
+impl_snapshot_status!(
+    CpuSnapshot,
+    MemorySnapshot,
+    GpuSnapshot,
+    StorageSnapshot,
+    NetworkSnapshot,
+    SystemSnapshot,
+    ThermalSnapshot,
+);
+
 impl HardwareSnapshot {
     /// Looks up a sensor reading by its stable dot-separated identifier (e.g., `"cpu.utilization.total"`).
     #[must_use]
     pub fn sensor(&self, id: &str) -> Option<&SensorReading> {
         self.sensors.iter().find(|s| s.id.as_str() == id)
+    }
+
+    /// Returns `true` if any hardware category recorded a provider-level error in this snapshot.
+    #[must_use]
+    pub fn is_degraded(&self) -> bool {
+        !(self.cpu.is_ok()
+            && self.memory.is_ok()
+            && self.gpu.is_ok()
+            && self.storage.is_ok()
+            && self.network.is_ok()
+            && self.system.is_ok()
+            && self.thermal.is_ok())
     }
 
     /// Returns total CPU utilization percentage (`0.0..=100.0`), if available.
@@ -605,22 +671,25 @@ impl HardwareSnapshot {
         self.cpu.package_power_watts
     }
 
-    /// Returns physical RAM utilization percentage (`0.0..=100.0`).
+    /// Returns physical RAM utilization percentage (`0.0..=100.0`), or `None` if memory telemetry failed.
     #[must_use]
-    pub fn memory_usage_percent(&self) -> f64 {
-        self.memory.utilization_percent
+    pub fn memory_usage_percent(&self) -> Option<f64> {
+        (self.memory.is_ok() && self.memory.total_physical_bytes > 0)
+            .then_some(self.memory.utilization_percent)
     }
 
-    /// Returns used physical RAM in GiB (`1024^3` bytes).
+    /// Returns used physical RAM in GiB (`1024^3` bytes), or `None` if memory telemetry failed.
     #[must_use]
-    pub fn memory_used_gib(&self) -> f64 {
-        self.memory.used_physical_bytes as f64 / 1_073_741_824.0
+    pub fn memory_used_gib(&self) -> Option<f64> {
+        (self.memory.is_ok() && self.memory.total_physical_bytes > 0)
+            .then_some(self.memory.used_physical_bytes as f64 / 1_073_741_824.0)
     }
 
-    /// Returns total physical RAM in GiB (`1024^3` bytes).
+    /// Returns total physical RAM in GiB (`1024^3` bytes), or `None` if memory telemetry failed.
     #[must_use]
-    pub fn memory_total_gib(&self) -> f64 {
-        self.memory.total_physical_bytes as f64 / 1_073_741_824.0
+    pub fn memory_total_gib(&self) -> Option<f64> {
+        (self.memory.is_ok() && self.memory.total_physical_bytes > 0)
+            .then_some(self.memory.total_physical_bytes as f64 / 1_073_741_824.0)
     }
 
     /// Returns the primary GPU adapter's core/edge temperature in Celsius, if available.
