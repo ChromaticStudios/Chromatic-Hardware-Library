@@ -20,7 +20,7 @@ use crate::types::{
 pub struct LinuxCpuProvider {
     info: CpuInfo,
     prev_total: Option<CpuTimes>,
-    prev_cores: Vec<CpuTimes>,
+    prev_cores: Vec<(usize, CpuTimes)>,
     cpuinfo_fallback_mhz: Vec<u32>,
 }
 
@@ -80,13 +80,14 @@ impl CpuProvider for LinuxCpuProvider {
             self.prev_total = curr_total;
         }
 
-        let core_count = self.info.logical_processors as usize;
+        let max_seen_id = curr_cores.iter().map(|(id, _)| *id + 1).max().unwrap_or(0);
+        let core_count = (self.info.logical_processors as usize).max(max_seen_id);
         let mut per_core_utilization_percent = vec![None; core_count];
-        for (idx, curr) in curr_cores.iter().enumerate() {
-            if idx < core_count
-                && let Some(&prev) = self.prev_cores.get(idx)
+        for &(cpu_id, curr) in &curr_cores {
+            if cpu_id < core_count
+                && let Some(&(_, prev)) = self.prev_cores.iter().find(|&&(id, _)| id == cpu_id)
             {
-                per_core_utilization_percent[idx] = compute_cpu_utilization(prev, *curr);
+                per_core_utilization_percent[cpu_id] = compute_cpu_utilization(prev, curr);
             }
         }
         if !curr_cores.is_empty() {

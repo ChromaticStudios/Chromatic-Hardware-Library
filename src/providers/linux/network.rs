@@ -1,6 +1,6 @@
 //! Linux network interface provider using `/sys/class/net` and `/proc/net/dev`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -20,11 +20,13 @@ struct PrevNetBytes {
     rx_bytes: u64,
     tx_bytes: u64,
     at: Instant,
+    seq: u64,
 }
 
 /// Native Linux network provider using `/proc/net/dev` and `/sys/class/net/*`.
 pub struct LinuxNetworkProvider {
     enabled: bool,
+    poll_seq: u64,
     prev: HashMap<String, PrevNetBytes>,
 }
 
@@ -33,6 +35,7 @@ impl LinuxNetworkProvider {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
+            poll_seq: 0,
             prev: HashMap::new(),
         }
     }
@@ -47,10 +50,11 @@ impl NetworkProvider for LinuxNetworkProvider {
         let content = fs::read_to_string("/proc/net/dev").unwrap_or_default();
         let entries = parse_proc_net_dev(&content);
         let now = Instant::now();
+        self.poll_seq = self.poll_seq.wrapping_add(1);
+        let seq = self.poll_seq;
 
         let mut interfaces = Vec::with_capacity(entries.len());
         let mut sensors = Vec::new();
-        let mut seen_up = HashSet::new();
         let mut total_rx_bps: u64 = 0;
         let mut total_tx_bps: u64 = 0;
         let mut any_delta = false;
@@ -66,6 +70,7 @@ impl NetworkProvider for LinuxNetworkProvider {
             let is_up = read_trimmed(&sys_dir.join("operstate"))
                 .map(|s| s.eq_ignore_ascii_case("up"))
                 .unwrap_or(false);
+            let is_physical = sys_dir.join("device").exists();
             let link_speed_bps = read_trimmed(&sys_dir.join("speed"))
                 .and_then(|s| s.parse::<i64>().ok())
                 .filter(|&mbps| mbps > 0)
@@ -74,27 +79,30 @@ impl NetworkProvider for LinuxNetworkProvider {
             let interface_type = if is_wifi { "Wi-Fi" } else { "Ethernet" }.to_owned();
 
             let (dl_bps, ul_bps) = if is_up {
-                seen_up.insert(e.name.clone());
-                let rates = if let Some(prev) = self.prev.get(&e.name) {
+                if let Some(prev) = self.prev.get_mut(&e.name) {
                     let elapsed = now.duration_since(prev.at).as_secs_f64();
                     let dl = compute_rate_delta(prev.rx_bytes, e.rx_bytes, elapsed);
                     let ul = compute_rate_delta(prev.tx_bytes, e.tx_bytes, elapsed);
                     if dl.is_some() || ul.is_some() {
                         any_delta = true;
                     }
+                    prev.rx_bytes = e.rx_bytes;
+                    prev.tx_bytes = e.tx_bytes;
+                    prev.at = now;
+                    prev.seq = seq;
                     (dl, ul)
                 } else {
+                    self.prev.insert(
+                        e.name.clone(),
+                        PrevNetBytes {
+                            rx_bytes: e.rx_bytes,
+                            tx_bytes: e.tx_bytes,
+                            at: now,
+                            seq,
+                        },
+                    );
                     (None, None)
-                };
-                self.prev.insert(
-                    e.name.clone(),
-                    PrevNetBytes {
-                        rx_bytes: e.rx_bytes,
-                        tx_bytes: e.tx_bytes,
-                        at: now,
-                    },
-                );
-                rates
+                }
             } else {
                 self.prev.remove(&e.name);
                 (None, None)
@@ -141,6 +149,7 @@ impl NetworkProvider for LinuxNetworkProvider {
                 description: e.name,
                 interface_type,
                 is_up,
+                is_physical,
                 transmit_link_speed_bps: link_speed_bps,
                 receive_link_speed_bps: link_speed_bps,
                 bytes_received: e.rx_bytes,
@@ -154,7 +163,7 @@ impl NetworkProvider for LinuxNetworkProvider {
             });
         }
 
-        self.prev.retain(|name, _| seen_up.contains(name));
+        self.prev.retain(|_, entry| entry.seq == seq);
 
         let (total_download_bytes_per_sec, total_upload_bytes_per_sec) = if any_delta {
             sensors.push(SensorReading::ok(

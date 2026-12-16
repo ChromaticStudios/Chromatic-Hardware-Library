@@ -1,6 +1,6 @@
 //! Windows native network interface provider using IP Helper API (`GetIfTable2`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Instant;
 
 use windows::Win32::Foundation::NO_ERROR;
@@ -20,6 +20,10 @@ use crate::types::{
 
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
 const IF_TYPE_TUNNEL: u32 = 131;
+// UTF-16 prefix for "WAN Miniport"
+const WAN_MINIPORT_UTF16: [u16; 12] = [
+    0x57, 0x41, 0x4E, 0x20, 0x4D, 0x69, 0x6E, 0x69, 0x70, 0x6F, 0x72, 0x74,
+];
 
 struct OwnedMibTable(*mut MIB_IF_TABLE2);
 
@@ -37,11 +41,13 @@ struct PrevNetCounters {
     in_octets: u64,
     out_octets: u64,
     at: Instant,
+    seq: u64,
 }
 
 /// Native Windows network provider backed by `GetIfTable2` (user-mode, zero-cost when disabled).
 pub struct WindowsNetworkProvider {
     enabled: bool,
+    poll_seq: u64,
     prev: HashMap<u64, PrevNetCounters>,
 }
 
@@ -51,6 +57,7 @@ impl WindowsNetworkProvider {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
+            poll_seq: 0,
             prev: HashMap::new(),
         }
     }
@@ -114,22 +121,26 @@ impl NetworkProvider for WindowsNetworkProvider {
         };
 
         let now = Instant::now();
+        self.poll_seq = self.poll_seq.wrapping_add(1);
+        let seq = self.poll_seq;
         let mut interfaces = Vec::with_capacity(rows.len());
         let mut sensors = Vec::new();
         let mut total_rx_bps: u64 = 0;
         let mut total_tx_bps: u64 = 0;
         let mut any_delta = false;
-        let mut seen_up_luids = HashSet::with_capacity(rows.len());
 
         for row in rows {
             if row.Type == IF_TYPE_SOFTWARE_LOOPBACK || row.Type == IF_TYPE_TUNNEL {
                 continue;
             }
-            // Skip NDIS lightweight filter interfaces (bit 1 of `InterfaceAndOperStatusFlags`).
-            if (row.InterfaceAndOperStatusFlags._bitfield & 0x2) != 0 {
+            // Skip NDIS FilterInterface (bit 1) and EndPointInterface (bit 7), plus WAN Miniport stubs.
+            if (row.InterfaceAndOperStatusFlags._bitfield & 0x82) != 0
+                || row.Description.starts_with(&WAN_MINIPORT_UTF16)
+            {
                 continue;
             }
 
+            let is_physical = (row.InterfaceAndOperStatusFlags._bitfield & 0x1) != 0;
             // SAFETY: Accessing union field `Value` (fixed `u64`) of `NET_LUID_LH`.
             let luid = unsafe { row.InterfaceLuid.Value };
             let alias = utf16_z_to_string(&row.Alias);
@@ -143,27 +154,30 @@ impl NetworkProvider for WindowsNetworkProvider {
             let packets_sent = row.OutUcastPkts.saturating_add(row.OutNUcastPkts);
 
             let (dl_bps, ul_bps) = if is_up {
-                seen_up_luids.insert(luid);
-                let rates = if let Some(prev) = self.prev.get(&luid) {
+                if let Some(prev) = self.prev.get_mut(&luid) {
                     let elapsed = now.duration_since(prev.at).as_secs_f64();
                     let dl = compute_throughput_delta(prev.in_octets, bytes_received, elapsed);
                     let ul = compute_throughput_delta(prev.out_octets, bytes_sent, elapsed);
                     if dl.is_some() || ul.is_some() {
                         any_delta = true;
                     }
+                    prev.in_octets = bytes_received;
+                    prev.out_octets = bytes_sent;
+                    prev.at = now;
+                    prev.seq = seq;
                     (dl, ul)
                 } else {
+                    self.prev.insert(
+                        luid,
+                        PrevNetCounters {
+                            in_octets: bytes_received,
+                            out_octets: bytes_sent,
+                            at: now,
+                            seq,
+                        },
+                    );
                     (None, None)
-                };
-                self.prev.insert(
-                    luid,
-                    PrevNetCounters {
-                        in_octets: bytes_received,
-                        out_octets: bytes_sent,
-                        at: now,
-                    },
-                );
-                rates
+                }
             } else {
                 // Drop counters while interface is Down so reconnects start with a clean baseline.
                 self.prev.remove(&luid);
@@ -239,6 +253,7 @@ impl NetworkProvider for WindowsNetworkProvider {
                 description,
                 interface_type: format_interface_type(row.Type),
                 is_up,
+                is_physical,
                 transmit_link_speed_bps: tx_speed,
                 receive_link_speed_bps: rx_speed,
                 bytes_received,
@@ -253,7 +268,7 @@ impl NetworkProvider for WindowsNetworkProvider {
         }
 
         // Prevent unbounded map growth when virtual or hotplug interfaces disappear.
-        self.prev.retain(|luid, _| seen_up_luids.contains(luid));
+        self.prev.retain(|_, entry| entry.seq == seq);
 
         let (total_download_bytes_per_sec, total_upload_bytes_per_sec) = if any_delta {
             sensors.push(SensorReading::ok(

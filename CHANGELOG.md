@@ -2,6 +2,20 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.4.0-beta.3] — Security, Safety & Zero-Alloc Audit Fixes (`beta` branch)
+
+### Fixed (Security & Safety)
+- **ADL2 `AdlOdnPerformanceStatus` Stack Buffer Overflow ([adl.rs](src/providers/windows/vendor/amd/adl.rs))**: Fixed 60-byte vs 72-byte ABI mismatch with AMD's `ADLODNPerformanceStatus` (removed phantom `i_size`, added `iDCEFClock`, `iGFXClock`, `iUVDClock`, `iVCEClock`) and capped ADL/NVML adapter counts at 256.
+- **CPU Topology Alignment & Overflow ([cpu.rs](src/providers/windows/cpu.rs))**: Switched `GetLogicalProcessorInformationEx` backing buffer to 8-byte aligned `Vec<u64>` with `checked_add`.
+- **Storage IOCTL Bounds & False-Positive Alerts ([storage.rs](src/providers/windows/storage.rs))**: Clamped `bytes_returned` in `query_device_descriptor` and `probe_nvme_health`, skipped `RemovableMedia` drives and stopped early-break at gap 4, and narrowed `"Hardware I/O fault"` strictly to CRC/device errors (`23 | 1117`).
+- **Linux Parser Safety & Offline Cores ([parsers.rs](src/providers/linux/parsers.rs), [cpu.rs](src/providers/linux/cpu.rs))**: Prevented u64 `.sum()` overflow in `/proc/stat`, matched per-core stats by actual `cpuN` index, and capped `logical_processors` cleanly when `core id` is omitted.
+
+### Changed (Performance & API)
+- Eliminated full `HardwareSnapshot` deep-clone in `read_all()` when `min_refresh_interval` is `None`.
+- Replaced `PdhQuery::read_double_array` per-poll `Vec`/`String` allocations with zero-alloc `for_each_double_array` across GPU, Storage, and Thermal providers.
+- Pre-cast `IDXGIAdapter3`, eliminated temporary `HashMap`/`HashSet` allocations in Storage & Network, cached volume metadata, switched IOCTL scratch buffers to stack arrays, and replaced `MetricHistory::percentile` sort with `O(n)` `select_nth_unstable_by` on a stack buffer.
+- Added `NetworkInterfaceInfo::is_physical` (`HardwareInterface` bit on Windows, `/sys/class/net/<iface>/device` on Linux) and filtered noisy Windows `WAN Miniport` stubs prior to string allocation.
+
 ## [0.4.0-beta.2] — AMD Ryzen PawnIO & NVML Hardening (`beta` branch)
 
 ### Added

@@ -304,15 +304,16 @@ impl WindowsCpuProvider {
             return vec![None; expected];
         }
 
-        let Ok(items) = pdh.read_double_array(counter) else {
-            return vec![None; expected];
-        };
-
         let mut parsed: BTreeMap<(u32, u32), f64> = BTreeMap::new();
-        for item in items {
-            if let Some(key) = parse_pdh_core_instance(&item.instance_name) {
-                parsed.insert(key, item.value.clamp(0.0, 100.0));
-            }
+        if pdh
+            .for_each_double_array(counter, |instance_name, value| {
+                if let Some(key) = parse_pdh_core_instance(instance_name) {
+                    parsed.insert(key, value.clamp(0.0, 100.0));
+                }
+            })
+            .is_err()
+        {
+            return vec![None; expected];
         }
 
         if parsed.is_empty() {
@@ -524,13 +525,14 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
         return (1, 1, 1, Vec::new(), Vec::new());
     }
 
-    let mut buffer = vec![0u8; byte_len as usize];
-    // SAFETY: `buffer` has `byte_len` bytes and receives `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` records.
+    let word_len = (byte_len as usize).div_ceil(size_of::<u64>()).max(1);
+    let mut aligned_buf = vec![0u64; word_len];
+    // SAFETY: `aligned_buf` is 8-byte aligned and covers at least `byte_len` bytes.
     let ok = unsafe {
         GetLogicalProcessorInformationEx(
             RelationAll,
             Some(
-                buffer
+                aligned_buf
                     .as_mut_ptr()
                     .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
             ),
@@ -543,6 +545,11 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
         return (1, 1, 1, Vec::new(), Vec::new());
     }
 
+    let valid_len = (byte_len as usize).min(word_len * size_of::<u64>());
+    // SAFETY: `aligned_buf` is initialized for `word_len * 8` bytes and `valid_len` is within bounds.
+    let buffer: &[u8] =
+        unsafe { core::slice::from_raw_parts(aligned_buf.as_ptr().cast::<u8>(), valid_len) };
+
     let mut physical_cores: u32 = 0;
     let mut logical_processors: u32 = 0;
     let mut packages: u32 = 0;
@@ -550,7 +557,6 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
     let mut cache_map: BTreeMap<(u8, u8, u64), (CacheType, u32)> = BTreeMap::new();
 
     let mut offset = 0usize;
-    let valid_len = (byte_len as usize).min(buffer.len());
     let header_size = std::mem::offset_of!(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Anonymous);
 
     while offset + header_size <= valid_len {
@@ -570,14 +576,17 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
                 .read_unaligned()
         } as usize;
 
-        if record_size < header_size || offset + record_size > valid_len {
+        let Some(record_end) = offset.checked_add(record_size) else {
+            break;
+        };
+        if record_size < header_size || record_end > valid_len {
             break;
         }
 
         let anon_off = offset + header_size;
 
         if relationship == RelationProcessorCore {
-            if anon_off + size_of::<PROCESSOR_RELATIONSHIP>() <= offset + record_size {
+            if anon_off + size_of::<PROCESSOR_RELATIONSHIP>() <= record_end {
                 // SAFETY: Bounds verified above for `PROCESSOR_RELATIONSHIP`.
                 let proc_rel = unsafe {
                     buffer
@@ -594,7 +603,7 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
                     anon_off + std::mem::offset_of!(PROCESSOR_RELATIONSHIP, GroupMask);
                 for g in 0..group_count {
                     let item_off = mask_offset + g * size_of::<GROUP_AFFINITY>();
-                    if item_off + size_of::<GROUP_AFFINITY>() <= offset + record_size {
+                    if item_off + size_of::<GROUP_AFFINITY>() <= record_end {
                         // SAFETY: `item_off` is within the bounds of the current record.
                         let affinity = unsafe {
                             buffer

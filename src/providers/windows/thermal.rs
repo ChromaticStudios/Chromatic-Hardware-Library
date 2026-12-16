@@ -74,30 +74,30 @@ impl ThermalProvider for WindowsThermalProvider {
         }
 
         let mut sensors = Vec::new();
-        if let Ok(items) = pdh.read_double_array(counter) {
-            for (idx, item) in items.into_iter().enumerate() {
-                if item.instance_name.eq_ignore_ascii_case("_Total") {
-                    continue;
-                }
-                // Windows Thermal Zone Information\Temperature is reported in Kelvin.
-                let celsius = ((item.value - 273.15) * 100.0).round() / 100.0;
-                if (-50.0..=150.0).contains(&celsius) {
-                    let clean_name = item.instance_name.trim();
-                    sensors.push(SensorReading::ok(
-                        format!("thermal.acpi.zone.{idx}"),
-                        if clean_name.is_empty() {
-                            format!("ACPI Firmware Thermal Zone {idx}")
-                        } else {
-                            format!("ACPI Firmware Thermal Zone ({clean_name})")
-                        },
-                        HardwareCategory::Thermal,
-                        SensorValue::Float(celsius),
-                        SensorUnit::Celsius,
-                        DataSource::Pdh,
-                    ));
-                }
+        let mut idx = 0usize;
+        let _ = pdh.for_each_double_array(counter, |instance_name, value| {
+            if instance_name.eq_ignore_ascii_case("_Total") {
+                return;
             }
-        }
+            // Windows Thermal Zone Information\Temperature is reported in Kelvin.
+            let celsius = ((value - 273.15) * 100.0).round() / 100.0;
+            if (-50.0..=150.0).contains(&celsius) {
+                let clean_name = instance_name.trim();
+                sensors.push(SensorReading::ok(
+                    format!("thermal.acpi.zone.{idx}"),
+                    if clean_name.is_empty() {
+                        format!("ACPI Firmware Thermal Zone {idx}")
+                    } else {
+                        format!("ACPI Firmware Thermal Zone ({clean_name})")
+                    },
+                    HardwareCategory::Thermal,
+                    SensorValue::Float(celsius),
+                    SensorUnit::Celsius,
+                    DataSource::Pdh,
+                ));
+                idx += 1;
+            }
+        });
 
         if sensors.is_empty() {
             return Ok(unavailable());

@@ -177,8 +177,13 @@ impl HardwareMonitor {
             sensors,
         };
 
-        self.last_poll = Some(Instant::now());
-        self.cached_snapshot = Some(snapshot.clone());
+        if self.config.min_refresh_interval.is_some() {
+            self.last_poll = Some(Instant::now());
+            self.cached_snapshot = Some(snapshot.clone());
+        } else {
+            self.last_poll = None;
+            self.cached_snapshot = None;
+        }
         self.metrics
             .read_all
             .record_miss(t0.elapsed().as_micros() as u64, false);

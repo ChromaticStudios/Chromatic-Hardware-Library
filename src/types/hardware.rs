@@ -409,6 +409,8 @@ pub struct NetworkInterfaceInfo {
     pub interface_type: String,
     /// Whether the operational link state is Up.
     pub is_up: bool,
+    /// True when backed by a physical hardware adapter (excludes virtual/software adapters).
+    pub is_physical: bool,
     /// Negotiated transmit link speed in bits/sec, if reported.
     pub transmit_link_speed_bps: Option<u64>,
     /// Negotiated receive link speed in bits/sec, if reported.

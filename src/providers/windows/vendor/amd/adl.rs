@@ -150,11 +150,14 @@ struct AdlOdnFanControl {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct AdlOdnPerformanceStatus {
-    i_size: c_int,
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AdlOdnPerformanceStatus {
     i_core_clock: c_int,
     i_memory_clock: c_int,
+    i_dcef_clock: c_int,
+    i_gfx_clock: c_int,
+    i_uvd_clock: c_int,
+    i_vce_clock: c_int,
     i_gpu_activity_percent: c_int,
     i_current_core_performance_level: c_int,
     i_current_memory_performance_level: c_int,
@@ -167,28 +170,6 @@ struct AdlOdnPerformanceStatus {
     i_maximum_bus_lanes: c_int,
     i_vddc: c_int,
     i_vddci: c_int,
-}
-
-impl Default for AdlOdnPerformanceStatus {
-    fn default() -> Self {
-        Self {
-            i_size: size_of::<Self>() as c_int,
-            i_core_clock: 0,
-            i_memory_clock: 0,
-            i_gpu_activity_percent: 0,
-            i_current_core_performance_level: 0,
-            i_current_memory_performance_level: 0,
-            i_current_dcef_performance_level: 0,
-            i_current_gfx_performance_level: 0,
-            i_uvd_performance_level: 0,
-            i_vce_performance_level: 0,
-            i_current_bus_speed: 0,
-            i_current_bus_lanes: 0,
-            i_maximum_bus_lanes: 0,
-            i_vddc: 0,
-            i_vddci: 0,
-        }
-    }
 }
 
 #[repr(C)]
@@ -384,12 +365,19 @@ impl AdlSession {
         if count <= 0 {
             return Ok(Vec::new());
         }
+        const MAX_ADAPTERS: c_int = 256;
+        let capped = (count as usize).min(MAX_ADAPTERS as usize);
+        let total_bytes = capped
+            .checked_mul(size_of::<AdlAdapterInfo>())
+            .and_then(|b| c_int::try_from(b).ok())
+            .ok_or_else(|| {
+                ReadingStatus::QueryFailed("ADL adapter buffer size overflow".to_owned())
+            })?;
 
-        let mut infos = vec![AdlAdapterInfo::default(); count as usize];
-        let buf_bytes = (infos.len() * size_of::<AdlAdapterInfo>()) as c_int;
-        // SAFETY: `infos` has `count` zero-initialized elements matching `buf_bytes`.
+        let mut infos = vec![AdlAdapterInfo::default(); capped];
+        // SAFETY: `infos` has `capped` zero-initialized elements matching `total_bytes`.
         let info_status =
-            unsafe { (self.adapter_info_fn)(self.context, infos.as_mut_ptr(), buf_bytes) };
+            unsafe { (self.adapter_info_fn)(self.context, infos.as_mut_ptr(), total_bytes) };
         if info_status != ADL_OK {
             return Err(ReadingStatus::QueryFailed(format!(
                 "ADL2_Adapter_AdapterInfo_Get returned {info_status}"
@@ -530,7 +518,7 @@ impl AdlSession {
             && let Some(perf_fn) = self.odn_perf_fn
         {
             let mut perf = AdlOdnPerformanceStatus::default();
-            // SAFETY: `perf.i_size` is initialized.
+            // SAFETY: `AdlOdnPerformanceStatus` matches AMD's 72-byte `ADLODNPerformanceStatus`.
             if unsafe { perf_fn(self.context, idx, &mut perf) } == ADL_OK {
                 if out.core_clock_mhz.is_none() && perf.i_core_clock > 0 {
                     out.core_clock_mhz = Some(od_clock_10khz_to_mhz(perf.i_core_clock));

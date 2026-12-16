@@ -469,7 +469,7 @@ fn windows_parsers_handle_valid_and_malformed_inputs() {
 #[test]
 fn phase2_vendor_conversions_matching_and_safe_loader() {
     use crate::providers::windows::vendor::amd::adl::{
-        millidegrees_to_celsius, od_clock_10khz_to_mhz, q8_to_watts,
+        AdlOdnPerformanceStatus, millidegrees_to_celsius, od_clock_10khz_to_mhz, q8_to_watts,
     };
     use crate::providers::windows::vendor::loader::SafeDll;
     use crate::providers::windows::vendor::nvidia::nvml::{
@@ -490,6 +490,7 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
     assert!((milliwatts_to_watts(145_250) - 145.25).abs() < 0.001);
     assert_eq!(sanitize_nvml_temp(62), Some(62.0));
     assert_eq!(sanitize_nvml_temp(250), None);
+    assert_eq!(size_of::<AdlOdnPerformanceStatus>(), 72);
     assert_eq!(size_of::<NvmlFanSpeedInfo>(), 12);
     assert_eq!(NVML_FAN_SPEED_INFO_V1, 0x0100_000C);
 
@@ -842,7 +843,7 @@ fn linux_parsers_cpu_memory_uptime_and_os_release() {
         parse_proc_meminfo, parse_proc_stat, parse_proc_uptime,
     };
 
-    let stat = "cpu  100 0 50 850 0 0 0 0\ncpu0 50 0 25 425 0 0 0 0\ncpu1 50 0 25 425 0 0 0 0\n";
+    let stat = "cpu  100 0 50 850 0 0 0 0\ncpu0 50 0 25 425 0 0 0 0\ncpu2 50 0 25 425 0 0 0 0\n";
     let (total1, cores1) = parse_proc_stat(stat);
     assert_eq!(
         total1,
@@ -852,6 +853,13 @@ fn linux_parsers_cpu_memory_uptime_and_os_release() {
         })
     );
     assert_eq!(cores1.len(), 2);
+    assert_eq!(cores1[0].0, 0);
+    assert_eq!(cores1[1].0, 2);
+
+    // Huge jiffy counts must saturate instead of panicking in debug builds
+    let huge_stat = format!("cpu  {} {} 0 100\n", u64::MAX, 100);
+    let (huge_tot, _) = parse_proc_stat(&huge_stat);
+    assert_eq!(huge_tot.map(|t| t.total), Some(u64::MAX));
 
     let stat2 = "cpu  200 0 100 1700 0 0 0 0\ncpu0 100 0 50 850 0 0 0 0\n";
     let (total2, _) = parse_proc_stat(stat2);

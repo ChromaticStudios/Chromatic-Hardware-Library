@@ -118,18 +118,30 @@ impl MetricHistory {
     /// Nearest-rank percentile (`p` clamped to `0.0..=100.0`) over stored samples.
     #[must_use]
     pub fn percentile(&self, p: f64) -> Option<f64> {
-        if self.samples.is_empty() || !p.is_finite() {
+        let len = self.samples.len();
+        if len == 0 || !p.is_finite() {
             return None;
         }
-        let mut sorted: Vec<f64> = self.samples.iter().copied().collect();
-        sorted.sort_by(f64::total_cmp);
         let clamped = p.clamp(0.0, 100.0);
-        if clamped == 0.0 {
-            return Some(sorted[0]);
+        let idx = if clamped == 0.0 {
+            0
+        } else {
+            (((clamped / 100.0) * (len as f64)).ceil() as usize)
+                .saturating_sub(1)
+                .min(len - 1)
+        };
+        if len <= 128 {
+            let mut stack_buf = [0.0f64; 128];
+            for (dst, &src) in stack_buf[..len].iter_mut().zip(self.samples.iter()) {
+                *dst = src;
+            }
+            let (_, val, _) = stack_buf[..len].select_nth_unstable_by(idx, f64::total_cmp);
+            Some(*val)
+        } else {
+            let mut heap_buf: Vec<f64> = self.samples.iter().copied().collect();
+            let (_, val, _) = heap_buf.select_nth_unstable_by(idx, f64::total_cmp);
+            Some(*val)
         }
-        let rank = ((clamped / 100.0) * (sorted.len() as f64)).ceil() as usize;
-        let idx = rank.saturating_sub(1).min(sorted.len() - 1);
-        Some(sorted[idx])
     }
 
     /// Median (50th percentile) over stored samples.

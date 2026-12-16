@@ -38,12 +38,15 @@ fn parse_stat_cpu_line(fields: &[&str]) -> Option<CpuTimes> {
         values[i] = token.parse::<u64>().ok()?;
     }
     let idle = values[3].saturating_add(values[4]); // idle + iowait
-    let total = values[..count].iter().copied().sum();
+    let total = values[..count]
+        .iter()
+        .copied()
+        .fold(0u64, u64::saturating_add);
     Some(CpuTimes { total, idle })
 }
 
-/// Parses aggregate and per-CPU cumulative counters from `/proc/stat`.
-pub(crate) fn parse_proc_stat(content: &str) -> (Option<CpuTimes>, Vec<CpuTimes>) {
+/// Parses aggregate and per-CPU cumulative `(cpu_id, CpuTimes)` pairs from `/proc/stat`.
+pub(crate) fn parse_proc_stat(content: &str) -> (Option<CpuTimes>, Vec<(usize, CpuTimes)>) {
     let mut total = None;
     let mut cores = Vec::new();
     for line in content.lines() {
@@ -55,10 +58,10 @@ pub(crate) fn parse_proc_stat(content: &str) -> (Option<CpuTimes>, Vec<CpuTimes>
             total = parse_stat_cpu_line(&fields);
         } else if let Some(suffix) = tag.strip_prefix("cpu")
             && !suffix.is_empty()
-            && suffix.chars().all(|c| c.is_ascii_digit())
+            && let Ok(cpu_id) = suffix.parse::<usize>()
             && let Some(times) = parse_stat_cpu_line(&fields)
         {
-            cores.push(times);
+            cores.push((cpu_id, times));
         }
     }
     (total, cores)
@@ -177,12 +180,13 @@ pub(crate) fn parse_proc_cpuinfo(content: &str) -> LinuxCpuInfo {
     );
 
     let pkg_count = (packages.len() as u32).max(1);
+    let logical_capped = logical_processors.max(1);
     let physical_cores = if !physical_cores_set.is_empty() {
         physical_cores_set.len() as u32
     } else if let Some(c) = cur_cpu_cores {
-        c.saturating_mul(pkg_count).max(1)
+        c.saturating_mul(pkg_count).min(logical_capped).max(1)
     } else {
-        logical_processors.max(1)
+        logical_capped
     };
 
     LinuxCpuInfo {
@@ -197,7 +201,7 @@ pub(crate) fn parse_proc_cpuinfo(content: &str) -> LinuxCpuInfo {
             vendor
         },
         physical_cores,
-        logical_processors: logical_processors.max(physical_cores),
+        logical_processors: logical_capped,
         packages: pkg_count,
         per_core_mhz,
     }

@@ -4,8 +4,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
-    GENERIC_READ, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, GENERIC_READ,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW,
@@ -40,6 +39,8 @@ pub struct WindowsStorageProvider {
     topology_refresh_interval: Option<Duration>,
     health_refresh_interval: Option<Duration>,
     cached_disks: Vec<PhysicalDiskInfo>,
+    disk_wide_paths: HashMap<u32, HSTRING>,
+    volume_meta_cache: HashMap<String, (String, String, String)>,
     known_internal_disks: Vec<(u32, String)>,
     last_topology_scan: Option<Instant>,
     last_health_scan: Option<Instant>,
@@ -108,6 +109,8 @@ impl WindowsStorageProvider {
             topology_refresh_interval,
             health_refresh_interval,
             cached_disks: Vec::new(),
+            disk_wide_paths: HashMap::new(),
+            volume_meta_cache: HashMap::new(),
             known_internal_disks: Vec::new(),
             last_topology_scan: None,
             last_health_scan: None,
@@ -143,15 +146,19 @@ impl StorageProvider for WindowsStorageProvider {
     fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
         let topology_due = is_refresh_due(self.last_topology_scan, self.topology_refresh_interval);
         if topology_due {
-            self.cached_disks = enumerate_physical_disks(self.enable_smart_probe);
-            for d in &self.cached_disks {
-                if matches!(
-                    d.bus_type.as_str(),
-                    "SATA" | "NVMe" | "ATA" | "SCSI" | "SAS"
-                ) && !self
-                    .known_internal_disks
-                    .iter()
-                    .any(|(idx, _)| *idx == d.index)
+            let (disks, internal_flags) = enumerate_physical_disks(self.enable_smart_probe);
+            self.cached_disks = disks;
+            self.disk_wide_paths.clear();
+            self.volume_meta_cache.clear();
+            for (d, &is_removable) in self.cached_disks.iter().zip(&internal_flags) {
+                self.disk_wide_paths
+                    .insert(d.index, HSTRING::from(&d.device_path));
+                if !is_removable
+                    && matches!(d.bus_type.as_str(), "SATA" | "NVMe" | "ATA")
+                    && !self
+                        .known_internal_disks
+                        .iter()
+                        .any(|(idx, _)| *idx == d.index)
                 {
                     self.known_internal_disks.push((d.index, d.model.clone()));
                 }
@@ -165,88 +172,85 @@ impl StorageProvider for WindowsStorageProvider {
             && is_refresh_due(self.last_health_scan, self.health_refresh_interval)
         {
             for disk in &mut self.cached_disks {
-                disk.health = refresh_disk_health(&disk.device_path, disk.bus_type == "NVMe");
+                if let Some(wide_path) = self.disk_wide_paths.get(&disk.index) {
+                    disk.health = refresh_disk_health(wide_path, disk.bus_type == "NVMe");
+                }
             }
             self.last_health_scan = Some(Instant::now());
         }
 
-        let mut read_bps_map: HashMap<u32, u64> = HashMap::new();
-        let mut write_bps_map: HashMap<u32, u64> = HashMap::new();
-        let mut read_iops_map: HashMap<u32, f64> = HashMap::new();
-        let mut write_iops_map: HashMap<u32, f64> = HashMap::new();
-        let mut latency_ms_map: HashMap<u32, f64> = HashMap::new();
-        let mut queue_len_map: HashMap<u32, f64> = HashMap::new();
+        for disk in &mut self.cached_disks {
+            disk.read_bytes_per_sec = None;
+            disk.write_bytes_per_sec = None;
+            disk.read_iops = None;
+            disk.write_iops = None;
+            disk.avg_latency_ms = None;
+            disk.queue_length = None;
+        }
+
         if let Some(pdh) = self.pdh.as_mut()
             && pdh.collect().is_ok()
             && pdh.samples_collected() >= 2
         {
-            if let Some(c) = self.read_counter
-                && let Ok(items) = pdh.read_double_array(c)
-            {
-                for item in items {
-                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
-                        read_bps_map.insert(idx, item.value.max(0.0) as u64);
+            let disks = &mut self.cached_disks;
+            if let Some(c) = self.read_counter {
+                let _ = pdh.for_each_double_array(c, |inst, val| {
+                    if let Some(idx) = parse_pdh_disk_index(inst)
+                        && let Some(d) = disks.iter_mut().find(|d| d.index == idx)
+                    {
+                        d.read_bytes_per_sec = Some(val.max(0.0) as u64);
                     }
-                }
+                });
             }
-            if let Some(c) = self.write_counter
-                && let Ok(items) = pdh.read_double_array(c)
-            {
-                for item in items {
-                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
-                        write_bps_map.insert(idx, item.value.max(0.0) as u64);
+            if let Some(c) = self.write_counter {
+                let _ = pdh.for_each_double_array(c, |inst, val| {
+                    if let Some(idx) = parse_pdh_disk_index(inst)
+                        && let Some(d) = disks.iter_mut().find(|d| d.index == idx)
+                    {
+                        d.write_bytes_per_sec = Some(val.max(0.0) as u64);
                     }
-                }
+                });
             }
-            if let Some(c) = self.read_iops_counter
-                && let Ok(items) = pdh.read_double_array(c)
-            {
-                for item in items {
-                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
-                        read_iops_map.insert(idx, item.value.max(0.0));
+            if let Some(c) = self.read_iops_counter {
+                let _ = pdh.for_each_double_array(c, |inst, val| {
+                    if let Some(idx) = parse_pdh_disk_index(inst)
+                        && let Some(d) = disks.iter_mut().find(|d| d.index == idx)
+                    {
+                        d.read_iops = Some(val.max(0.0));
                     }
-                }
+                });
             }
-            if let Some(c) = self.write_iops_counter
-                && let Ok(items) = pdh.read_double_array(c)
-            {
-                for item in items {
-                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
-                        write_iops_map.insert(idx, item.value.max(0.0));
+            if let Some(c) = self.write_iops_counter {
+                let _ = pdh.for_each_double_array(c, |inst, val| {
+                    if let Some(idx) = parse_pdh_disk_index(inst)
+                        && let Some(d) = disks.iter_mut().find(|d| d.index == idx)
+                    {
+                        d.write_iops = Some(val.max(0.0));
                     }
-                }
+                });
             }
-            if let Some(c) = self.latency_counter
-                && let Ok(items) = pdh.read_double_array(c)
-            {
-                for item in items {
-                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
-                        latency_ms_map.insert(idx, item.value.max(0.0) * 1000.0);
+            if let Some(c) = self.latency_counter {
+                let _ = pdh.for_each_double_array(c, |inst, val| {
+                    if let Some(idx) = parse_pdh_disk_index(inst)
+                        && let Some(d) = disks.iter_mut().find(|d| d.index == idx)
+                    {
+                        d.avg_latency_ms = Some(val.max(0.0) * 1000.0);
                     }
-                }
+                });
             }
-            if let Some(c) = self.queue_len_counter
-                && let Ok(items) = pdh.read_double_array(c)
-            {
-                for item in items {
-                    if let Some(idx) = parse_pdh_disk_index(&item.instance_name) {
-                        queue_len_map.insert(idx, item.value.max(0.0));
+            if let Some(c) = self.queue_len_counter {
+                let _ = pdh.for_each_double_array(c, |inst, val| {
+                    if let Some(idx) = parse_pdh_disk_index(inst)
+                        && let Some(d) = disks.iter_mut().find(|d| d.index == idx)
+                    {
+                        d.queue_length = Some(val.max(0.0));
                     }
-                }
+                });
             }
-        }
-
-        for disk in &mut self.cached_disks {
-            disk.read_bytes_per_sec = read_bps_map.get(&disk.index).copied();
-            disk.write_bytes_per_sec = write_bps_map.get(&disk.index).copied();
-            disk.read_iops = read_iops_map.get(&disk.index).copied();
-            disk.write_iops = write_iops_map.get(&disk.index).copied();
-            disk.avg_latency_ms = latency_ms_map.get(&disk.index).copied();
-            disk.queue_length = queue_len_map.get(&disk.index).copied();
         }
 
         let physical_disks = self.cached_disks.clone();
-        let volumes = enumerate_logical_volumes();
+        let volumes = enumerate_logical_volumes(&mut self.volume_meta_cache);
 
         let mut sensors = Vec::new();
 
@@ -468,8 +472,10 @@ impl StorageProvider for WindowsStorageProvider {
     }
 }
 
-fn enumerate_logical_volumes() -> Vec<LogicalVolumeInfo> {
-    let mut buf = vec![0u16; 512];
+fn enumerate_logical_volumes(
+    meta_cache: &mut HashMap<String, (String, String, String)>,
+) -> Vec<LogicalVolumeInfo> {
+    let mut buf = [0u16; 512];
     // SAFETY: `buf` is writable for `buf.len()` UTF-16 code units.
     let len = unsafe { GetLogicalDriveStringsW(Some(&mut buf)) } as usize;
     if len == 0 {
@@ -489,30 +495,18 @@ fn enumerate_logical_volumes() -> Vec<LogicalVolumeInfo> {
         }
 
         let slice = &buf[start..start + rel_end];
+        let wide_root = PCWSTR(buf[start..].as_ptr());
         let mount_point = String::from_utf16_lossy(slice);
         start += rel_end + 1;
-
-        let wide_root = HSTRING::from(&mount_point);
-        // SAFETY: `wide_root` is a NUL-terminated UTF-16 path like `"C:\\"`.
-        let drive_code = unsafe { GetDriveTypeW(&wide_root) };
-        let drive_type = match drive_code {
-            2 => "Removable",
-            3 => "Fixed",
-            4 => "Network",
-            5 => "CD-ROM",
-            6 => "RAM Disk",
-            _ => "Unknown",
-        }
-        .to_owned();
 
         // Skip optical/unmounted drives that fail space queries cleanly.
         let mut free_available = 0u64;
         let mut total_bytes = 0u64;
         let mut total_free = 0u64;
-        // SAFETY: `wide_root` is valid and all three `u64` pointers are writable.
+        // SAFETY: `wide_root` points to a NUL-terminated UTF-16 entry in `buf`.
         let space_ok = unsafe {
             GetDiskFreeSpaceExW(
-                &wide_root,
+                wide_root,
                 Some(&mut free_available),
                 Some(&mut total_bytes),
                 Some(&mut total_free),
@@ -524,25 +518,46 @@ fn enumerate_logical_volumes() -> Vec<LogicalVolumeInfo> {
             continue;
         }
 
-        let mut label_buf = [0u16; 260];
-        let mut fs_buf = [0u16; 64];
-        // SAFETY: All slices are valid UTF-16 output buffers.
-        let info_ok = unsafe {
-            GetVolumeInformationW(
-                &wide_root,
-                Some(&mut label_buf),
-                None,
-                None,
-                None,
-                Some(&mut fs_buf),
-            )
-        }
-        .is_ok();
-
-        let (label, filesystem) = if info_ok {
-            (utf16_z_to_string(&label_buf), utf16_z_to_string(&fs_buf))
+        let (drive_type, label, filesystem) = if let Some(cached) = meta_cache.get(&mount_point) {
+            cached.clone()
         } else {
-            (String::new(), String::new())
+            // SAFETY: `wide_root` is a NUL-terminated UTF-16 path like `"C:\\"`.
+            let drive_code = unsafe { GetDriveTypeW(wide_root) };
+            let drive_type = match drive_code {
+                2 => "Removable",
+                3 => "Fixed",
+                4 => "Network",
+                5 => "CD-ROM",
+                6 => "RAM Disk",
+                _ => "Unknown",
+            }
+            .to_owned();
+
+            let mut label_buf = [0u16; 260];
+            let mut fs_buf = [0u16; 64];
+            // SAFETY: All slices are valid UTF-16 output buffers.
+            let info_ok = unsafe {
+                GetVolumeInformationW(
+                    wide_root,
+                    Some(&mut label_buf),
+                    None,
+                    None,
+                    None,
+                    Some(&mut fs_buf),
+                )
+            }
+            .is_ok();
+
+            let (label, filesystem) = if info_ok {
+                (utf16_z_to_string(&label_buf), utf16_z_to_string(&fs_buf))
+            } else {
+                (String::new(), String::new())
+            };
+            meta_cache.insert(
+                mount_point.clone(),
+                (drive_type.clone(), label.clone(), filesystem.clone()),
+            );
+            (drive_type, label, filesystem)
         };
 
         let used_bytes = total_bytes.saturating_sub(free_available);
@@ -564,9 +579,9 @@ fn enumerate_logical_volumes() -> Vec<LogicalVolumeInfo> {
     volumes
 }
 
-fn enumerate_physical_disks(enable_smart_probe: bool) -> Vec<PhysicalDiskInfo> {
+fn enumerate_physical_disks(enable_smart_probe: bool) -> (Vec<PhysicalDiskInfo>, Vec<bool>) {
     let mut disks = Vec::new();
-    let mut consecutive_missing = 0u32;
+    let mut is_removable_flags = Vec::new();
 
     for index in 0..MAX_PHYSICAL_DRIVES {
         let device_path = format!(r"\\.\PhysicalDrive{index}");
@@ -591,27 +606,18 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> Vec<PhysicalDiskInfo> {
                 Some(owned) => owned,
                 None => continue,
             },
-            Err(err) => {
-                let win_err = WIN32_ERROR(err.code().0 as u32 & 0xFFFF);
-                if win_err == ERROR_FILE_NOT_FOUND {
-                    consecutive_missing += 1;
-                    if consecutive_missing >= 4 && !disks.is_empty() {
-                        break;
-                    }
-                }
-                continue;
-            }
+            Err(_) => continue,
         };
-        consecutive_missing = 0;
 
-        let (vendor, model, firmware, serial, bus_type) = query_device_descriptor(&handle)
-            .unwrap_or_else(|| {
+        let (vendor, model, firmware, serial, bus_type, is_removable) =
+            query_device_descriptor(&handle).unwrap_or_else(|| {
                 (
                     None,
                     format!("PhysicalDrive{index}"),
                     None,
                     None,
                     "Unknown".to_owned(),
+                    false,
                 )
             });
 
@@ -630,6 +636,7 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> Vec<PhysicalDiskInfo> {
             }
         };
 
+        is_removable_flags.push(is_removable);
         disks.push(PhysicalDiskInfo {
             index,
             device_path,
@@ -649,7 +656,7 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> Vec<PhysicalDiskInfo> {
         });
     }
 
-    disks
+    (disks, is_removable_flags)
 }
 
 #[allow(clippy::type_complexity)]
@@ -661,6 +668,7 @@ fn query_device_descriptor(
     Option<String>,
     Option<String>,
     String,
+    bool,
 )> {
     let query = STORAGE_PROPERTY_QUERY {
         PropertyId: StorageDeviceProperty,
@@ -668,7 +676,7 @@ fn query_device_descriptor(
         AdditionalParameters: [0],
     };
 
-    let mut out_buf = vec![0u8; 1024];
+    let mut out_buf = [0u8; 1024];
     let mut bytes_returned: u32 = 0;
 
     // SAFETY: `query` is a valid input struct and `out_buf` is a 1024-byte writable buffer.
@@ -686,16 +694,16 @@ fn query_device_descriptor(
     }
     .is_ok();
 
-    if !ok || (bytes_returned as usize) < size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+    let valid_bytes = (bytes_returned as usize).min(out_buf.len());
+    if !ok || valid_bytes < size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
         return None;
     }
 
-    parse_storage_device_descriptor(&out_buf[..bytes_returned as usize])
+    parse_storage_device_descriptor_full(&out_buf[..valid_bytes])
 }
 
-/// Pure-Rust parser for Windows `STORAGE_DEVICE_DESCRIPTOR` bytes.
 #[allow(clippy::type_complexity)]
-pub(crate) fn parse_storage_device_descriptor(
+fn parse_storage_device_descriptor_full(
     buf: &[u8],
 ) -> Option<(
     Option<String>,
@@ -703,6 +711,7 @@ pub(crate) fn parse_storage_device_descriptor(
     Option<String>,
     Option<String>,
     String,
+    bool,
 )> {
     if buf.len() < size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
         return None;
@@ -730,7 +739,30 @@ pub(crate) fn parse_storage_device_descriptor(
         (None, None) => "Storage Device".to_owned(),
     };
 
-    Some((vendor, model, revision, serial, bus_type))
+    Some((
+        vendor,
+        model,
+        revision,
+        serial,
+        bus_type,
+        desc.RemovableMedia,
+    ))
+}
+
+/// Pure-Rust parser for Windows `STORAGE_DEVICE_DESCRIPTOR` bytes.
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_storage_device_descriptor(
+    buf: &[u8],
+) -> Option<(
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+)> {
+    let (v, m, r, s, b, _) = parse_storage_device_descriptor_full(buf)?;
+    Some((v, m, r, s, b))
 }
 
 fn extract_cstr_at(buf: &[u8], offset: usize) -> Option<String> {
@@ -844,12 +876,11 @@ fn status_to_reading(
     }
 }
 
-fn refresh_disk_health(device_path: &str, is_nvme: bool) -> DiskHealthInfo {
-    let wide_path = HSTRING::from(device_path);
+fn refresh_disk_health(wide_path: &HSTRING, is_nvme: bool) -> DiskHealthInfo {
     // SAFETY: `wide_path` is NUL-terminated UTF-16 and uses metadata-only access first.
     let handle_res = unsafe {
         CreateFileW(
-            &wide_path,
+            wide_path,
             0,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             None,
@@ -860,7 +891,7 @@ fn refresh_disk_health(device_path: &str, is_nvme: bool) -> DiskHealthInfo {
     };
     match handle_res {
         Ok(raw) => match OwnedWinHandle::new(raw) {
-            Some(owned) => probe_disk_health(&owned, &wide_path, is_nvme),
+            Some(owned) => probe_disk_health(&owned, wide_path, is_nvme),
             None => DiskHealthInfo {
                 predict_failure: None,
                 temperature_celsius: None,
@@ -891,15 +922,11 @@ fn probe_disk_health(
 ) -> DiskHealthInfo {
     let mut temp_res = query_storage_temperature(meta_handle);
     let mut pred_res = query_predict_failure(meta_handle);
-    let mut nvme_health = if is_nvme {
-        probe_nvme_health(meta_handle)
-    } else {
-        None
-    };
+    let mut nvme_health = None;
 
     let need_rw = matches!(pred_res, Err(c) if c == ERROR_ACCESS_DENIED.0)
         || matches!(temp_res, Err(c) if c == ERROR_ACCESS_DENIED.0)
-        || (is_nvme && nvme_health.is_none());
+        || is_nvme;
 
     if need_rw {
         // Retry with `GENERIC_READ` only when permitted; never force elevation.
@@ -923,7 +950,7 @@ fn probe_disk_health(
                     if matches!(pred_res, Err(c) if c == ERROR_ACCESS_DENIED.0) {
                         pred_res = query_predict_failure(&owned);
                     }
-                    if is_nvme && nvme_health.is_none() {
+                    if is_nvme {
                         nvme_health = probe_nvme_health(&owned);
                     }
                 }
@@ -1003,11 +1030,15 @@ pub(crate) fn parse_nvme_smart_log(buf: &[u8]) -> Option<NvmeHealthInfo> {
 fn probe_nvme_health(handle: &OwnedWinHandle) -> Option<NvmeHealthInfo> {
     const NVME_LOG_PAGE_SMART_HEALTH: u32 = 0x02;
     const NVME_LOG_LEN: usize = 512;
+    const MAX_STACK_BUF: usize = 640;
 
     let header_size = core::mem::offset_of!(STORAGE_PROPERTY_QUERY, AdditionalParameters);
     let proto_size = size_of::<STORAGE_PROTOCOL_SPECIFIC_DATA>();
     let total_size = header_size + proto_size + NVME_LOG_LEN;
-    let mut buf = vec![0u8; total_size];
+    if total_size > MAX_STACK_BUF {
+        return None;
+    }
+    let mut buf = [0u8; MAX_STACK_BUF];
 
     let query = STORAGE_PROPERTY_QUERY {
         PropertyId: StorageAdapterProtocolSpecificProperty,
@@ -1027,7 +1058,7 @@ fn probe_nvme_health(handle: &OwnedWinHandle) -> Option<NvmeHealthInfo> {
         ProtocolDataRequestSubValue4: 0,
     };
 
-    // SAFETY: Writing aligned POD structs via `write_unaligned` into `buf` of length `header_size + proto_size + 512`.
+    // SAFETY: Writing aligned POD structs via `write_unaligned` into `buf[..total_size]`.
     unsafe {
         buf.as_mut_ptr()
             .cast::<STORAGE_PROPERTY_QUERY>()
@@ -1039,7 +1070,7 @@ fn probe_nvme_health(handle: &OwnedWinHandle) -> Option<NvmeHealthInfo> {
     }
 
     let mut bytes_returned: u32 = 0;
-    // SAFETY: `buf` serves as both input query descriptor and output data buffer for `IOCTL_STORAGE_QUERY_PROPERTY`.
+    // SAFETY: `buf[..total_size]` serves as both input query descriptor and output data buffer.
     let ok = unsafe {
         DeviceIoControl(
             handle.0,
@@ -1054,7 +1085,8 @@ fn probe_nvme_health(handle: &OwnedWinHandle) -> Option<NvmeHealthInfo> {
     }
     .is_ok();
 
-    if !ok || (bytes_returned as usize) < size_of::<STORAGE_PROTOCOL_DATA_DESCRIPTOR>() {
+    let returned_len = (bytes_returned as usize).min(total_size);
+    if !ok || returned_len < size_of::<STORAGE_PROTOCOL_DATA_DESCRIPTOR>() {
         return None;
     }
 
@@ -1068,7 +1100,7 @@ fn probe_nvme_health(handle: &OwnedWinHandle) -> Option<NvmeHealthInfo> {
         + desc.ProtocolSpecificData.ProtocolDataOffset as usize;
     let data_len = desc.ProtocolSpecificData.ProtocolDataLength as usize;
     let data_end = data_start.checked_add(data_len)?;
-    if data_len == 0 || data_end > buf.len() {
+    if data_len == 0 || data_end > returned_len {
         return None;
     }
 
@@ -1081,7 +1113,7 @@ fn query_storage_temperature(handle: &OwnedWinHandle) -> Result<Option<f64>, u32
         QueryType: PropertyStandardQuery,
         AdditionalParameters: [0],
     };
-    let mut out_buf = vec![0u8; 512];
+    let mut out_buf = [0u8; 512];
     let mut bytes_returned: u32 = 0;
 
     // SAFETY: `query` is initialized and `out_buf` is 512 writable bytes.
@@ -1153,9 +1185,13 @@ fn query_predict_failure(handle: &OwnedWinHandle) -> Result<bool, u32> {
 fn map_ioctl_error_to_status(code: u32) -> ReadingStatus {
     if code == ERROR_ACCESS_DENIED.0 {
         ReadingStatus::AccessDenied
-    } else if code == ERROR_INVALID_FUNCTION.0 || code == ERROR_NOT_SUPPORTED.0 {
+    } else if code == ERROR_INVALID_FUNCTION.0 || code == ERROR_NOT_SUPPORTED.0 || code == 31 {
         ReadingStatus::HardwareNotSupported
-    } else if matches!(code, 21 | 23 | 31 | 1117) {
+    } else if code == 21 {
+        // ERROR_NOT_READY: empty card readers or spun-down/standby drives.
+        ReadingStatus::Unavailable
+    } else if matches!(code, 23 | 1117) {
+        // ERROR_CRC / ERROR_IO_DEVICE: genuine communication/media I/O errors.
         ReadingStatus::QueryFailed(format!(
             "Hardware I/O fault (Win32 error {code} — check SATA/power cable or controller)"
         ))

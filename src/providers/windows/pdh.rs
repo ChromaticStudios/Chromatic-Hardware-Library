@@ -12,13 +12,6 @@ use windows::core::{HSTRING, PCWSTR};
 
 use crate::error::ChlError;
 
-/// Sampled item from a wildcard PDH counter array.
-#[derive(Debug, Clone)]
-pub(crate) struct PdhCounterItem {
-    pub instance_name: String,
-    pub value: f64,
-}
-
 /// Send-safe wrapper around `PDH_HCOUNTER`.
 #[derive(Clone, Copy)]
 pub(crate) struct PdhCounter(pub(crate) PDH_HCOUNTER);
@@ -26,11 +19,12 @@ pub(crate) struct PdhCounter(pub(crate) PDH_HCOUNTER);
 // SAFETY: `PDH_HCOUNTER` is tied to its owning `PDH_HQUERY` and only accessed via `&PdhQuery` / `&mut PdhQuery`.
 unsafe impl Send for PdhCounter {}
 
-/// Owns a PDH query handle (`PDH_HQUERY`), tracks collected sample count, and reuses an aligned scratch buffer.
+/// Owns a PDH query handle (`PDH_HQUERY`), tracks collected sample count, and reuses aligned scratch buffers.
 pub(crate) struct PdhQuery {
     handle: PDH_HQUERY,
     samples_collected: u64,
     scratch: Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
+    name_scratch: String,
 }
 
 // SAFETY: Windows PDH query handles are not thread-affine. `PdhQuery` requires `&mut self`
@@ -52,6 +46,7 @@ impl PdhQuery {
             handle,
             samples_collected: 0,
             scratch: Vec::new(),
+            name_scratch: String::with_capacity(128),
         })
     }
 
@@ -85,13 +80,15 @@ impl PdhQuery {
         self.samples_collected
     }
 
-    /// Reads all valid instances from a wildcard counter path using a reusable aligned scratch buffer.
-    ///
-    /// Performs a single PDH syscall in steady state with zero heap allocations for the PDH buffer.
-    pub(crate) fn read_double_array(
+    /// Streams all valid instances from a wildcard counter array using zero-alloc reusable buffers.
+    pub(crate) fn for_each_double_array<F>(
         &mut self,
         counter: PdhCounter,
-    ) -> Result<Vec<PdhCounterItem>, u32> {
+        mut f: F,
+    ) -> Result<(), u32>
+    where
+        F: FnMut(&str, f64),
+    {
         let item_size = size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
         let mut item_count: u32 = 0;
 
@@ -118,7 +115,7 @@ impl PdhQuery {
 
         if status == PDH_MORE_DATA {
             if buffer_size == 0 {
-                return Ok(Vec::new());
+                return Ok(());
             }
             let needed_items = (buffer_size as usize).div_ceil(item_size).max(1);
             self.scratch
@@ -140,15 +137,13 @@ impl PdhQuery {
 
         if status != ERROR_SUCCESS.0 {
             return if item_count == 0 && status != PDH_MORE_DATA {
-                Ok(Vec::new())
+                Ok(())
             } else {
                 Err(status)
             };
         }
 
         let count = (item_count as usize).min(self.scratch.len());
-        let mut results = Vec::with_capacity(count);
-
         for item in &self.scratch[..count] {
             if item.FmtValue.CStatus != PDH_CSTATUS_VALID_DATA
                 && item.FmtValue.CStatus != PDH_CSTATUS_NEW_DATA
@@ -158,19 +153,22 @@ impl PdhQuery {
             if item.szName.is_null() {
                 continue;
             }
-            // SAFETY: `item.szName` is a NUL-terminated UTF-16 string inside `self.scratch`.
-            let instance_name = unsafe { item.szName.to_string().unwrap_or_default() };
             // SAFETY: `PDH_FMT_DOUBLE` populates `Anonymous.doubleValue`.
             let val = unsafe { item.FmtValue.Anonymous.doubleValue };
-            if val.is_finite() {
-                results.push(PdhCounterItem {
-                    instance_name,
-                    value: val,
-                });
+            if !val.is_finite() {
+                continue;
             }
+            self.name_scratch.clear();
+            // SAFETY: `item.szName` is a NUL-terminated UTF-16 string inside `self.scratch`.
+            let wide = unsafe { item.szName.as_wide() };
+            for ch in core::char::decode_utf16(wide.iter().copied()) {
+                self.name_scratch
+                    .push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+            f(&self.name_scratch, val);
         }
 
-        Ok(results)
+        Ok(())
     }
 }
 

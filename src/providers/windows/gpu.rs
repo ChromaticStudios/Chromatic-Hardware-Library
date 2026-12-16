@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
     DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
-    DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter1, IDXGIAdapter3, IDXGIFactory1,
+    DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIFactory1,
 };
 use windows::core::Interface;
 
@@ -24,7 +24,7 @@ use crate::types::{
 };
 
 struct StaticAdapter {
-    adapter: IDXGIAdapter1,
+    adapter3: Option<IDXGIAdapter3>,
     name: String,
     vendor_id: u32,
     device_id: u32,
@@ -109,43 +109,37 @@ impl GpuProvider for WindowsGpuProvider {
         if let Some(pdh) = self.pdh.as_mut()
             && pdh.collect().is_ok()
         {
-            if let Some(counter) = self.dedicated_counter
-                && let Ok(items) = pdh.read_double_array(counter)
-            {
-                for item in items {
-                    if let Some(luid) = parse_pdh_luid(&item.instance_name) {
-                        *pdh_dedicated.entry(luid).or_insert(0) += item.value.max(0.0) as u64;
+            if let Some(counter) = self.dedicated_counter {
+                let _ = pdh.for_each_double_array(counter, |instance_name, value| {
+                    if let Some(luid) = parse_pdh_luid(instance_name) {
+                        *pdh_dedicated.entry(luid).or_insert(0) += value.max(0.0) as u64;
                     }
-                }
+                });
             }
 
-            if let Some(counter) = self.shared_counter
-                && let Ok(items) = pdh.read_double_array(counter)
-            {
-                for item in items {
-                    if let Some(luid) = parse_pdh_luid(&item.instance_name) {
-                        *pdh_shared.entry(luid).or_insert(0) += item.value.max(0.0) as u64;
+            if let Some(counter) = self.shared_counter {
+                let _ = pdh.for_each_double_array(counter, |instance_name, value| {
+                    if let Some(luid) = parse_pdh_luid(instance_name) {
+                        *pdh_shared.entry(luid).or_insert(0) += value.max(0.0) as u64;
                     }
-                }
+                });
             }
 
             if pdh.samples_collected() >= 2
                 && let Some(counter) = self.engine_counter
-                && let Ok(items) = pdh.read_double_array(counter)
             {
                 engine_rate_ready = true;
-                for item in items {
-                    if let Some((luid, eng_type)) =
-                        parse_pdh_gpu_engine_instance(&item.instance_name)
-                    {
-                        let entry = pdh_engines
-                            .entry(luid)
-                            .or_default()
-                            .entry(eng_type)
-                            .or_insert(0.0);
-                        *entry += item.value.max(0.0);
+                let _ = pdh.for_each_double_array(counter, |instance_name, value| {
+                    if let Some((luid, eng_type)) = parse_pdh_gpu_engine_str(instance_name) {
+                        let eng_map = pdh_engines.entry(luid).or_default();
+                        let v = value.max(0.0);
+                        if let Some(existing) = eng_map.get_mut(eng_type) {
+                            *existing += v;
+                        } else {
+                            eng_map.insert(eng_type.to_owned(), v);
+                        }
                     }
-                }
+                });
             }
         }
 
@@ -218,7 +212,8 @@ impl GpuProvider for WindowsGpuProvider {
             let shared_used = pdh_shared.get(&item.luid).copied();
 
             // Current-process memory comes from DXGI `IDXGIAdapter3::QueryVideoMemoryInfo`.
-            let (process_dedicated_used, process_shared_used) = query_dxgi_vram(&item.adapter);
+            let (process_dedicated_used, process_shared_used) =
+                query_dxgi_vram(item.adapter3.as_ref());
 
             let engines: Vec<GpuEngineUtilization> = pdh_engines
                 .get(&item.luid)
@@ -526,21 +521,21 @@ impl GpuProvider for WindowsGpuProvider {
         if pdh.collect().is_err() {
             return Vec::new();
         }
-        let Ok(items) = pdh.read_double_array(counter) else {
-            return Vec::new();
-        };
-
         let mut by_key: HashMap<(u32, u64), u64> = HashMap::new();
-        for item in items {
-            if let (Some(pid), Some(luid)) = (
-                parse_pdh_pid(&item.instance_name),
-                parse_pdh_luid(&item.instance_name),
-            ) {
-                let bytes = item.value.max(0.0) as u64;
-                if bytes > 0 {
-                    *by_key.entry((pid, luid)).or_insert(0) += bytes;
+        if pdh
+            .for_each_double_array(counter, |instance_name, value| {
+                if let (Some(pid), Some(luid)) =
+                    (parse_pdh_pid(instance_name), parse_pdh_luid(instance_name))
+                {
+                    let bytes = value.max(0.0) as u64;
+                    if bytes > 0 {
+                        *by_key.entry((pid, luid)).or_insert(0) += bytes;
+                    }
                 }
-            }
+            })
+            .is_err()
+        {
+            return Vec::new();
         }
 
         let mut list: Vec<GpuProcessMemory> = by_key
@@ -653,8 +648,9 @@ fn enumerate_dxgi_adapters(include_software: bool) -> Result<Vec<StaticAdapter>,
             continue;
         }
 
+        let adapter3 = adapter.cast::<IDXGIAdapter3>().ok();
         adapters.push(StaticAdapter {
-            adapter,
+            adapter3,
             name,
             vendor_id: desc.VendorId,
             device_id: desc.DeviceId,
@@ -668,8 +664,8 @@ fn enumerate_dxgi_adapters(include_software: bool) -> Result<Vec<StaticAdapter>,
     Ok(adapters)
 }
 
-fn query_dxgi_vram(adapter: &IDXGIAdapter1) -> (Option<u64>, Option<u64>) {
-    let Ok(adapter3) = adapter.cast::<IDXGIAdapter3>() else {
+fn query_dxgi_vram(adapter3: Option<&IDXGIAdapter3>) -> (Option<u64>, Option<u64>) {
+    let Some(adapter3) = adapter3 else {
         return (None, None);
     };
 
@@ -692,10 +688,23 @@ fn query_dxgi_vram(adapter: &IDXGIAdapter1) -> (Option<u64>, Option<u64>) {
     )
 }
 
+fn find_ascii_ignore_case(haystack: &str, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// Extracts PID from a PDH GPU instance name such as `"pid_1234_luid_0x00000000_0x00010D4F_phys_0"`.
 pub(crate) fn parse_pdh_pid(instance_name: &str) -> Option<u32> {
-    let lower = instance_name.to_ascii_lowercase();
-    let rest = lower.strip_prefix("pid_")?;
+    let bytes = instance_name.as_bytes();
+    if bytes.len() < 4 || !bytes[..4].eq_ignore_ascii_case(b"pid_") {
+        return None;
+    }
+    let rest = &instance_name[4..];
     let pid_str = rest.split('_').next()?;
     pid_str.parse::<u32>().ok()
 }
@@ -703,10 +712,10 @@ pub(crate) fn parse_pdh_pid(instance_name: &str) -> Option<u32> {
 /// Extracts a packed LUID `u64` from a PDH GPU instance name such as
 /// `"pid_1234_luid_0x00000000_0x00010D4F_phys_0_eng_0_engtype_3D"` or `"luid_0x00000000_0x00010D4F_phys_0"`.
 pub(crate) fn parse_pdh_luid(instance_name: &str) -> Option<u64> {
-    let marker = "luid_0x";
-    let start = instance_name.to_ascii_lowercase().find(marker)?;
+    let marker = b"luid_0x";
+    let start = find_ascii_ignore_case(instance_name, marker)?;
     let rest = &instance_name[start + marker.len()..];
-    let (high_hex, after_high) = rest.split_once("_0x")?;
+    let (high_hex, after_high) = rest.split_once("_0x").or_else(|| rest.split_once("_0X"))?;
     let low_hex = after_high.split('_').next().unwrap_or(after_high);
 
     let high = u32::from_str_radix(high_hex, 16).ok()?;
@@ -714,18 +723,16 @@ pub(crate) fn parse_pdh_luid(instance_name: &str) -> Option<u64> {
     Some((u64::from(high) << 32) | u64::from(low))
 }
 
-/// Extracts `(luid, engine_type)` from a PDH `\GPU Engine(*)\Utilization Percentage` instance name.
-pub(crate) fn parse_pdh_gpu_engine_instance(instance_name: &str) -> Option<(u64, String)> {
+fn parse_pdh_gpu_engine_str(instance_name: &str) -> Option<(u64, &str)> {
     let luid = parse_pdh_luid(instance_name)?;
-    let lower = instance_name.to_ascii_lowercase();
-    let marker = "engtype_";
-    let idx = lower.find(marker)?;
-    let eng_raw = &instance_name[idx + marker.len()..];
-    let engine = eng_raw.trim();
-    let name = if engine.is_empty() {
-        "Other".to_owned()
-    } else {
-        engine.to_owned()
-    };
-    Some((luid, name))
+    let marker = b"engtype_";
+    let idx = find_ascii_ignore_case(instance_name, marker)?;
+    let engine = instance_name[idx + marker.len()..].trim();
+    Some((luid, if engine.is_empty() { "Other" } else { engine }))
+}
+
+/// Extracts `(luid, engine_type)` from a PDH `\GPU Engine(*)\Utilization Percentage` instance name.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn parse_pdh_gpu_engine_instance(instance_name: &str) -> Option<(u64, String)> {
+    parse_pdh_gpu_engine_str(instance_name).map(|(luid, eng)| (luid, eng.to_owned()))
 }
