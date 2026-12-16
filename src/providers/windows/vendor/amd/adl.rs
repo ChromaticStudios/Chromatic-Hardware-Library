@@ -5,6 +5,9 @@ use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+const ADAPTER_SCAN_INTERVAL: Duration = Duration::from_secs(30);
 
 use crate::providers::windows::vendor::loader::SafeDll;
 use crate::providers::windows::vendor::{VendorGpuTelemetry, parse_pci_device_id};
@@ -248,13 +251,8 @@ fn free_adl_allocs_if_idle() {
     }
 }
 
-/// Manages an active `ADL2` context loaded safely from `System32\atiadlxx.dll`.
-pub(crate) struct AdlSession {
-    _dll: SafeDll,
-    context: AdlContextHandle,
-    destroy_fn: Adl2MainControlDestroyFn,
-    num_adapters_fn: Adl2AdapterNumberOfAdaptersGetFn,
-    adapter_info_fn: Adl2AdapterAdapterInfoGetFn,
+#[derive(Clone, Copy)]
+struct AdlTelemetryFns {
     pmlog_fn: Option<Adl2NewQueryPmLogDataGetFn>,
     odn_temp_fn: Option<Adl2OverdriveNTemperatureGetFn>,
     odn_fan_fn: Option<Adl2OverdriveNFanControlGetFn>,
@@ -262,6 +260,25 @@ pub(crate) struct AdlSession {
     od6_power_fn: Option<Adl2Overdrive6CurrentPowerGetFn>,
     od5_temp_fn: Option<Adl2Overdrive5TemperatureGetFn>,
     od5_fan_fn: Option<Adl2Overdrive5FanSpeedGetFn>,
+}
+
+struct CachedAdlAdapter {
+    adapter_index: c_int,
+    device_id: Option<u32>,
+    name: String,
+    pmlog_supported: Option<bool>,
+}
+
+/// Manages an active `ADL2` context loaded safely from `System32\atiadlxx.dll`.
+pub(crate) struct AdlSession {
+    _dll: SafeDll,
+    context: AdlContextHandle,
+    destroy_fn: Adl2MainControlDestroyFn,
+    num_adapters_fn: Adl2AdapterNumberOfAdaptersGetFn,
+    adapter_info_fn: Adl2AdapterAdapterInfoGetFn,
+    fns: AdlTelemetryFns,
+    cached_adapters: Vec<CachedAdlAdapter>,
+    last_adapter_scan: Option<Instant>,
 }
 
 // SAFETY: `AdlContextHandle` is accessed exclusively through `&mut self` inside `AdlSession`.
@@ -342,18 +359,21 @@ impl AdlSession {
             destroy_fn,
             num_adapters_fn,
             adapter_info_fn,
-            pmlog_fn,
-            odn_temp_fn,
-            odn_fan_fn,
-            odn_perf_fn,
-            od6_power_fn,
-            od5_temp_fn,
-            od5_fan_fn,
+            fns: AdlTelemetryFns {
+                pmlog_fn,
+                odn_temp_fn,
+                odn_fan_fn,
+                odn_perf_fn,
+                od6_power_fn,
+                od5_temp_fn,
+                od5_fan_fn,
+            },
+            cached_adapters: Vec::new(),
+            last_adapter_scan: None,
         })
     }
 
-    pub(crate) fn read_adapters(&mut self) -> Result<Vec<VendorGpuTelemetry>, ReadingStatus> {
-        let _adl_guard = ADL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fn refresh_adapters(&mut self) -> Result<(), ReadingStatus> {
         let mut count: c_int = 0;
         // SAFETY: `self.context` is a valid initialized ADL2 context.
         let status = unsafe { (self.num_adapters_fn)(self.context, &mut count) };
@@ -362,8 +382,10 @@ impl AdlSession {
                 "ADL2_Adapter_NumberOfAdapters_Get returned {status}"
             )));
         }
+        self.cached_adapters.clear();
         if count <= 0 {
-            return Ok(Vec::new());
+            self.last_adapter_scan = Some(Instant::now());
+            return Ok(());
         }
         const MAX_ADAPTERS: c_int = 256;
         let capped = (count as usize).min(MAX_ADAPTERS as usize);
@@ -385,8 +407,6 @@ impl AdlSession {
         }
 
         let mut seen_bdf = HashSet::new();
-        let mut results = Vec::new();
-
         for info in &infos {
             if (info.i_vendor_id != ADL_AMD_VENDOR_ID_DEC
                 && info.i_vendor_id != AMD_PCI_VENDOR_ID as i32)
@@ -408,186 +428,229 @@ impl AdlSession {
             let device_id = parse_pci_device_id(&c_buf_to_string(&info.str_pnp_string))
                 .or_else(|| parse_pci_device_id(&c_buf_to_string(&info.str_udid)));
 
-            let mut entry =
-                VendorGpuTelemetry::empty(AMD_PCI_VENDOR_ID, device_id, name, DataSource::AmdAdl);
+            self.cached_adapters.push(CachedAdlAdapter {
+                adapter_index: info.i_adapter_index,
+                device_id,
+                name,
+                pmlog_supported: None,
+            });
+        }
+        self.last_adapter_scan = Some(Instant::now());
+        Ok(())
+    }
 
-            self.populate_adapter_telemetry(info.i_adapter_index, &mut entry);
+    pub(crate) fn read_adapters(&mut self) -> Result<Vec<VendorGpuTelemetry>, ReadingStatus> {
+        let _adl_guard = ADL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let scan_due = self
+            .last_adapter_scan
+            .is_none_or(|t| t.elapsed() >= ADAPTER_SCAN_INTERVAL);
+        if scan_due {
+            self.refresh_adapters()?;
+        }
+
+        let fns = self.fns;
+        let context = self.context;
+        let mut results = Vec::with_capacity(self.cached_adapters.len());
+
+        for adapter in &mut self.cached_adapters {
+            let mut entry = VendorGpuTelemetry::empty(
+                AMD_PCI_VENDOR_ID,
+                adapter.device_id,
+                adapter.name.clone(),
+                DataSource::AmdAdl,
+            );
+            populate_adapter_telemetry(
+                &fns,
+                context,
+                adapter.adapter_index,
+                &mut adapter.pmlog_supported,
+                &mut entry,
+            );
             results.push(entry);
         }
 
         Ok(results)
     }
+}
 
-    fn populate_adapter_telemetry(&self, idx: c_int, out: &mut VendorGpuTelemetry) {
-        // 1. Try modern ADL2 PMLog first (RDNA, Vega, and newer Polaris driver builds).
-        if let Some(pmlog_fn) = self.pmlog_fn {
-            let mut data = AdlPmLogDataOutput::default();
-            // SAFETY: `data.size` is initialized and `self.context` is valid.
-            let res = unsafe { pmlog_fn(self.context, idx, &mut data) };
-            if res == ADL_OK {
-                if let Some(edge) = read_pmlog_sensor(&data, PMLOG_TEMPERATURE_EDGE) {
-                    out.temperature_celsius = Some(f64::from(edge));
-                    out.temperature_status = ReadingStatus::Ok;
-                }
-                if let Some(hotspot) = read_pmlog_sensor(&data, PMLOG_TEMPERATURE_HOTSPOT) {
-                    out.hotspot_temperature_celsius = Some(f64::from(hotspot));
-                    out.hotspot_temperature_status = ReadingStatus::Ok;
-                }
-                if let Some(mem_t) = read_pmlog_sensor(&data, PMLOG_TEMPERATURE_MEM) {
-                    out.memory_temperature_celsius = Some(f64::from(mem_t));
-                    out.memory_temperature_status = ReadingStatus::Ok;
-                }
-                if let Some(rpm) = read_pmlog_sensor(&data, PMLOG_FAN_RPM)
-                    && rpm >= 0
-                {
-                    out.fan_speed_rpm = Some(rpm as u32);
-                    out.fan_speed_rpm_status = ReadingStatus::Ok;
-                }
-                if let Some(pct) = read_pmlog_sensor(&data, PMLOG_FAN_PERCENTAGE)
-                    && (0..=100).contains(&pct)
-                {
-                    out.fan_speed_percent = Some(f64::from(pct));
-                    out.fan_speed_percent_status = ReadingStatus::Ok;
-                }
-                if let Some(gfx_clk) = read_pmlog_sensor(&data, PMLOG_CLK_GFXCLK)
-                    && gfx_clk > 0
-                {
-                    out.core_clock_mhz = Some(gfx_clk as u32);
-                    out.core_clock_status = ReadingStatus::Ok;
-                }
-                if let Some(mem_clk) = read_pmlog_sensor(&data, PMLOG_CLK_MEMCLK)
-                    && mem_clk > 0
-                {
-                    out.memory_clock_mhz = Some(mem_clk as u32);
-                    out.memory_clock_status = ReadingStatus::Ok;
-                }
-                if let Some(util) = read_pmlog_sensor(&data, PMLOG_INFO_ACTIVITY_GFX)
-                    && (0..=100).contains(&util)
-                {
-                    out.utilization_percent = Some(f64::from(util));
-                }
-                if let Some(watts) = read_pmlog_sensor(&data, PMLOG_BOARD_POWER)
-                    .or_else(|| read_pmlog_sensor(&data, PMLOG_ASIC_POWER))
-                    && watts >= 0
-                {
-                    out.power_watts = Some(f64::from(watts));
-                    out.power_status = ReadingStatus::Ok;
-                }
-            }
-        }
-
-        // 2. OverdriveN fallback (primary path for Polaris / RX 570).
-        if out.temperature_celsius.is_none()
-            && let Some(temp_fn) = self.odn_temp_fn
-        {
-            let mut raw_mc: c_int = 0;
-            // Temperature type 1 = GPU core/edge temperature in millidegrees Celsius.
-            // SAFETY: `raw_mc` is a valid writable `c_int`.
-            if unsafe { temp_fn(self.context, idx, 1, &mut raw_mc) } == ADL_OK
-                && let Some(c) = millidegrees_to_celsius(raw_mc)
-            {
-                out.temperature_celsius = Some(c);
+fn populate_adapter_telemetry(
+    fns: &AdlTelemetryFns,
+    context: AdlContextHandle,
+    idx: c_int,
+    pmlog_supported: &mut Option<bool>,
+    out: &mut VendorGpuTelemetry,
+) {
+    // 1. Try modern ADL2 PMLog first (RDNA, Vega, and newer Polaris driver builds).
+    if *pmlog_supported != Some(false)
+        && let Some(pmlog_fn) = fns.pmlog_fn
+    {
+        let mut data = AdlPmLogDataOutput::default();
+        // SAFETY: `data.size` is initialized and `context` is valid.
+        let res = unsafe { pmlog_fn(context, idx, &mut data) };
+        if res == ADL_OK {
+            *pmlog_supported = Some(true);
+            if let Some(edge) = read_pmlog_sensor(&data, PMLOG_TEMPERATURE_EDGE) {
+                out.temperature_celsius = Some(f64::from(edge));
                 out.temperature_status = ReadingStatus::Ok;
             }
-        }
-
-        if out.fan_speed_rpm.is_none()
-            && let Some(fan_fn) = self.odn_fan_fn
-        {
-            let mut fan = AdlOdnFanControl {
-                i_current_fan_speed_mode: ADL_DL_FANCTRL_SPEED_TYPE_RPM,
-                ..Default::default()
-            };
-            // SAFETY: `fan` is zero-initialized with valid `i_current_fan_speed_mode`.
-            if unsafe { fan_fn(self.context, idx, &mut fan) } == ADL_OK {
-                if fan.i_current_fan_speed_mode == ADL_DL_FANCTRL_SPEED_TYPE_RPM
-                    && fan.i_current_fan_speed >= 0
-                {
-                    out.fan_speed_rpm = Some(fan.i_current_fan_speed as u32);
-                    out.fan_speed_rpm_status = ReadingStatus::Ok;
-                } else if fan.i_current_fan_speed_mode == ADL_DL_FANCTRL_SPEED_TYPE_PERCENT
-                    && (0..=100).contains(&fan.i_current_fan_speed)
-                {
-                    out.fan_speed_percent = Some(f64::from(fan.i_current_fan_speed));
-                    out.fan_speed_percent_status = ReadingStatus::Ok;
-                }
+            if let Some(hotspot) = read_pmlog_sensor(&data, PMLOG_TEMPERATURE_HOTSPOT) {
+                out.hotspot_temperature_celsius = Some(f64::from(hotspot));
+                out.hotspot_temperature_status = ReadingStatus::Ok;
             }
-        }
-
-        if (out.core_clock_mhz.is_none() || out.memory_clock_mhz.is_none())
-            && let Some(perf_fn) = self.odn_perf_fn
-        {
-            let mut perf = AdlOdnPerformanceStatus::default();
-            // SAFETY: `AdlOdnPerformanceStatus` matches AMD's 72-byte `ADLODNPerformanceStatus`.
-            if unsafe { perf_fn(self.context, idx, &mut perf) } == ADL_OK {
-                if out.core_clock_mhz.is_none() && perf.i_core_clock > 0 {
-                    out.core_clock_mhz = Some(od_clock_10khz_to_mhz(perf.i_core_clock));
-                    out.core_clock_status = ReadingStatus::Ok;
-                }
-                if out.memory_clock_mhz.is_none() && perf.i_memory_clock > 0 {
-                    out.memory_clock_mhz = Some(od_clock_10khz_to_mhz(perf.i_memory_clock));
-                    out.memory_clock_status = ReadingStatus::Ok;
-                }
-                if out.utilization_percent.is_none()
-                    && (0..=100).contains(&perf.i_gpu_activity_percent)
-                {
-                    out.utilization_percent = Some(f64::from(perf.i_gpu_activity_percent));
-                }
+            if let Some(mem_t) = read_pmlog_sensor(&data, PMLOG_TEMPERATURE_MEM) {
+                out.memory_temperature_celsius = Some(f64::from(mem_t));
+                out.memory_temperature_status = ReadingStatus::Ok;
             }
-        }
-
-        if out.power_watts.is_none()
-            && let Some(power_fn) = self.od6_power_fn
-        {
-            let mut q8_watts: c_int = 0;
-            // Power type 0 = total GPU power in Q8.8 fixed point (1/256 W).
-            // SAFETY: `q8_watts` is a valid writable `c_int`.
-            if unsafe { power_fn(self.context, idx, 0, &mut q8_watts) } == ADL_OK && q8_watts >= 0 {
-                out.power_watts = Some(q8_to_watts(q8_watts));
-                out.power_status = ReadingStatus::Ok;
-            }
-        }
-
-        // 3. Overdrive5 legacy fallback for pre-OverdriveN hardware.
-        if out.temperature_celsius.is_none()
-            && let Some(temp5_fn) = self.od5_temp_fn
-        {
-            let mut temp = AdlTemperature::default();
-            // SAFETY: `temp.i_size` is initialized.
-            if unsafe { temp5_fn(self.context, idx, 0, &mut temp) } == ADL_OK
-                && let Some(c) = millidegrees_to_celsius(temp.i_temperature)
+            if let Some(rpm) = read_pmlog_sensor(&data, PMLOG_FAN_RPM)
+                && rpm >= 0
             {
-                out.temperature_celsius = Some(c);
-                out.temperature_status = ReadingStatus::Ok;
-            }
-        }
-
-        if out.fan_speed_rpm.is_none()
-            && let Some(fan5_fn) = self.od5_fan_fn
-        {
-            let mut fan = AdlFanSpeedValue::default();
-            // SAFETY: `fan.i_size` is initialized.
-            if unsafe { fan5_fn(self.context, idx, 0, &mut fan) } == ADL_OK && fan.i_fan_speed >= 0
-            {
-                out.fan_speed_rpm = Some(fan.i_fan_speed as u32);
+                out.fan_speed_rpm = Some(rpm as u32);
                 out.fan_speed_rpm_status = ReadingStatus::Ok;
             }
-        }
-
-        if out.fan_speed_percent.is_none()
-            && let Some(fan5_fn) = self.od5_fan_fn
-        {
-            let mut fan = AdlFanSpeedValue {
-                i_speed_type: ADL_DL_FANCTRL_SPEED_TYPE_PERCENT,
-                ..Default::default()
-            };
-            // SAFETY: `fan.i_size` is initialized.
-            if unsafe { fan5_fn(self.context, idx, 0, &mut fan) } == ADL_OK
-                && (0..=100).contains(&fan.i_fan_speed)
+            if let Some(pct) = read_pmlog_sensor(&data, PMLOG_FAN_PERCENTAGE)
+                && (0..=100).contains(&pct)
             {
-                out.fan_speed_percent = Some(f64::from(fan.i_fan_speed));
+                out.fan_speed_percent = Some(f64::from(pct));
                 out.fan_speed_percent_status = ReadingStatus::Ok;
             }
+            if let Some(gfx_clk) = read_pmlog_sensor(&data, PMLOG_CLK_GFXCLK)
+                && gfx_clk > 0
+            {
+                out.core_clock_mhz = Some(gfx_clk as u32);
+                out.core_clock_status = ReadingStatus::Ok;
+            }
+            if let Some(mem_clk) = read_pmlog_sensor(&data, PMLOG_CLK_MEMCLK)
+                && mem_clk > 0
+            {
+                out.memory_clock_mhz = Some(mem_clk as u32);
+                out.memory_clock_status = ReadingStatus::Ok;
+            }
+            if let Some(util) = read_pmlog_sensor(&data, PMLOG_INFO_ACTIVITY_GFX)
+                && (0..=100).contains(&util)
+            {
+                out.utilization_percent = Some(f64::from(util));
+            }
+            if let Some(watts) = read_pmlog_sensor(&data, PMLOG_BOARD_POWER)
+                .or_else(|| read_pmlog_sensor(&data, PMLOG_ASIC_POWER))
+                && watts >= 0
+            {
+                out.power_watts = Some(f64::from(watts));
+                out.power_status = ReadingStatus::Ok;
+            }
+        } else {
+            *pmlog_supported = Some(false);
+        }
+    }
+
+    // 2. OverdriveN fallback (primary path for Polaris / RX 570).
+    if out.temperature_celsius.is_none()
+        && let Some(temp_fn) = fns.odn_temp_fn
+    {
+        let mut raw_mc: c_int = 0;
+        // Temperature type 1 = GPU core/edge temperature in millidegrees Celsius.
+        // SAFETY: `raw_mc` is a valid writable `c_int`.
+        if unsafe { temp_fn(context, idx, 1, &mut raw_mc) } == ADL_OK
+            && let Some(c) = millidegrees_to_celsius(raw_mc)
+        {
+            out.temperature_celsius = Some(c);
+            out.temperature_status = ReadingStatus::Ok;
+        }
+    }
+
+    if out.fan_speed_rpm.is_none()
+        && let Some(fan_fn) = fns.odn_fan_fn
+    {
+        let mut fan = AdlOdnFanControl {
+            i_current_fan_speed_mode: ADL_DL_FANCTRL_SPEED_TYPE_RPM,
+            ..Default::default()
+        };
+        // SAFETY: `fan` is zero-initialized with valid `i_current_fan_speed_mode`.
+        if unsafe { fan_fn(context, idx, &mut fan) } == ADL_OK {
+            if fan.i_current_fan_speed_mode == ADL_DL_FANCTRL_SPEED_TYPE_RPM
+                && fan.i_current_fan_speed >= 0
+            {
+                out.fan_speed_rpm = Some(fan.i_current_fan_speed as u32);
+                out.fan_speed_rpm_status = ReadingStatus::Ok;
+            } else if fan.i_current_fan_speed_mode == ADL_DL_FANCTRL_SPEED_TYPE_PERCENT
+                && (0..=100).contains(&fan.i_current_fan_speed)
+            {
+                out.fan_speed_percent = Some(f64::from(fan.i_current_fan_speed));
+                out.fan_speed_percent_status = ReadingStatus::Ok;
+            }
+        }
+    }
+
+    if (out.core_clock_mhz.is_none() || out.memory_clock_mhz.is_none())
+        && let Some(perf_fn) = fns.odn_perf_fn
+    {
+        let mut perf = AdlOdnPerformanceStatus::default();
+        // SAFETY: `AdlOdnPerformanceStatus` matches AMD's 72-byte `ADLODNPerformanceStatus`.
+        if unsafe { perf_fn(context, idx, &mut perf) } == ADL_OK {
+            if out.core_clock_mhz.is_none() && perf.i_core_clock > 0 {
+                out.core_clock_mhz = Some(od_clock_10khz_to_mhz(perf.i_core_clock));
+                out.core_clock_status = ReadingStatus::Ok;
+            }
+            if out.memory_clock_mhz.is_none() && perf.i_memory_clock > 0 {
+                out.memory_clock_mhz = Some(od_clock_10khz_to_mhz(perf.i_memory_clock));
+                out.memory_clock_status = ReadingStatus::Ok;
+            }
+            if out.utilization_percent.is_none() && (0..=100).contains(&perf.i_gpu_activity_percent)
+            {
+                out.utilization_percent = Some(f64::from(perf.i_gpu_activity_percent));
+            }
+        }
+    }
+
+    if out.power_watts.is_none()
+        && let Some(power_fn) = fns.od6_power_fn
+    {
+        let mut q8_watts: c_int = 0;
+        // Power type 0 = total GPU power in Q8.8 fixed point (1/256 W).
+        // SAFETY: `q8_watts` is a valid writable `c_int`.
+        if unsafe { power_fn(context, idx, 0, &mut q8_watts) } == ADL_OK && q8_watts >= 0 {
+            out.power_watts = Some(q8_to_watts(q8_watts));
+            out.power_status = ReadingStatus::Ok;
+        }
+    }
+
+    // 3. Overdrive5 legacy fallback for pre-OverdriveN hardware.
+    if out.temperature_celsius.is_none()
+        && let Some(temp5_fn) = fns.od5_temp_fn
+    {
+        let mut temp = AdlTemperature::default();
+        // SAFETY: `temp.i_size` is initialized.
+        if unsafe { temp5_fn(context, idx, 0, &mut temp) } == ADL_OK
+            && let Some(c) = millidegrees_to_celsius(temp.i_temperature)
+        {
+            out.temperature_celsius = Some(c);
+            out.temperature_status = ReadingStatus::Ok;
+        }
+    }
+
+    if out.fan_speed_rpm.is_none()
+        && let Some(fan5_fn) = fns.od5_fan_fn
+    {
+        let mut fan = AdlFanSpeedValue::default();
+        // SAFETY: `fan.i_size` is initialized.
+        if unsafe { fan5_fn(context, idx, 0, &mut fan) } == ADL_OK && fan.i_fan_speed >= 0 {
+            out.fan_speed_rpm = Some(fan.i_fan_speed as u32);
+            out.fan_speed_rpm_status = ReadingStatus::Ok;
+        }
+    }
+
+    if out.fan_speed_percent.is_none()
+        && let Some(fan5_fn) = fns.od5_fan_fn
+    {
+        let mut fan = AdlFanSpeedValue {
+            i_speed_type: ADL_DL_FANCTRL_SPEED_TYPE_PERCENT,
+            ..Default::default()
+        };
+        // SAFETY: `fan.i_size` is initialized.
+        if unsafe { fan5_fn(context, idx, 0, &mut fan) } == ADL_OK
+            && (0..=100).contains(&fan.i_fan_speed)
+        {
+            out.fan_speed_percent = Some(f64::from(fan.i_fan_speed));
+            out.fan_speed_percent_status = ReadingStatus::Ok;
         }
     }
 }

@@ -1,11 +1,11 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.4.0--beta.5-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.4.0--beta.6-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux%20(beta)-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.85%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue.svg)](Cargo.toml)
 
-> **Current branch version:** `v0.4.0-beta.5` (`beta` branch) | **Stable branch:** `v0.3.1` (`stable` branch)
+> **Current branch version:** `v0.4.0-beta.6` (`beta` branch) | **Stable branch:** `v0.3.1` (`stable` branch)
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
 
@@ -16,7 +16,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.3.1` | **100% user-mode Windows 10/11** + already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML with fan RPM & fallbacks). Includes `DataFreshness`, `MonitorMetrics`, `NetworkSnapshot`, NVMe Health Log, disk IOPS/latency/queue depth, `AlertEvidence`, RAMMap pools, battery, and `RingBuffer`/`MetricHistory`. |
-| **Beta / Experimental** | `beta` | `0.4.0-beta.5` | Everything in `stable` plus **Stage 1 native Linux providers**, security & UB hardening (ADL struct ABI fix, `offset_of!` descriptor parsing, Linux `cpu_id`/sum bounds), zero-alloc PDH/storage polling (`is_physical` NIC filtering), `MetricHistory` rollups (`rate_of_change`, `samples`, `to_csv`), fair Fresh-vs-Cached benchmarks, and `experimental-pawnio` (**Intel + AMD Ryzen**). |
+| **Beta / Experimental** | `beta` | `0.4.0-beta.6` | Everything in `stable` plus **Stage 1 native Linux providers**, `GetIfEntry2` network fast path (`2.27x` faster p50 vs `beta.1`), ADL2 topology/PMLog caching, zero-`HashMap` GPU PDH aggregation + ASCII fast decoding (`2.25x` faster fresh `read_all()` vs `beta.1`), security/UB hardening, `MetricHistory` rollups (`rate_of_change`, `samples`, `to_csv`), and `experimental-pawnio` (**Intel + AMD Ryzen**). |
 
 ## Installation & Integrating into a Rust App
 
@@ -87,7 +87,7 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capabilities (`v0.4.0-beta.5`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capabilities (`v0.4.0-beta.6`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|
@@ -128,7 +128,7 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 1. **Phase 1 (`v0.1.0`, Closed)**: Windows 10/11 native documented user-mode APIs.
 2. **Phase 2 (`v0.2.0`, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
 3. **Phase 3 (`stable` v0.3.0, Closed)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot` (`GetIfTable2`), NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
-4. **Phase 4 (`beta` v0.4.0-beta.5, Current)**: Stage 1 Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), adversarial security/UB & zero-alloc hardening, History Engine export (`rate_of_change`/`to_csv`), plus Stage 2 explicit/verified PawnIO module distribution research, leading toward `0.5.0` and `1.0.0`.
+4. **Phase 4 (`beta` v0.4.0-beta.6, Current)**: Stage 1 Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), adversarial security/UB hardening, History Engine export (`rate_of_change`/`to_csv`), plus Stage 2 PawnIO (`IntelMSR` + `AMDFamily17`), heading into final `v0.4.0-beta.7` before promoting **`v0.4.0` `stable`**.
 
 ## License
 

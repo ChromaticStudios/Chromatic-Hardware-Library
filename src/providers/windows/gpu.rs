@@ -1,6 +1,6 @@
 //! Windows GPU provider: DXGI adapter enumeration + WDDM PDH GPU memory/engine counters.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND,
@@ -80,10 +80,17 @@ impl WindowsGpuProvider {
             Err(_) => (None, None, None, None),
         };
 
+        let has_amd = adapters
+            .iter()
+            .any(|a| !a.is_software && a.vendor_id == 0x1002);
+        let has_nvidia = adapters
+            .iter()
+            .any(|a| !a.is_software && a.vendor_id == 0x10DE);
         let amd_backend: Option<Box<dyn VendorGpuBackend>> =
-            enable_vendor_telemetry.then(|| Box::new(AmdVendorProvider::new()) as _);
-        let nvidia_backend: Option<Box<dyn VendorGpuBackend>> =
-            enable_vendor_telemetry.then(|| Box::new(NvidiaVendorProvider::new()) as _);
+            (enable_vendor_telemetry && has_amd).then(|| Box::new(AmdVendorProvider::new()) as _);
+        let nvidia_backend: Option<Box<dyn VendorGpuBackend>> = (enable_vendor_telemetry
+            && has_nvidia)
+            .then(|| Box::new(NvidiaVendorProvider::new()) as _);
 
         Ok(Self {
             adapters,
@@ -101,9 +108,10 @@ impl WindowsGpuProvider {
 
 impl GpuProvider for WindowsGpuProvider {
     fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
-        let mut pdh_dedicated: HashMap<u64, u64> = HashMap::new();
-        let mut pdh_shared: HashMap<u64, u64> = HashMap::new();
-        let mut pdh_engines: HashMap<u64, BTreeMap<String, f64>> = HashMap::new();
+        let adapter_count = self.adapters.len();
+        let mut pdh_dedicated: Vec<Option<u64>> = vec![None; adapter_count];
+        let mut pdh_shared: Vec<Option<u64>> = vec![None; adapter_count];
+        let mut pdh_engines: Vec<Vec<(String, f64)>> = vec![Vec::new(); adapter_count];
         let mut engine_rate_ready = false;
 
         if let Some(pdh) = self.pdh.as_mut()
@@ -111,16 +119,22 @@ impl GpuProvider for WindowsGpuProvider {
         {
             if let Some(counter) = self.dedicated_counter {
                 let _ = pdh.for_each_double_array(counter, |instance_name, value| {
-                    if let Some(luid) = parse_pdh_luid(instance_name) {
-                        *pdh_dedicated.entry(luid).or_insert(0) += value.max(0.0) as u64;
+                    if let Some(idx) = parse_pdh_luid(instance_name)
+                        .and_then(|luid| adapter_index_by_luid(&self.adapters, luid))
+                    {
+                        let slot = &mut pdh_dedicated[idx];
+                        *slot = Some(slot.unwrap_or(0).saturating_add(value.max(0.0) as u64));
                     }
                 });
             }
 
             if let Some(counter) = self.shared_counter {
                 let _ = pdh.for_each_double_array(counter, |instance_name, value| {
-                    if let Some(luid) = parse_pdh_luid(instance_name) {
-                        *pdh_shared.entry(luid).or_insert(0) += value.max(0.0) as u64;
+                    if let Some(idx) = parse_pdh_luid(instance_name)
+                        .and_then(|luid| adapter_index_by_luid(&self.adapters, luid))
+                    {
+                        let slot = &mut pdh_shared[idx];
+                        *slot = Some(slot.unwrap_or(0).saturating_add(value.max(0.0) as u64));
                     }
                 });
             }
@@ -130,14 +144,10 @@ impl GpuProvider for WindowsGpuProvider {
             {
                 engine_rate_ready = true;
                 let _ = pdh.for_each_double_array(counter, |instance_name, value| {
-                    if let Some((luid, eng_type)) = parse_pdh_gpu_engine_str(instance_name) {
-                        let eng_map = pdh_engines.entry(luid).or_default();
-                        let v = value.max(0.0);
-                        if let Some(existing) = eng_map.get_mut(eng_type) {
-                            *existing += v;
-                        } else {
-                            eng_map.insert(eng_type.to_owned(), v);
-                        }
+                    if let Some((luid, eng_type)) = parse_pdh_gpu_engine_str(instance_name)
+                        && let Some(idx) = adapter_index_by_luid(&self.adapters, luid)
+                    {
+                        accumulate_gpu_engine(&mut pdh_engines[idx], eng_type, value.max(0.0));
                     }
                 });
             }
@@ -167,14 +177,12 @@ impl GpuProvider for WindowsGpuProvider {
 
         // Match adapters with active WDDM PDH presence first so virtual display clones do not steal
         // physical hardware telemetry.
-        let mut matched_vendor: Vec<Option<VendorGpuTelemetry>> = vec![None; self.adapters.len()];
-        let pdh_flags: Vec<bool> = self
-            .adapters
-            .iter()
-            .map(|item| {
-                pdh_dedicated.contains_key(&item.luid)
-                    || pdh_shared.contains_key(&item.luid)
-                    || pdh_engines.contains_key(&item.luid)
+        let mut matched_vendor: Vec<Option<VendorGpuTelemetry>> = vec![None; adapter_count];
+        let pdh_flags: Vec<bool> = (0..adapter_count)
+            .map(|idx| {
+                pdh_dedicated[idx].is_some()
+                    || pdh_shared[idx].is_some()
+                    || !pdh_engines[idx].is_empty()
             })
             .collect();
 
@@ -208,24 +216,21 @@ impl GpuProvider for WindowsGpuProvider {
             let luid_in_pdh = pdh_flags[idx];
 
             // Global adapter memory across all processes comes exclusively from WDDM PDH.
-            let dedicated_used = pdh_dedicated.get(&item.luid).copied();
-            let shared_used = pdh_shared.get(&item.luid).copied();
+            let dedicated_used = pdh_dedicated[idx];
+            let shared_used = pdh_shared[idx];
 
             // Current-process memory comes from DXGI `IDXGIAdapter3::QueryVideoMemoryInfo`.
             let (process_dedicated_used, process_shared_used) =
                 query_dxgi_vram(item.adapter3.as_ref());
 
-            let engines: Vec<GpuEngineUtilization> = pdh_engines
-                .get(&item.luid)
-                .map(|map| {
-                    map.iter()
-                        .map(|(engine_name, &val)| GpuEngineUtilization {
-                            engine_name: engine_name.clone(),
-                            utilization_percent: val.clamp(0.0, 100.0),
-                        })
-                        .collect()
+            let mut engines: Vec<GpuEngineUtilization> = core::mem::take(&mut pdh_engines[idx])
+                .into_iter()
+                .map(|(engine_name, val)| GpuEngineUtilization {
+                    engine_name,
+                    utilization_percent: val.clamp(0.0, 100.0),
                 })
-                .unwrap_or_default();
+                .collect();
+            engines.sort_by(|a, b| a.engine_name.cmp(&b.engine_name));
 
             let pdh_utilization = if !engines.is_empty() {
                 engines
@@ -735,4 +740,17 @@ fn parse_pdh_gpu_engine_str(instance_name: &str) -> Option<(u64, &str)> {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn parse_pdh_gpu_engine_instance(instance_name: &str) -> Option<(u64, String)> {
     parse_pdh_gpu_engine_str(instance_name).map(|(luid, eng)| (luid, eng.to_owned()))
+}
+
+#[inline]
+fn adapter_index_by_luid(adapters: &[StaticAdapter], luid: u64) -> Option<usize> {
+    adapters.iter().position(|a| a.luid == luid)
+}
+
+pub(crate) fn accumulate_gpu_engine(engines: &mut Vec<(String, f64)>, eng_type: &str, value: f64) {
+    if let Some((_, existing)) = engines.iter_mut().find(|(name, _)| name == eng_type) {
+        *existing += value;
+    } else {
+        engines.push((eng_type.to_owned(), value));
+    }
 }

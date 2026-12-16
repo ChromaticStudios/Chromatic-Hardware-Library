@@ -1164,3 +1164,25 @@ fn windows_pdh_gpu_instance_parsing_is_case_insensitive() {
         Some((0x0001_0D4F, "3D".to_owned()))
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_gpu_engine_accumulation_and_deterministic_sort() {
+    use crate::providers::windows::gpu::accumulate_gpu_engine;
+
+    let mut engines = Vec::new();
+    accumulate_gpu_engine(&mut engines, "VideoDecode", 12.5);
+    accumulate_gpu_engine(&mut engines, "3D", 20.0);
+    accumulate_gpu_engine(&mut engines, "VideoDecode", 7.5);
+    accumulate_gpu_engine(&mut engines, "Copy", 5.0);
+
+    engines.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        engines,
+        vec![
+            ("3D".to_owned(), 20.0),
+            ("Copy".to_owned(), 5.0),
+            ("VideoDecode".to_owned(), 20.0),
+        ]
+    );
+}

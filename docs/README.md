@@ -14,13 +14,14 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 | [PHASE2_COMPATIBILITY.md](PHASE2_COMPATIBILITY.md) | AMD ADLX/ADL2 & NVIDIA NVML compatibility and Cargo dependency audit |
 | [PHASE2_IMPLEMENTATION.md](PHASE2_IMPLEMENTATION.md) | Safe DLL loading, vendor provider integration, and verified hardware matrix |
 | [BENCHMARK_AND_COMPARISON.md](BENCHMARK_AND_COMPARISON.md) | Measured release benchmarks: CHL vs CHL-BETA (`experimental-pawnio`) vs LibreHardwareMonitor |
+| [BENCHMARK_BETA6_VS_BETA1.md](BENCHMARK_BETA6_VS_BETA1.md) | Head-to-head release benchmark: `v0.4.0-beta.6` vs `v0.4.0-beta.1` (`2.25x` faster `read_all()` p50) |
 
 ---
 
 ## Branches & Versions
 
 - **`stable` (`v0.3.1`)**: 100% pure user-mode Windows 10/11 monitoring (`0` custom drivers, `0` kernel access, `0` C/C++), with hardened NVIDIA NVML fan RPM & legacy symbol fallbacks.
-- **`beta` (`v0.4.0-beta.5`)**: Adds Stage 1 native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), synced `v0.3.1` NVML hardening, security/UB & zero-alloc hardening (`beta.3`), `MetricHistory::rate_of_change`/`samples`/`to_csv` + fuzz/concurrency tests (`beta.4`), `offset_of!` descriptor fix & fair Fresh-vs-Cached benchmarks (`beta.5`), plus `experimental-pawnio` supporting Intel (`IntelMSR.bin`) and AMD Ryzen (`AMDFamily17.bin`) CPU package temperature/RAPL power on Windows.
+- **`beta` (`v0.4.0-beta.6`)**: Adds Stage 1 native Linux providers (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`), synced `v0.3.1` NVML hardening, security/UB & zero-alloc hardening (`beta.3`–`beta.5`), `GetIfEntry2` + ADL2 topology/PMLog cache + zero-`HashMap` GPU PDH fast path (`beta.6`, `2.25x` faster `read_all()` vs `beta.1`), plus `experimental-pawnio` supporting Intel (`IntelMSR.bin`) and AMD Ryzen (`AMDFamily17.bin`). Next up: final `v0.4.0-beta.7` stabilization before **`v0.4.0` `stable`**.
 
 ---
 

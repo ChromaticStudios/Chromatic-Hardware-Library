@@ -138,3 +138,29 @@ fn concurrent_monitors_poll_safely_across_threads() {
         h.join().expect("monitor worker thread must not panic");
     }
 }
+
+#[test]
+fn network_fast_path_preserves_interfaces_across_polls() {
+    let mut monitor = HardwareMonitor::with_config(
+        MonitorConfig::new()
+            .with_min_refresh_interval(None)
+            .with_category_cache_ttl(None),
+    )
+    .expect("monitor init should succeed");
+
+    // 1st poll triggers full GetIfTable2 topology scan; 2nd poll uses GetIfEntry2 fast path.
+    let first = monitor.network();
+    thread::sleep(Duration::from_millis(20));
+    let second = monitor.network();
+
+    assert_eq!(first.interfaces.len(), second.interfaces.len());
+    for iface2 in &second.interfaces {
+        let iface1 = first
+            .interfaces
+            .iter()
+            .find(|i| i.luid == iface2.luid)
+            .expect("interface LUID from 2nd poll must match 1st poll");
+        assert_eq!(iface1.alias, iface2.alias);
+        assert_eq!(iface1.is_physical, iface2.is_physical);
+    }
+}

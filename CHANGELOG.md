@@ -2,6 +2,17 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.4.0-beta.6] — `GetIfEntry2` Fast Path, ADL2/GPU PDH Optimization & `beta.6` vs `beta.1` Benchmark (`beta` branch)
+
+### Changed (Performance)
+- **Network `GetIfEntry2` Fast Path ([network.rs](src/providers/windows/network.rs))**: Added 5-second LUID topology caching (`cached_luids` + reusable `row_scratch`) using `GetIfEntry2` on steady-state polls instead of reallocating `GetIfTable2` every cycle, with automatic full-table fallback on any error/change. Cut `monitor.network()` p50 from `0.670 ms` (`beta.1`) to `0.295 ms` (`2.27x` faster) and p99 from `20.009 ms` to `1.311 ms` (`15.3x` faster).
+- **AMD ADL2 Topology & PMLog Capability Cache ([adl.rs](src/providers/windows/vendor/amd/adl.rs))**: Cached active PCI-BDF-deduplicated adapters for 30 seconds and memoized `ADL2_New_QueryPMLogData_Get` support per adapter, skipping unsupported PMLog stacks on Polaris/RX 570 after the first poll.
+- **Zero-`HashMap` GPU PDH Aggregation & Vendor Gate ([gpu.rs](src/providers/windows/gpu.rs), [pdh.rs](src/providers/windows/pdh.rs))**: Gated AMD/NVIDIA DLL initialization on physical DXGI adapter vendor IDs, replaced 3 temporary PDH `HashMap`s/`BTreeMap`s with adapter-indexed vectors and deterministic engine sorting, and added a safe ASCII fast path for PDH UTF-16 instance names.
+- **Head-to-Head Benchmark (`v0.4.0-beta.6` vs `v0.4.0-beta.1`) ([docs/BENCHMARK_BETA6_VS_BETA1.md](docs/BENCHMARK_BETA6_VS_BETA1.md))**: Fresh `monitor.read_all()` improved from `5.127 ms` (`p50`) / `12.842 ms` (`p95`) / `23.277 ms` (`p99`) in `beta.1` to `2.277 ms` (`p50`) / `3.303 ms` (`p95`) / `4.369 ms` (`p99`) in `beta.6` (`2.25x` p50, `5.33x` p99), while lowering Working Set from `20.89 MiB` to `19.85 MiB`.
+
+### Added
+- **Regression Tests ([src/tests.rs](src/tests.rs), [tests/windows_integration.rs](tests/windows_integration.rs))**: Added `windows_gpu_engine_accumulation_and_deterministic_sort` and `network_fast_path_preserves_interfaces_across_polls`.
+
 ## [0.4.0-beta.5] — Final Diff Audit, UB Fix & Fair Benchmark Sync (`beta` branch)
 
 ### Fixed (Safety & Edge Cases)

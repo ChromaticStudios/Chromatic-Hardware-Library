@@ -161,9 +161,14 @@ impl PdhQuery {
             self.name_scratch.clear();
             // SAFETY: `item.szName` is a NUL-terminated UTF-16 string inside `self.scratch`.
             let wide = unsafe { item.szName.as_wide() };
-            for ch in core::char::decode_utf16(wide.iter().copied()) {
+            if wide.iter().all(|&u| u < 0x80) {
                 self.name_scratch
-                    .push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+                    .extend(wide.iter().map(|&u| u as u8 as char));
+            } else {
+                for ch in core::char::decode_utf16(wide.iter().copied()) {
+                    self.name_scratch
+                        .push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+                }
             }
             f(&self.name_scratch, val);
         }
