@@ -101,6 +101,32 @@ impl HardwareMonitor {
         self.metrics.reset();
     }
 
+    /// Clears internal snapshot caches and asks the OS to trim cold initialization pages
+    /// (`EmptyWorkingSet` on Windows).
+    ///
+    /// Optional helper best called once after initialization or periodically in background
+    /// tray applications; subsequent polls will fault back in only actively needed working pages.
+    pub fn trim_memory(&mut self) {
+        self.last_poll = None;
+        self.last_fresh_snapshot = None;
+        self.cached_hit_snapshot = None;
+        self.cpu_cache = None;
+        self.memory_cache = None;
+        self.gpu_cache = None;
+        self.storage_cache = None;
+        self.network_cache = None;
+        self.system_cache = None;
+        self.thermal_cache = None;
+
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+            use windows::Win32::System::Threading::GetCurrentProcess;
+            // SAFETY: `GetCurrentProcess()` returns the pseudo-handle for this process.
+            let _ = unsafe { EmptyWorkingSet(GetCurrentProcess()) };
+        }
+    }
+
     /// Returns a reference to the active configuration.
     #[must_use]
     pub fn config(&self) -> &MonitorConfig {
@@ -753,6 +779,14 @@ impl SharedMonitor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .reset_metrics();
+    }
+
+    /// Clears internal snapshot caches and requests the OS to trim cold pages from working set.
+    pub fn trim_memory(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trim_memory();
     }
 }
 

@@ -44,6 +44,8 @@ pub struct WindowsGpuProvider {
     pdh: Option<PdhQuery>,
     dedicated_counter: Option<PdhCounter>,
     shared_counter: Option<PdhCounter>,
+    enable_engine_pdh: bool,
+    engine_pdh_initialized: bool,
     engine_pdh: Option<PdhQuery>,
     engine_counter: Option<PdhCounter>,
     engine_refresh_interval: Option<Duration>,
@@ -91,23 +93,6 @@ impl WindowsGpuProvider {
             Err(_) => (None, None, None),
         };
 
-        let (engine_pdh, engine_counter) = if enable_gpu_engine_pdh {
-            match PdhQuery::open() {
-                Ok(mut q) => {
-                    match q.add_english_counter(r"\GPU Engine(*)\Utilization Percentage") {
-                        Ok(eng) => {
-                            let _ = q.collect();
-                            (Some(q), Some(eng))
-                        }
-                        Err(_) => (None, None),
-                    }
-                }
-                Err(_) => (None, None),
-            }
-        } else {
-            (None, None)
-        };
-
         let has_amd = adapters
             .iter()
             .any(|a| !a.is_software && a.vendor_id == 0x1002);
@@ -125,8 +110,10 @@ impl WindowsGpuProvider {
             pdh,
             dedicated_counter,
             shared_counter,
-            engine_pdh,
-            engine_counter,
+            enable_engine_pdh: enable_gpu_engine_pdh,
+            engine_pdh_initialized: !enable_gpu_engine_pdh,
+            engine_pdh: None,
+            engine_counter: None,
             engine_refresh_interval: gpu_engine_refresh_interval,
             last_engine_scan: None,
             cached_engines: vec![Vec::new(); adapter_count],
@@ -137,6 +124,20 @@ impl WindowsGpuProvider {
             proc_pdh: None,
             proc_vram_counter: None,
         })
+    }
+
+    fn ensure_engine_pdh_initialized(&mut self) {
+        if self.engine_pdh_initialized || !self.enable_engine_pdh {
+            return;
+        }
+        self.engine_pdh_initialized = true;
+        if let Ok(mut q) = PdhQuery::open()
+            && let Ok(eng) = q.add_english_counter(r"\GPU Engine(*)\Utilization Percentage")
+        {
+            let _ = q.collect();
+            self.engine_pdh = Some(q);
+            self.engine_counter = Some(eng);
+        }
     }
 }
 
@@ -176,6 +177,9 @@ impl GpuProvider for WindowsGpuProvider {
             (None, _) | (_, None) => true,
             (Some(interval), Some(last)) => last.elapsed() >= interval,
         };
+        if engine_scan_due && self.enable_engine_pdh {
+            self.ensure_engine_pdh_initialized();
+        }
         if engine_scan_due
             && let (Some(eng_pdh), Some(counter)) = (self.engine_pdh.as_mut(), self.engine_counter)
         {

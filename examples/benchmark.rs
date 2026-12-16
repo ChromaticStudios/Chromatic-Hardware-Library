@@ -276,5 +276,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    println!();
+    println!("=== MEMORY FOOTPRINT & TRIM (30 live polls after trim_memory) ===");
+    let (ws_before, priv_before) = process_mem_mib(&mut monitor);
+    println!(
+        "Default before trim    | WorkingSet: {} MiB | Private: {} MiB",
+        ws_before.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}")),
+        priv_before.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}"))
+    );
+    monitor.trim_memory();
+    for _ in 0..30 {
+        let _ = black_box(monitor.read_all_shared());
+    }
+    let (ws_after, priv_after) = process_mem_mib(&mut monitor);
+    println!(
+        "Default active (30x)   | WorkingSet: {} MiB | Private: {} MiB",
+        ws_after.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}")),
+        priv_after.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}"))
+    );
+
+    let t_low = Instant::now();
+    let mut low_mem = HardwareMonitor::with_config(MonitorConfig::low_memory_profile())?;
+    let low_init_ms = t_low.elapsed().as_secs_f64() * 1000.0;
+    let _ = low_mem.read_all_shared()?;
+    low_mem.trim_memory();
+    for _ in 0..30 {
+        let _ = black_box(low_mem.read_all_shared());
+    }
+    let (ws_low, priv_low) = process_mem_mib(&mut low_mem);
+    println!(
+        "Low-Mem Profile (30x)  | Cold Init: {:.2} ms | WorkingSet: {} MiB | Private: {} MiB",
+        low_init_ms,
+        ws_low.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}")),
+        priv_low.map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2}"))
+    );
+
     Ok(())
 }

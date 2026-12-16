@@ -251,6 +251,19 @@ impl MonitorConfig {
         Self::default()
     }
 
+    /// Low-memory preset for tray apps and background daemons: enables smart per-category caching,
+    /// disables redundant `HardwareSnapshot::sensors` flattening, disables heavy `\GPU Engine` PDH
+    /// wildcard enumeration, and disables ACPI thermal probing (still keeps typed CPU/RAM/GPU/disk/net).
+    #[must_use]
+    pub fn low_memory_profile() -> Self {
+        Self::new()
+            .with_smart_cache_defaults()
+            .with_min_refresh_interval(Some(Duration::from_millis(100)))
+            .with_flatten_sensors(false)
+            .with_gpu_engine_pdh(false)
+            .with_thermal_probe(false)
+    }
+
     /// Sets the minimum refresh interval for cached `read_all()` snapshots.
     #[must_use]
     pub fn with_min_refresh_interval(mut self, interval: Option<Duration>) -> Self {

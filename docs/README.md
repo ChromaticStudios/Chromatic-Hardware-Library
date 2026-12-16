@@ -21,7 +21,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ## Branches & Versions
 
 - **`stable` (`v0.4.0`)**: Pure user-mode Windows 10/11 & native Linux (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`) monitoring (`default = []` keeps `0` custom drivers and `0` PawnIO active by default), hardened NVIDIA NVML + AMD ADL2/ADLX, `GetIfEntry2` + ADL2/GPU PDH optimizations (`2.25x` faster `read_all()` vs `beta.1`), `MetricHistory` export (`rate_of_change`/`samples`/`to_csv`), SemVer `#[non_exhaustive]` hardening, and multiplatform GitHub Actions CI.
-- **`beta` (`v0.5.0-beta.3`)**: Ultra-lean caching & telemetry cycle: zero-clone `read_all_shared()`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `with_flatten_sensors(false)`, `with_gpu_engine_pdh(false)`, Overdrive5 memoization, cross-platform `ThermalSamplingMode::Exact2`, GPU `subsys_id`/`revision`/`vram_type`/`vram_bandwidth_mbps`, and `examples/dump_hardware.rs`.
+- **`beta` (`v0.5.0-beta.4`)**: Lazy Storage/Thermal/GPU-Engine PDH init + `trim_memory()` + `MonitorConfig::low_memory_profile()`, zero-clone `read_all_shared()`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `with_flatten_sensors(false)`, `with_gpu_engine_pdh(false)`, cross-platform `ThermalSamplingMode::Exact2`, GPU `subsys_id`/`revision`/`vram_type`/`vram_bandwidth_mbps`, and `examples/dump_hardware.rs`.
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---

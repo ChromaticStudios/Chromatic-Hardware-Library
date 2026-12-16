@@ -2,6 +2,13 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.0-beta.4] — Lazy PDH Initialization, `trim_memory()` & `low_memory_profile()` (`beta` branch)
+
+### Added & Changed (Memory & Cold-Init Optimization)
+- **Lazy PDH Initialization ([storage.rs](src/providers/windows/storage.rs), [thermal.rs](src/providers/windows/thermal.rs), [gpu.rs](src/providers/windows/gpu.rs))**: Deferred `\PhysicalDisk(*)`, `\Thermal Zone Information(*)`, and `\GPU Engine(*)` PDH handle creation until first query of those subsystems, reducing cold `HardwareMonitor::new()` work and avoiding unused PDH allocations in selective/low-memory profiles.
+- **Working-Set Trimming & Low-Memory Preset ([monitor.rs](src/monitor.rs), [config.rs](src/config.rs))**: Added `HardwareMonitor::trim_memory()` / `SharedMonitor::trim_memory()` (clears internal caches and calls Win32 `EmptyWorkingSet(GetCurrentProcess())`) plus `MonitorConfig::low_memory_profile()`.
+- **Active Post-Trim Memory Benchmark ([examples/benchmark.rs](examples/benchmark.rs))**: Added pre-trim vs post-trim + 30 live-poll Working Set and Private Bytes measurements for both `Default` and `MonitorConfig::low_memory_profile()`.
+
 ## [0.5.0-beta.3] — Ultra-Lean Mode, Linux `Exact2` Fix & Sustained CPU/RAM Profiling (`beta` branch)
 
 ### Fixed (Cross-Platform CI)

@@ -1786,3 +1786,41 @@ fn ultra_lean_config_and_linux_exact2_constructors() {
     assert!(l_cpu.read().is_ok());
     assert!(l_gpu.read().is_ok());
 }
+
+#[test]
+fn low_memory_profile_and_trim_memory_clear_caches() {
+    let calls = Rc::new(Cell::new(0));
+    let low = MonitorConfig::low_memory_profile();
+    assert!(!low.flatten_sensors);
+    assert!(!low.enable_gpu_engine_pdh);
+    assert!(!low.enable_thermal_probe);
+    assert_eq!(low.min_refresh_interval, Some(Duration::from_millis(100)));
+
+    let mut monitor = HardwareMonitor::with_providers(
+        low,
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::clone(&calls),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let first = monitor.read_all_shared().expect("1st poll ok");
+    assert_eq!(first.freshness, DataFreshness::Fresh);
+    assert_eq!(calls.get(), 1);
+
+    let cached = monitor.read_all_shared().expect("2nd poll cached");
+    assert_eq!(cached.freshness, DataFreshness::Cached);
+    assert_eq!(calls.get(), 1);
+
+    monitor.trim_memory();
+    let after_trim = monitor.read_all_shared().expect("post-trim poll fresh");
+    assert_eq!(after_trim.freshness, DataFreshness::Fresh);
+    assert_eq!(calls.get(), 2);
+}

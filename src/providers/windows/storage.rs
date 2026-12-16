@@ -44,6 +44,7 @@ pub struct WindowsStorageProvider {
     known_internal_disks: Vec<(u32, String)>,
     last_topology_scan: Option<Instant>,
     last_health_scan: Option<Instant>,
+    pdh_initialized: bool,
     pdh: Option<PdhQuery>,
     read_counter: Option<PdhCounter>,
     write_counter: Option<PdhCounter>,
@@ -60,50 +61,6 @@ impl WindowsStorageProvider {
         topology_refresh_interval: Option<Duration>,
         health_refresh_interval: Option<Duration>,
     ) -> Self {
-        let (
-            pdh,
-            read_counter,
-            write_counter,
-            read_iops_counter,
-            write_iops_counter,
-            latency_counter,
-            queue_len_counter,
-        ) = match PdhQuery::open() {
-            Ok(mut q) => {
-                let r = q
-                    .add_english_counter(r"\PhysicalDisk(*)\Disk Read Bytes/sec")
-                    .ok();
-                let w = q
-                    .add_english_counter(r"\PhysicalDisk(*)\Disk Write Bytes/sec")
-                    .ok();
-                let ri = q
-                    .add_english_counter(r"\PhysicalDisk(*)\Disk Reads/sec")
-                    .ok();
-                let wi = q
-                    .add_english_counter(r"\PhysicalDisk(*)\Disk Writes/sec")
-                    .ok();
-                let lat = q
-                    .add_english_counter(r"\PhysicalDisk(*)\Avg. Disk sec/Transfer")
-                    .ok();
-                let ql = q
-                    .add_english_counter(r"\PhysicalDisk(*)\Current Disk Queue Length")
-                    .ok();
-                if r.is_some()
-                    || w.is_some()
-                    || ri.is_some()
-                    || wi.is_some()
-                    || lat.is_some()
-                    || ql.is_some()
-                {
-                    let _ = q.collect();
-                    (Some(q), r, w, ri, wi, lat, ql)
-                } else {
-                    (None, None, None, None, None, None, None)
-                }
-            }
-            Err(_) => (None, None, None, None, None, None, None),
-        };
-
         Self {
             enable_smart_probe,
             topology_refresh_interval,
@@ -114,13 +71,57 @@ impl WindowsStorageProvider {
             known_internal_disks: Vec::new(),
             last_topology_scan: None,
             last_health_scan: None,
-            pdh,
-            read_counter,
-            write_counter,
-            read_iops_counter,
-            write_iops_counter,
-            latency_counter,
-            queue_len_counter,
+            pdh_initialized: false,
+            pdh: None,
+            read_counter: None,
+            write_counter: None,
+            read_iops_counter: None,
+            write_iops_counter: None,
+            latency_counter: None,
+            queue_len_counter: None,
+        }
+    }
+
+    fn ensure_pdh_initialized(&mut self) {
+        if self.pdh_initialized {
+            return;
+        }
+        self.pdh_initialized = true;
+        if let Ok(mut q) = PdhQuery::open() {
+            let r = q
+                .add_english_counter(r"\PhysicalDisk(*)\Disk Read Bytes/sec")
+                .ok();
+            let w = q
+                .add_english_counter(r"\PhysicalDisk(*)\Disk Write Bytes/sec")
+                .ok();
+            let ri = q
+                .add_english_counter(r"\PhysicalDisk(*)\Disk Reads/sec")
+                .ok();
+            let wi = q
+                .add_english_counter(r"\PhysicalDisk(*)\Disk Writes/sec")
+                .ok();
+            let lat = q
+                .add_english_counter(r"\PhysicalDisk(*)\Avg. Disk sec/Transfer")
+                .ok();
+            let ql = q
+                .add_english_counter(r"\PhysicalDisk(*)\Current Disk Queue Length")
+                .ok();
+            if r.is_some()
+                || w.is_some()
+                || ri.is_some()
+                || wi.is_some()
+                || lat.is_some()
+                || ql.is_some()
+            {
+                let _ = q.collect();
+                self.pdh = Some(q);
+                self.read_counter = r;
+                self.write_counter = w;
+                self.read_iops_counter = ri;
+                self.write_iops_counter = wi;
+                self.latency_counter = lat;
+                self.queue_len_counter = ql;
+            }
         }
     }
 }
@@ -188,6 +189,7 @@ impl StorageProvider for WindowsStorageProvider {
             disk.queue_length = None;
         }
 
+        self.ensure_pdh_initialized();
         if let Some(pdh) = self.pdh.as_mut()
             && pdh.collect().is_ok()
             && pdh.samples_collected() >= 2
