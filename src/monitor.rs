@@ -7,6 +7,7 @@ use crate::config::{MonitorConfig, MonitorState};
 use crate::error::ChlError;
 use crate::metrics::MonitorMetrics;
 use crate::providers::ProviderSet;
+use crate::types::hardware::sum_opt_watts;
 use crate::types::{
     AlertEvidence, AlertSeverity, BatteryInfo, CpuInfo, CpuSnapshot, DataFreshness, DataSource,
     GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCategory, HardwareIdentity,
@@ -777,6 +778,62 @@ impl HardwareMonitor {
         list.truncate(limit);
         list
     }
+
+    /// 1-liner: queries only the GPU subsystem and returns primary GPU power draw in Watts.
+    #[must_use]
+    pub fn gpu_power_watts(&mut self) -> Option<f64> {
+        self.gpu().power_watts()
+    }
+
+    /// 1-liner: queries only the GPU subsystem and sums available Watts across physical GPUs.
+    #[must_use]
+    pub fn total_gpu_power_watts(&mut self) -> Option<f64> {
+        self.gpu().total_power_watts()
+    }
+
+    /// 1-liner: queries only the GPU subsystem and returns primary GPU temperature in Celsius.
+    #[must_use]
+    pub fn gpu_temp_celsius(&mut self) -> Option<f64> {
+        self.gpu().temperature_celsius()
+    }
+
+    /// 1-liner: queries only the GPU subsystem and returns primary GPU utilization percentage.
+    #[must_use]
+    pub fn gpu_usage_percent(&mut self) -> Option<f64> {
+        self.gpu().utilization_percent()
+    }
+
+    /// 1-liner: queries only the CPU subsystem and returns CPU package power draw in Watts (PawnIO).
+    #[must_use]
+    pub fn cpu_power_watts(&mut self) -> Option<f64> {
+        self.cpu().package_power_watts
+    }
+
+    /// 1-liner: queries only the CPU subsystem and returns CPU package temperature in Celsius (PawnIO).
+    #[must_use]
+    pub fn cpu_temp_celsius(&mut self) -> Option<f64> {
+        self.cpu().package_temperature_celsius
+    }
+
+    /// 1-liner: queries only the CPU subsystem and returns total CPU utilization percentage.
+    #[must_use]
+    pub fn cpu_usage_percent(&mut self) -> Option<f64> {
+        self.cpu().total_utilization_percent
+    }
+
+    /// 1-liner: queries only memory and returns physical RAM utilization percentage (`0.0..=100.0`).
+    #[must_use]
+    pub fn memory_usage_percent(&mut self) -> f64 {
+        self.memory().utilization_percent
+    }
+
+    /// 1-liner: queries only CPU + GPU and sums directly measured power draw in Watts (`cpu + gpu`).
+    ///
+    /// Returns `None` when neither subsystem reports power; excludes unmeasured system rails.
+    #[must_use]
+    pub fn measured_power_watts(&mut self) -> Option<f64> {
+        sum_opt_watts(self.cpu_power_watts(), self.total_gpu_power_watts())
+    }
 }
 
 /// Thread-safe, single-flight wrapper around [`HardwareMonitor`].
@@ -910,6 +967,60 @@ impl SharedMonitor {
     /// and [`MonitorState::Active`].
     pub fn set_state(&self, state: MonitorState) -> Result<(), ChlError> {
         self.lock().set_state(state)
+    }
+
+    /// 1-liner: queries only GPU telemetry and returns primary GPU power draw in Watts.
+    #[must_use]
+    pub fn gpu_power_watts(&self) -> Option<f64> {
+        self.lock().gpu_power_watts()
+    }
+
+    /// 1-liner: queries only GPU telemetry and sums available Watts across physical GPUs.
+    #[must_use]
+    pub fn total_gpu_power_watts(&self) -> Option<f64> {
+        self.lock().total_gpu_power_watts()
+    }
+
+    /// 1-liner: queries only GPU telemetry and returns primary GPU temperature in Celsius.
+    #[must_use]
+    pub fn gpu_temp_celsius(&self) -> Option<f64> {
+        self.lock().gpu_temp_celsius()
+    }
+
+    /// 1-liner: queries only GPU telemetry and returns primary GPU utilization percentage.
+    #[must_use]
+    pub fn gpu_usage_percent(&self) -> Option<f64> {
+        self.lock().gpu_usage_percent()
+    }
+
+    /// 1-liner: queries only CPU telemetry and returns CPU package power draw in Watts (PawnIO).
+    #[must_use]
+    pub fn cpu_power_watts(&self) -> Option<f64> {
+        self.lock().cpu_power_watts()
+    }
+
+    /// 1-liner: queries only CPU telemetry and returns CPU package temperature in Celsius (PawnIO).
+    #[must_use]
+    pub fn cpu_temp_celsius(&self) -> Option<f64> {
+        self.lock().cpu_temp_celsius()
+    }
+
+    /// 1-liner: queries only CPU telemetry and returns total CPU utilization percentage.
+    #[must_use]
+    pub fn cpu_usage_percent(&self) -> Option<f64> {
+        self.lock().cpu_usage_percent()
+    }
+
+    /// 1-liner: queries only memory and returns physical RAM utilization percentage (`0.0..=100.0`).
+    #[must_use]
+    pub fn memory_usage_percent(&self) -> f64 {
+        self.lock().memory_usage_percent()
+    }
+
+    /// 1-liner: queries only CPU + GPU and sums directly measured power draw in Watts.
+    #[must_use]
+    pub fn measured_power_watts(&self) -> Option<f64> {
+        self.lock().measured_power_watts()
     }
 }
 

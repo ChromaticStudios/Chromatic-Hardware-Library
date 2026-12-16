@@ -2,6 +2,14 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.0-beta.6] — Ergonomic 1-Liners (`gpu_power_watts()`, `measured_power_watts()`, Snapshot Helpers) (`beta` branch)
+
+### Added
+- **Ergonomic 1-Liner Accessors ([src/types/hardware.rs](src/types/hardware.rs), [src/monitor.rs](src/monitor.rs))**:
+  - Added `GpuSnapshot::{primary_adapter, power_watts, total_power_watts, temperature_celsius, utilization_percent}` (skips software/WARP adapters by default when selecting the primary physical GPU and never fabricates `0.0 W` when unavailable).
+  - Added `HardwareSnapshot` convenience methods: `cpu_usage_percent()`, `cpu_temp_celsius()`, `cpu_power_watts()`, `memory_usage_percent()`, `memory_used_gib()`, `memory_total_gib()`, `gpu_temp_celsius()`, `gpu_power_watts()`, `total_gpu_power_watts()`, `gpu_usage_percent()`, `measured_power_watts()`, `battery_percent()`, `download_mbps()`, and `upload_mbps()`.
+  - Added direct single-subsystem 1-liners on `HardwareMonitor` & `SharedMonitor`: `gpu_power_watts()`, `total_gpu_power_watts()`, `gpu_temp_celsius()`, `gpu_usage_percent()`, `cpu_power_watts()`, `cpu_temp_celsius()`, `cpu_usage_percent()`, `memory_usage_percent()`, and `measured_power_watts()`.
+
 ## [0.5.0-beta.5] — 3-Mode Lifecycle (`Inactive` / `Waiting` / `Active`), Exponential Endurance & Organized Docs (`beta` branch)
 
 ### Added & Changed

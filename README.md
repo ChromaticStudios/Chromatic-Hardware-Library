@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.5.0--beta.5-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.5.0--beta.6-purple.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=beta)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current branch version:** `v0.5.0-beta.5` (`beta` branch) | **Stable branch:** `v0.4.0` (`stable` branch, pure user-mode) | **PawnIO branch:** `CHL-PIO`  
+> **Current branch version:** `v0.5.0-beta.6` (`beta` branch) | **Stable branch:** `v0.4.0` (`stable` branch, pure user-mode) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.4.0` | **Pure user-mode Windows 10/11 + native Linux (`/proc`, `/sys`, `hwmon`, `DRM`)** (`default = []`, zero kernel drivers or PawnIO active by default), already-installed GPU driver DLLs (AMD ADL2/ADLX, NVIDIA NVML), `GetIfEntry2` + ADL2/GPU PDH latency optimizations (`2.25x` faster fresh `read_all()` vs `beta.1`), `MetricHistory` rollups (`rate_of_change`, `samples`, `to_csv`), SemVer `#[non_exhaustive]` & sealed internal modules, and multiplatform GitHub Actions CI. |
-| **Beta / Development** | `beta` | `0.5.0-beta.5` | Ultra-lean caching, low-RAM & lifecycle modes: `MonitorState::{Inactive, Waiting, Active}` (near-`0 B` idle footprint + lazy wake), lazy Storage/Thermal/GPU-Engine PDH init, `HardwareMonitor::trim_memory()` + `MonitorConfig::low_memory_profile()`, zero-clone `read_all_shared() -> Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `with_flatten_sensors(false)`, `with_gpu_engine_pdh(false)`, zero-alloc `SensorId`, Overdrive5 memoization, cross-platform `ThermalSamplingMode::Exact2`, full GPU identity (`subsys_id`, `revision`, `vram_type`, `vram_bandwidth_mbps`), and `examples/{dump_hardware,endurance_stress}.rs`. |
+| **Beta / Development** | `beta` | `0.5.0-beta.6` | Ergonomic 1-liners (`gpu_power_watts()`, `measured_power_watts()`, snapshot shortcuts), `MonitorState::{Inactive, Waiting, Active}` lifecycle modes (near-`0 B` idle footprint + lazy wake + parallel cold init), lazy PDH init, `trim_memory()` + `low_memory_profile()`, zero-clone `read_all_shared() -> Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `with_flatten_sensors(false)`, `with_gpu_engine_pdh(false)`, zero-alloc `SensorId`, Overdrive5 memoization, `ThermalSamplingMode::Exact2`, full GPU identity (`subsys_id`, `revision`, `vram_type`, `vram_bandwidth_mbps`), and `examples/{dump_hardware,endurance_stress}.rs`. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
@@ -52,7 +52,17 @@ let config = MonitorConfig::new()
 let mut monitor = HardwareMonitor::with_config(config)?;
 ```
 
-## Quick Start
+## Quick Start (3-Line & Full Examples)
+
+Need Watts, temperature, or usage right away? CHL gives you 1-liner shortcuts on both `HardwareMonitor` / `SharedMonitor` and `HardwareSnapshot`:
+
+```rust
+let mut monitor = chromatic_hardware::HardwareMonitor::new()?;
+println!("GPU: {:?} W | {:?} °C | Measured total: {:?} W", monitor.gpu_power_watts(), monitor.gpu_temp_celsius(), monitor.measured_power_watts());
+println!("RAM: {:.1}% ({:.2} GiB used)", monitor.memory_usage_percent(), monitor.read_all()?.memory_used_gib());
+```
+
+Or poll the full snapshot with typed categories and per-sensor statuses:
 
 ```rust
 use std::thread;
@@ -92,7 +102,7 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capabilities (`v0.5.0-beta.5`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capabilities (`v0.5.0-beta.6`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|
@@ -138,7 +148,7 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 2. **Phase 2 (`v0.2.0`, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
 3. **Phase 3 (`v0.3.0` / `v0.3.1`, Closed)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot`, NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
 4. **Phase 4 (`stable` v0.4.0, Closed)**: Native Linux providers, `GetIfEntry2` + ADL2/GPU PDH latency optimizations, History Engine export, SemVer `#[non_exhaustive]` & multiplatform CI (`windows-latest` + `ubuntu-latest`), published on crates.io.
-5. **Phase 5 (`beta` v0.5.0-beta.5, Current)**: `MonitorState::{Inactive, Waiting, Active}` lifecycle modes (near-`0 B` dormant `Inactive`, armed trimmed `Waiting`, fast `Active`), exponential endurance stress suite, lazy PDH init, `trim_memory()` + `low_memory_profile()`, zero-clone `Arc<HardwareSnapshot>` (`read_all_shared`), `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, ultra-lean flags (`with_flatten_sensors(false)`, `with_gpu_engine_pdh(false)`), zero-alloc `SensorId` builders, cross-platform `ThermalSamplingMode::Exact2`, full GPU memory/revision identity, organized `docs/`, and anonymized `dump_hardware` diagnostics.
+5. **Phase 5 (`beta` v0.5.0-beta.6, Current)**: Ergonomic 1-liners (`gpu_power_watts()`, `measured_power_watts()`, snapshot shortcuts), `MonitorState::{Inactive, Waiting, Active}` lifecycle modes (near-`0 B` dormant `Inactive`, armed trimmed `Waiting`, parallel cold init), exponential endurance stress suite, lazy PDH init, `trim_memory()` + `low_memory_profile()`, zero-clone `Arc<HardwareSnapshot>` (`read_all_shared`), `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, ultra-lean flags, `ThermalSamplingMode::Exact2`, full GPU memory/revision identity, organized `docs/` + `README.es.md`, and anonymized `dump_hardware` diagnostics.
 
 ## License
 

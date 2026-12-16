@@ -1911,3 +1911,181 @@ fn waiting_mode_clears_caches_and_preserves_providers() {
     assert_eq!(monitor.state(), MonitorState::Active);
     assert_eq!(calls.get(), 2);
 }
+
+#[test]
+fn snapshot_and_monitor_ergonomic_one_liners_work() {
+    use crate::SharedMonitor;
+    use crate::types::GpuAdapterInfo;
+
+    struct OneLinerMemoryProvider;
+    impl MemoryProvider for OneLinerMemoryProvider {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            let total = 16 * 1024 * 1024 * 1024u64;
+            let avail = 8 * 1024 * 1024 * 1024u64;
+            Ok(MemorySnapshot {
+                total_physical_bytes: total,
+                available_physical_bytes: avail,
+                used_physical_bytes: total - avail,
+                utilization_percent: 50.0,
+                total_pagefile_bytes: total,
+                available_pagefile_bytes: avail,
+                total_virtual_bytes: total,
+                available_virtual_bytes: avail,
+                commit_total_bytes: None,
+                commit_limit_bytes: None,
+                kernel_paged_bytes: None,
+                kernel_nonpaged_bytes: None,
+                kernel_total_bytes: None,
+                system_cache_bytes: None,
+                handle_count: None,
+                thread_count: None,
+                sensors: Vec::new(),
+            })
+        }
+    }
+
+    struct PowerCpuProvider;
+    impl CpuProvider for PowerCpuProvider {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            Ok(CpuSnapshot {
+                info: CpuInfo {
+                    name: "Mock CPU".into(),
+                    vendor: "GenuineIntel".into(),
+                    physical_cores: 4,
+                    logical_processors: 8,
+                    packages: 1,
+                    caches: Vec::new(),
+                    efficiency_classes: Vec::new(),
+                },
+                total_utilization_percent: Some(33.5),
+                per_core_utilization_percent: Vec::new(),
+                current_frequency_mhz: None,
+                max_frequency_mhz: None,
+                per_core_frequency_mhz: Vec::new(),
+                package_temperature_celsius: Some(61.0),
+                package_power_watts: Some(42.5),
+                sensors: Vec::new(),
+            })
+        }
+    }
+
+    struct MultiPowerGpuProvider;
+    impl GpuProvider for MultiPowerGpuProvider {
+        fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
+            Ok(GpuSnapshot {
+                adapters: vec![
+                    GpuAdapterInfo {
+                        index: 0,
+                        name: "Microsoft Basic Render Driver".into(),
+                        vendor_id: 0x1414,
+                        device_id: 0x8C,
+                        luid: 1,
+                        is_software: true,
+                        dedicated_vram_total_bytes: 0,
+                        dedicated_vram_used_bytes: None,
+                        shared_memory_total_bytes: 0,
+                        shared_memory_used_bytes: None,
+                        process_dedicated_vram_used_bytes: None,
+                        process_shared_memory_used_bytes: None,
+                        utilization_percent: Some(0.0),
+                        engines: Vec::new(),
+                        temperature_celsius: None,
+                        hotspot_temperature_celsius: None,
+                        memory_temperature_celsius: None,
+                        fan_speed_rpm: None,
+                        fan_speed_percent: None,
+                        core_clock_mhz: None,
+                        memory_clock_mhz: None,
+                        power_watts: Some(999.0),
+                        subsys_id: None,
+                        revision: None,
+                        vram_type: None,
+                        vram_bandwidth_mbps: None,
+                    },
+                    GpuAdapterInfo {
+                        index: 1,
+                        name: "Primary Physical GPU".into(),
+                        vendor_id: 0x1002,
+                        device_id: 0x67DF,
+                        luid: 2,
+                        is_software: false,
+                        dedicated_vram_total_bytes: 8_000_000_000,
+                        dedicated_vram_used_bytes: None,
+                        shared_memory_total_bytes: 8_000_000_000,
+                        shared_memory_used_bytes: None,
+                        process_dedicated_vram_used_bytes: None,
+                        process_shared_memory_used_bytes: None,
+                        utilization_percent: Some(72.0),
+                        engines: Vec::new(),
+                        temperature_celsius: Some(64.0),
+                        hotspot_temperature_celsius: None,
+                        memory_temperature_celsius: None,
+                        fan_speed_rpm: None,
+                        fan_speed_percent: None,
+                        core_clock_mhz: None,
+                        memory_clock_mhz: None,
+                        power_watts: Some(110.5),
+                        subsys_id: None,
+                        revision: None,
+                        vram_type: Some("GDDR5".into()),
+                        vram_bandwidth_mbps: None,
+                    },
+                ],
+                sensors: Vec::new(),
+            })
+        }
+
+        fn read_gpu_processes(&mut self) -> Vec<crate::GpuProcessMemory> {
+            Vec::new()
+        }
+    }
+
+    let make_providers = || ProviderSet {
+        cpu: Box::new(PowerCpuProvider),
+        memory: Box::new(OneLinerMemoryProvider),
+        gpu: Box::new(MultiPowerGpuProvider),
+        storage: Box::new(MockStorageProvider),
+        network: Box::new(MockNetworkProvider),
+        system: Box::new(MockSystemProvider),
+        thermal: Box::new(MockThermalProvider),
+    };
+
+    let mut mon = HardwareMonitor::with_providers(MonitorConfig::new(), make_providers());
+    assert_eq!(mon.cpu_usage_percent(), Some(33.5));
+    assert_eq!(mon.cpu_temp_celsius(), Some(61.0));
+    assert_eq!(mon.cpu_power_watts(), Some(42.5));
+    // Primary skips software adapter and excludes its 999.0 W from total_power_watts.
+    assert_eq!(mon.gpu_power_watts(), Some(110.5));
+    assert_eq!(mon.total_gpu_power_watts(), Some(110.5));
+    assert_eq!(mon.gpu_temp_celsius(), Some(64.0));
+    assert_eq!(mon.gpu_usage_percent(), Some(72.0));
+    assert_eq!(mon.measured_power_watts(), Some(153.0));
+    assert!((mon.memory_usage_percent() - 50.0).abs() < f64::EPSILON);
+
+    let snap = mon.read_all_shared().expect("read_all_shared ok");
+    assert_eq!(snap.cpu_usage_percent(), Some(33.5));
+    assert_eq!(snap.cpu_temp_celsius(), Some(61.0));
+    assert_eq!(snap.cpu_power_watts(), Some(42.5));
+    assert_eq!(snap.gpu_power_watts(), Some(110.5));
+    assert_eq!(snap.total_gpu_power_watts(), Some(110.5));
+    assert_eq!(snap.gpu_temp_celsius(), Some(64.0));
+    assert_eq!(snap.gpu_usage_percent(), Some(72.0));
+    assert_eq!(snap.measured_power_watts(), Some(153.0));
+    assert!((snap.memory_used_gib() - 8.0).abs() < 0.01);
+    assert!((snap.memory_total_gib() - 16.0).abs() < 0.01);
+    assert_eq!(snap.battery_percent(), None);
+    assert_eq!(snap.download_mbps(), None);
+    assert_eq!(snap.upload_mbps(), None);
+
+    let shared = SharedMonitor::with_providers(MonitorConfig::new(), make_providers());
+    assert_eq!(shared.gpu_power_watts(), Some(110.5));
+    assert_eq!(shared.measured_power_watts(), Some(153.0));
+
+    // Empty physical GPUs never fabricate 0.0 W.
+    let empty_gpu = GpuSnapshot {
+        adapters: Vec::new(),
+        sensors: Vec::new(),
+    };
+    assert_eq!(empty_gpu.power_watts(), None);
+    assert_eq!(empty_gpu.total_power_watts(), None);
+}
