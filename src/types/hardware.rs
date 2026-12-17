@@ -717,16 +717,45 @@ impl HardwareSnapshot {
         self.sensors.iter().find(|s| s.id.as_str() == id)
     }
 
-    /// Returns `true` if any hardware category recorded a provider-level error in this snapshot.
+    /// Returns `true` when all seven subsystem providers responded without provider-level errors.
     #[must_use]
-    pub fn is_degraded(&self) -> bool {
-        !(self.cpu.is_ok()
+    pub fn providers_ok(&self) -> bool {
+        self.cpu.is_ok()
             && self.memory.is_ok()
             && self.gpu.is_ok()
             && self.storage.is_ok()
             && self.network.is_ok()
             && self.system.is_ok()
-            && self.thermal.is_ok())
+            && self.thermal.is_ok()
+    }
+
+    /// Returns `true` if any individual sensor reported an operational error
+    /// (`IoFault`, `QueryFailed`, or `InitializationFailed`), regardless of `flatten_sensors`.
+    #[must_use]
+    pub fn has_sensor_errors(&self) -> bool {
+        let any_err = |sensors: &[SensorReading]| {
+            sensors.iter().any(|s| {
+                matches!(
+                    s.status,
+                    ReadingStatus::IoFault(_)
+                        | ReadingStatus::QueryFailed(_)
+                        | ReadingStatus::InitializationFailed(_)
+                )
+            })
+        };
+        any_err(&self.cpu.sensors)
+            || any_err(&self.memory.sensors)
+            || any_err(&self.gpu.sensors)
+            || any_err(&self.storage.sensors)
+            || any_err(&self.network.sensors)
+            || any_err(&self.system.sensors)
+            || any_err(&self.thermal.sensors)
+    }
+
+    /// Returns `true` if any hardware provider failed OR any individual sensor recorded an error.
+    #[must_use]
+    pub fn is_degraded(&self) -> bool {
+        !self.providers_ok() || self.has_sensor_errors()
     }
 
     /// Returns total CPU utilization percentage (`0.0..=100.0`), if available.

@@ -36,7 +36,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ## Branches & Versions
 
 - **`stable` (`v0.5.0`)**: Pure user-mode Windows 10/11 & native Linux (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`) monitoring (`default = []` keeps `0` custom drivers and `0` PawnIO active by default), `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `QuickSummary`, 1-liner accessors, `to_prometheus()` zero-dep export, `prelude`, honest failure status (`is_ok()`, `is_degraded()`, `Option` memory helpers), typed `ReadingStatus::IoFault`, configurable `AlertThresholds`, per-provider circuit breaker (`provider_failure_backoff`), lazy PDH init + `trim_memory()` + `low_memory_profile()`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `ThermalSamplingMode::Exact2`, AMD ADL2 + NVIDIA NVML, `[package.metadata.docs.rs]` Windows+Linux docs, and `examples/{dump_hardware,endurance_stress}.rs`.
-- **`beta` (`v0.5.0`)**: Promoted `0.5.0-beta.1`..`0.5.0-beta.8` to `stable` and serves as the base for upcoming development.
+- **`beta` (`v0.5.1-beta.1`)**: Stabilization & hardening release — decoupled host `EmptyWorkingSet` from `Waiting`/`Inactive`, isolated CPU/GPU init failures in Windows, added granular `providers_ok()`/`has_sensor_errors()`/`is_degraded()`, and `AlertThresholds::validate()`.
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---

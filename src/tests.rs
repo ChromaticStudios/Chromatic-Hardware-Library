@@ -2264,3 +2264,78 @@ fn prometheus_export_renders_available_metrics_and_omits_missing() {
     assert!(snap_prom.contains("chl_provider_ok{category=\"cpu\"} 1"));
     assert!(!snap_prom.contains("chl_memory_utilization_percent"));
 }
+
+#[test]
+fn snapshot_granularity_distinguishes_providers_ok_from_sensor_errors() {
+    struct SensorIoFaultStorage;
+    impl StorageProvider for SensorIoFaultStorage {
+        fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+            Ok(StorageSnapshot {
+                physical_disks: Vec::new(),
+                volumes: Vec::new(),
+                sensors: vec![SensorReading::io_fault(
+                    "storage.disk.0.temperature",
+                    "Disk 0 Temp",
+                    HardwareCategory::Storage,
+                    SensorUnit::Celsius,
+                    DataSource::StorageIoctl,
+                    "CRC fault",
+                )],
+            })
+        }
+    }
+
+    let mut mon = HardwareMonitor::with_providers(
+        MonitorConfig::new()
+            .with_flatten_sensors(false)
+            .with_category_cache_ttl(None),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(SensorIoFaultStorage),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let snap = mon.read_all_shared().expect("read ok");
+    assert!(snap.sensors.is_empty());
+    // Provider itself returned Ok, but an individual sensor had IoFault!
+    assert!(snap.providers_ok());
+    assert!(snap.has_sensor_errors());
+    assert!(snap.is_degraded());
+}
+
+#[test]
+fn alert_thresholds_validate_rejects_inconsistent_bounds() {
+    use crate::AlertThresholds;
+
+    assert!(AlertThresholds::default().validate().is_ok());
+    assert!(
+        AlertThresholds::new()
+            .with_disk_temp_celsius(85, 65)
+            .validate()
+            .is_err()
+    );
+    assert!(
+        AlertThresholds::new()
+            .with_nonpaged_pool_gib(6, 2)
+            .validate()
+            .is_err()
+    );
+    assert!(
+        AlertThresholds::new()
+            .with_nvme_wear_percent(101)
+            .validate()
+            .is_err()
+    );
+
+    let bad_cfg = MonitorConfig::new()
+        .with_alert_thresholds(AlertThresholds::new().with_disk_temp_celsius(85, 65));
+    let res = HardwareMonitor::with_config(bad_cfg);
+    assert!(matches!(res, Err(ChlError::InvalidConfig(_))));
+}

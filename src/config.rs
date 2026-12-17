@@ -90,6 +90,26 @@ impl AlertThresholds {
         self.nvme_wear_warn_percent = warn_percent;
         self
     }
+
+    /// Validates threshold invariants (`warn <= critical` and `nvme_wear_warn_percent <= 100`).
+    pub fn validate(&self) -> Result<(), crate::ChlError> {
+        if self.nonpaged_pool_warn_bytes > self.nonpaged_pool_critical_bytes {
+            return Err(crate::ChlError::InvalidConfig(
+                "nonpaged_pool_warn_bytes cannot exceed nonpaged_pool_critical_bytes".to_owned(),
+            ));
+        }
+        if self.disk_temp_warn_celsius > self.disk_temp_critical_celsius {
+            return Err(crate::ChlError::InvalidConfig(
+                "disk_temp_warn_celsius cannot exceed disk_temp_critical_celsius".to_owned(),
+            ));
+        }
+        if self.nvme_wear_warn_percent > 100 {
+            return Err(crate::ChlError::InvalidConfig(
+                "nvme_wear_warn_percent cannot exceed 100".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Lifecycle operating mode for [`crate::HardwareMonitor`] and [`crate::SharedMonitor`].
@@ -98,8 +118,8 @@ impl AlertThresholds {
 /// - [`MonitorState::Inactive`]: Dormant/uninitialized mode (`providers = None`, zero OS handles
 ///   or vendor DLLs retained, near-`0 B` footprint). Sending a query while `Inactive` lazily wakes
 ///   the monitor into `Active`, incurring cold initialization latency on that wake-up request.
-/// - [`MonitorState::Waiting`]: Armed standby mode with providers initialized for immediate polling,
-///   snapshot caches cleared, and cold OS pages trimmed (`EmptyWorkingSet` on Windows).
+/// - [`MonitorState::Waiting`]: Armed standby mode with providers initialized for immediate polling
+///   and snapshot caches cleared cleanly (does not touch the host process working set).
 /// - [`MonitorState::Active`]: Full active mode servicing fast cached and fresh sensor requests.
 ///
 /// # Example

@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.5.0` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`0.5.0-beta.8` promoted) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.5.0` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.5.1-beta.1`) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.5.0` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `SharedMonitor`, `read_selected`, `CategoryCacheTtls`, lazy PDH init, `trim_memory()` + `low_memory_profile()`, `QuickSummary`, 1-liner accessors, `to_prometheus()`, no-lies `is_ok()`/`is_degraded()`, `ReadingStatus::IoFault`, `AlertThresholds`, circuit breaker, `prelude`, `Exact2` thermal averaging, AMD ADL2 + NVIDIA NVML, and `[package.metadata.docs.rs]` Windows+Linux docs. |
-| **Beta / Development** | `beta` | `0.5.0` | Feature parity with `v0.5.0` (`0.5.0-beta.1`..`beta.8` validation & upcoming `v0.6.0-beta` work). |
+| **Beta / Development** | `beta` | `0.5.1-beta.1` | Stabilization & hardening: `MonitorState` transitions no longer call host-wide `EmptyWorkingSet`, Windows init failure isolation on CPU/GPU, granular `providers_ok()` / `has_sensor_errors()` / `is_degraded()`, and `AlertThresholds::validate()`. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App

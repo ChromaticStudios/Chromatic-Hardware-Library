@@ -2,6 +2,15 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.1-beta.1] — Stabilization, Initialization Isolation & Validation (`beta` branch)
+
+### Fixed & Hardened
+- **Decoupled Host `EmptyWorkingSet` from `MonitorState` Transitions ([src/monitor.rs](src/monitor.rs), [docs/LIFECYCLE_AND_MODES.md](docs/LIFECYCLE_AND_MODES.md))**: `MonitorState::Waiting` and `MonitorState::Inactive` now clear CHL's internal caches (`clear_caches()`) without calling `EmptyWorkingSet` across the entire host process, eliminating involuntary page-fault micro-stutters. `trim_memory()` remains available as an explicit manual helper with a prominent host-process warning.
+- **Partial Failure Isolation During Windows Initialization ([src/providers/windows/mod.rs](src/providers/windows/mod.rs))**: If CPU or GPU initialization fails in `create_provider_set()` (e.g., headless environments without DXGI), CHL now substitutes a degraded fallback provider (`FailingCpuProvider` / `FailingGpuProvider`) instead of failing `HardwareMonitor::new()` globally.
+- **Granular Health & Degradation Predicates ([src/types/hardware.rs](src/types/hardware.rs))**: Added `HardwareSnapshot::providers_ok()` and `HardwareSnapshot::has_sensor_errors()` (inspecting per-category sensors even with `flatten_sensors = false`), and updated `HardwareSnapshot::is_degraded()` to report `!providers_ok() || has_sensor_errors()` so individual `IoFault`/`QueryFailed` sensors are never hidden.
+- **`AlertThresholds` Validation ([src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs))**: Added `AlertThresholds::validate()` rejecting inconsistent thresholds (`warn > critical`, `nvme_wear_warn_percent > 100`) up front in `HardwareMonitor::with_config()`.
+- **Clarified Crate Front-Page Docs ([src/lib.rs](src/lib.rs))**: Distinguished pure user-mode defaults (`default = []`) from the opt-in `experimental-pawnio` feature on docs.rs.
+
 ## [0.5.0] — Pure User-Mode `stable` Release (`stable` branch)
 
 Promotes the full `0.5.0-beta.1`..`0.5.0-beta.8` cycle cleanly to `stable` with `default = []` (pure user-mode Windows 10/11 & Linux, zero kernel drivers or PawnIO active by default):
