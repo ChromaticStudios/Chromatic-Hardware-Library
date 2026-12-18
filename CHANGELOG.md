@@ -2,6 +2,32 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.1] — Stabilization & Hardening Release (`stable` branch)
+
+Consolidates `v0.5.1-beta.1` and `v0.5.1-beta.2` into `stable` (`default = []` pure user-mode, zero API bloat):
+- **Host Working-Set Safety**: `MonitorState::Waiting` and `Inactive` call `clear_caches()` instead of `EmptyWorkingSet`; `trim_memory()` remains an explicit manual helper with a prominent host-process `# Warning` on both `HardwareMonitor` and `SharedMonitor`.
+- **Initialization Isolation (Windows)**: `create_provider_set()` isolates CPU/GPU initialization failures/panics via `FailingCpuProvider` / `FailingGpuProvider` instead of aborting `HardwareMonitor::new()`.
+- **Granular Health & Lookup**: Added `providers_ok()`, `has_sensor_errors()`, `ReadingStatus::is_error()`, updated `is_degraded()` (`!providers_ok() || has_sensor_errors()` — use `!providers_ok()` for `v0.5.0` provider-only semantics), updated Prometheus `# HELP chl_snapshot_degraded`, and made `HardwareSnapshot::sensor(id)` scan category slices when `flatten_sensors = false`.
+- **Validation & Resilience**: Circuit breakers persist across `Waiting`/`trim_memory()` (resetting only on `Inactive` teardown), added `AlertThresholds::validate()` (invoked in `with_config()` and `try_with_providers()`), clarified `default = []` vs opt-in `experimental-pawnio` in `src/lib.rs`, and added a Windows vs Linux parity table.
+
+## [0.5.1-beta.2] — Audit Hardening, `ReadingStatus::is_error()`, `try_with_providers` & Parity Docs (`beta` branch)
+
+### Fixed & Changed
+- **Circuit Breaker Persistence Across `Waiting` / `trim_memory()` ([src/monitor.rs](src/monitor.rs))**: Removed `b.reset()` from `clear_caches()` so clearing snapshot caches no longer resets open circuit breakers on failing providers; breakers now reset only when native providers are torn down in `MonitorState::Inactive` or recover naturally.
+- **`HardwareSnapshot::sensor(id)` with `flatten_sensors = false` ([src/types/hardware.rs](src/types/hardware.rs))**: Falls back to scanning the 7 category `.sensors` slices when `self.sensors` is empty instead of silently returning `None`.
+- **`ReadingStatus::is_error()` Single Source of Truth ([src/types/sensor.rs](src/types/sensor.rs), [src/types/hardware.rs](src/types/hardware.rs))**: Added `const fn is_error()` (`IoFault | QueryFailed | InitializationFailed`) and wired `has_sensor_errors()` to use it.
+- **`is_degraded()` Semantic Note**: Compared to `v0.5.0`, `is_degraded()` now returns `!providers_ok() || has_sensor_errors()`. Callers wanting the `v0.5.0` provider-only check should call `!snapshot.providers_ok()`.
+- **Documentation & Validation Alignment ([src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs), [src/types/hardware.rs](src/types/hardware.rs), [README.md](README.md), [README.es.md](README.es.md))**: Fixed `MonitorState::Waiting` doc comment (no host working-set trim), copied the `EmptyWorkingSet` host-process `# Warning` onto `SharedMonitor::trim_memory()`, updated Prometheus `# HELP chl_snapshot_degraded`, added `try_with_providers()` for validated custom-provider construction without breaking `0.5.x` `with_providers()`, and added an explicit Windows vs Linux Parity table.
+
+## [0.5.1-beta.1] — Stabilization, Initialization Isolation & Validation (`beta` branch)
+
+### Fixed & Hardened
+- **Decoupled Host `EmptyWorkingSet` from `MonitorState` Transitions ([src/monitor.rs](src/monitor.rs), [docs/LIFECYCLE_AND_MODES.md](docs/LIFECYCLE_AND_MODES.md))**: `MonitorState::Waiting` and `MonitorState::Inactive` now clear CHL's internal caches (`clear_caches()`) without calling `EmptyWorkingSet` across the entire host process, eliminating involuntary page-fault micro-stutters. `trim_memory()` remains available as an explicit manual helper with a prominent host-process warning.
+- **Partial Failure Isolation During Windows Initialization ([src/providers/windows/mod.rs](src/providers/windows/mod.rs))**: If CPU or GPU initialization fails in `create_provider_set()` (e.g., headless environments without DXGI), CHL now substitutes a degraded fallback provider (`FailingCpuProvider` / `FailingGpuProvider`) instead of failing `HardwareMonitor::new()` globally.
+- **Granular Health & Degradation Predicates ([src/types/hardware.rs](src/types/hardware.rs))**: Added `HardwareSnapshot::providers_ok()` and `HardwareSnapshot::has_sensor_errors()` (inspecting per-category sensors even with `flatten_sensors = false`), and updated `HardwareSnapshot::is_degraded()` to report `!providers_ok() || has_sensor_errors()` so individual `IoFault`/`QueryFailed` sensors are never hidden.
+- **`AlertThresholds` Validation ([src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs))**: Added `AlertThresholds::validate()` rejecting inconsistent thresholds (`warn > critical`, `nvme_wear_warn_percent > 100`) up front in `HardwareMonitor::with_config()`.
+- **Clarified Crate Front-Page Docs ([src/lib.rs](src/lib.rs))**: Distinguished pure user-mode defaults (`default = []`) from the opt-in `experimental-pawnio` feature on docs.rs.
+
 ## [0.5.0] — Pure User-Mode `stable` Release (`stable` branch)
 
 Promotes the full `0.5.0-beta.1`..`0.5.0-beta.8` cycle cleanly to `stable` with `default = []` (pure user-mode Windows 10/11 & Linux, zero kernel drivers or PawnIO active by default):

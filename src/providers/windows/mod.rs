@@ -16,13 +16,36 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
 use crate::config::MonitorConfig;
 use crate::error::ChlError;
-use crate::providers::ProviderSet;
+use crate::providers::{CpuProvider, GpuProvider, ProviderSet};
+use crate::types::{CpuSnapshot, GpuProcessMemory, GpuSnapshot};
+
+struct FailingCpuProvider(String);
+
+impl CpuProvider for FailingCpuProvider {
+    fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+        Err(ChlError::InitializationFailed(self.0.clone()))
+    }
+}
+
+struct FailingGpuProvider(String);
+
+impl GpuProvider for FailingGpuProvider {
+    fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
+        Err(ChlError::InitializationFailed(self.0.clone()))
+    }
+
+    fn read_gpu_processes(&mut self) -> Vec<GpuProcessMemory> {
+        Vec::new()
+    }
+}
 
 /// Creates the Windows [`ProviderSet`] for [`crate::HardwareMonitor`].
 ///
 /// Parallelizes the independent CPU and GPU initialization paths via `std::thread::scope`
 /// so cold startup / waking from `MonitorState::Inactive` finishes faster with zero
-/// persistent threads or extra RAM.
+/// persistent threads or extra RAM. If CPU or GPU initialization fails (e.g. headless VM
+/// without DXGI), a degraded fallback provider isolates the error so RAM, storage, network,
+/// and system telemetry still succeed.
 pub fn create_provider_set(config: &MonitorConfig) -> Result<ProviderSet, ChlError> {
     std::thread::scope(|s| {
         let cpu_handle = s.spawn(|| cpu::WindowsCpuProvider::new(config));
@@ -48,17 +71,21 @@ pub fn create_provider_set(config: &MonitorConfig) -> Result<ProviderSet, ChlErr
             config.enable_thermal_probe,
         ));
 
-        let cpu = cpu_handle
-            .join()
-            .map_err(|_| ChlError::InitializationFailed("CPU init thread panicked".into()))??;
-        let gpu = gpu_handle
-            .join()
-            .map_err(|_| ChlError::InitializationFailed("GPU init thread panicked".into()))??;
+        let cpu: Box<dyn CpuProvider> = match cpu_handle.join() {
+            Ok(Ok(p)) => Box::new(p),
+            Ok(Err(e)) => Box::new(FailingCpuProvider(e.to_string())),
+            Err(_) => Box::new(FailingCpuProvider("CPU init thread panicked".to_owned())),
+        };
+        let gpu: Box<dyn GpuProvider> = match gpu_handle.join() {
+            Ok(Ok(p)) => Box::new(p),
+            Ok(Err(e)) => Box::new(FailingGpuProvider(e.to_string())),
+            Err(_) => Box::new(FailingGpuProvider("GPU init thread panicked".to_owned())),
+        };
 
         Ok(ProviderSet {
-            cpu: Box::new(cpu),
+            cpu,
             memory,
-            gpu: Box::new(gpu),
+            gpu,
             storage,
             network,
             system,

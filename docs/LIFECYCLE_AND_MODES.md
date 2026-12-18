@@ -8,8 +8,8 @@ CHL (`v0.5.0-beta.5+`) supports three explicit operating modes via [`MonitorStat
 
 | Mode | Providers & OS Handles | Snapshot Caches | Working Set (RAM) | First-Query Latency | When to Use |
 |---|---|---|---|---|---|
-| **`MonitorState::Inactive`** | **Dropped (`None`)** — `0` new CHL OS handles (`20.3 µs` init) | Cleared (`None`) + `EmptyWorkingSet` | **Near `0 B` overhead** (`+0.01 MiB` private, `0.08 MiB` WS after `set_state`) | **Cold-init + 1st full read (~1.87 s; `932 ms` cold `new()`, `10.4 ms` `low_memory_profile()`)** on wake | CHL is compiled/instantiated in your app as a standby feature, might be unused, or is paused long-term. |
-| **`MonitorState::Waiting`** | **Initialized & Armed (`Some`)** — PDH/DXGI/vendor handles kept ready | Cleared (`None`) + `EmptyWorkingSet` | **`0.08 MiB` WS** (cold pages trimmed) | **Warm (`6.51 ms` measured full `read_all()`)** — zero cold-init stall | Your app knows a hardware request *will* arrive soon, doesn't know *when*, and wants instant response without keeping stale snapshot caches. |
+| **`MonitorState::Inactive`** | **Dropped (`None`)** — `0` new CHL OS handles (`20.3 µs` init) | Cleared (`None`) | **Near `0 B` CHL overhead** | **Cold-init + 1st full read (~1.87 s; `932 ms` cold `new()`, `10.4 ms` `low_memory_profile()`)** on wake | CHL is compiled/instantiated in your app as a standby feature, might be unused, or is paused long-term. |
+| **`MonitorState::Waiting`** | **Initialized & Armed (`Some`)** — PDH/DXGI/vendor handles kept ready | Cleared (`None`) | Low CHL footprint (no process-wide `EmptyWorkingSet`) | **Warm (`6.51 ms` measured full `read_all()`)** — zero cold-init stall | Your app knows a hardware request *will* arrive soon, doesn't know *when*, and wants instant response without keeping stale snapshot caches. |
 | **`MonitorState::Active`** *(default)* | **Initialized & Running** | Active TTL / micro-caches | Active (~4–6 MiB WS, shared zero-clone `Arc`) | **Sub-microsecond cached (`~0.1–0.5 µs`)** / fast fresh poll | Continuous dashboard, overlay, tray graph, or PowerMonitor live loop. |
 
 ---
@@ -20,7 +20,7 @@ If a monitor is currently in **`MonitorState::Inactive`** and your code calls a 
 
 1. **CHL will NOT fail or crash** — it automatically performs an on-demand transition (`Inactive` → `Active`), initializing Windows/Linux OS providers transparently and fulfilling the request.
 2. **However, that wake-up request WILL take longer** (measured **1,870.85 ms** on Windows for first cold `Inactive -> Active` + full `read_all()`, where `Cold HardwareMonitor::new()` takes **932.39 ms** — or **10.40 ms** with `low_memory_profile()` — vs **6.51 ms** when waking from `Waiting` or **sub-microsecond** on cached `Active` reads). Subsequent calls remain fast in `Active`.
-3. Once finished with a burst of telemetry, you can put the monitor back to sleep (`set_state(MonitorState::Inactive)`) to return its handle/memory footprint back toward `0 B`, or drop it into `Waiting` (`set_state(MonitorState::Waiting)`) to stay armed without keeping cached snapshots around.
+3. Once finished with a burst of telemetry, you can put the monitor back to sleep (`set_state(MonitorState::Inactive)`) to drop native providers/handles, or put it into `Waiting` (`set_state(MonitorState::Waiting)`) to stay armed without cached snapshots. *(Note: `EmptyWorkingSet` is no longer called automatically on transitions to avoid page-fault stutters in the host process; call `monitor.trim_memory()` manually only in idle background tray tools.)*
 
 ---
 

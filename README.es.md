@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.5.1-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.5.0` (rama `stable`, `default = []` user-mode puro) | **Rama Beta:** `beta` (`0.5.0-beta.8` promovida) | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.5.1` (rama `stable`, `default = []` user-mode puro) | **Rama Beta:** `beta` (`v0.5.1-beta.2` promovida) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -19,8 +19,8 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
-| **Estable** | `stable` | `0.5.0` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = []`, cero drivers kernel ni PawnIO activo por defecto): modos `MonitorState::{Inactive, Waiting, Active}`, `SharedMonitor`, `read_selected`, `CategoryCacheTtls`, PDH diferido, `trim_memory()` + `low_memory_profile()`, `QuickSummary`, atajos de 1 línea, `to_prometheus()`, `is_ok()`/`is_degraded()` sin mentiras, `ReadingStatus::IoFault`, `AlertThresholds`, circuit breaker, `prelude`, promediado `Exact2`, AMD ADL2 + NVIDIA NVML y docs `docs.rs` Windows+Linux. |
-| **Beta / Desarrollo** | `beta` | `0.5.0` | Paridad con `v0.5.0` (`0.5.0-beta.1`..`beta.8` validado y base para próximo ciclo `beta`). |
+| **Estable** | `stable` | `0.5.1` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = []`, cero drivers kernel ni PawnIO activo por defecto): estabilización desacoplando `EmptyWorkingSet` de `MonitorState`, aislamiento de init CPU/GPU Windows, `providers_ok()`/`has_sensor_errors()`/`ReadingStatus::is_error()`, `sensor(id)` sin flattening, `AlertThresholds::validate()`, `try_with_providers()`, circuit breakers persistentes, `QuickSummary`, `to_prometheus()`, `prelude` y tabla de paridad Windows/Linux. |
+| **Beta / Desarrollo** | `beta` | `0.5.1` | Promovida `v0.5.1-beta.1`..`beta.2` a `stable`; base para `v0.6.0-beta.1`. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust
@@ -114,7 +114,7 @@ También podés consultar subsistemas por separado, métricas internas, percenti
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capacidades (`v0.5.0`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capacidades (`v0.5.1`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Dominio | Métricas soportadas | Interfaces utilizadas |
 |---|---|---|
@@ -125,6 +125,17 @@ También podés consultar subsistemas por separado, métricas internas, percenti
 | **Red** | Alias de interfaz no-loopback, descripción, estado del enlace, velocidad negociada Tx/Rx (bps), contadores de bytes/paquetes RX/TX, errores, velocidad de descarga/subida B/s y totales (desactivable con `MonitorConfig::with_network(false)`) | IP Helper API (`GetIfTable2`, `GetIfEntry2`, `FreeMibTable`) |
 | **Sistema y Alertas** | Nombre del SO, versión, build/UBR, arquitectura, hostname, uptime, identidad SMBIOS BIOS/System/Baseboard, estado de batería (`GetSystemPowerStatus`), cantidad y ranking de procesos bajo demanda, y alertas `HardwareAlert` clasificadas por evidencia (`AlertEvidence`: `Confirmed`, `StrongIndicator`, `PossibleCause`, `InsufficientEvidence`) | Registro, `GetNativeSystemInfo`, `GetTickCount64`, `GetSystemFirmwareTable(RSMB)`, `GetSystemPowerStatus`, `GetPerformanceInfo`, `CreateToolhelp32Snapshot`, `GetProcessMemoryInfo` |
 | **Térmico** | Zonas térmicas ACPI del firmware (placa/OEM, nunca temperatura del CPU) | PDH `\Thermal Zone Information(*)\Temperature` |
+
+## Paridad Windows vs Linux
+
+| Capacidad | Windows 10/11 | Linux |
+|---|---|---|
+| Uso y topología de CPU | Win32 + PDH | `/proc/stat`, `/proc/cpuinfo` |
+| Temp / potencia CPU | Opcional `experimental-pawnio` (Admin) | `hwmon` (temp); potencia pendiente `powercap`/RAPL |
+| RAM / pools de kernel | `GlobalMemoryStatusEx` + `GetPerformanceInfo` | `/proc/meminfo` (sin pools Win32) |
+| GPU VRAM / engines / vendor | DXGI + WDDM PDH + AMD ADL2 + NVIDIA NVML | DRM + `hwmon` (mejor en `amdgpu`; NVIDIA/Intel limitado) |
+| Almacenamiento / SMART | PDH + IOCTL + NVMe Health Log | `/proc/diskstats` + temp `hwmon` (sin wear NVMe aún) |
+| Red | IP Helper (`GetIfTable2` / `GetIfEntry2`) | `/proc/net/dev` + `/sys/class/net` |
 
 ## Limitaciones por Diseño (Fase 1 / User-Mode)
 

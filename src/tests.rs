@@ -2264,3 +2264,163 @@ fn prometheus_export_renders_available_metrics_and_omits_missing() {
     assert!(snap_prom.contains("chl_provider_ok{category=\"cpu\"} 1"));
     assert!(!snap_prom.contains("chl_memory_utilization_percent"));
 }
+
+#[test]
+fn snapshot_granularity_distinguishes_providers_ok_from_sensor_errors() {
+    struct SensorIoFaultStorage;
+    impl StorageProvider for SensorIoFaultStorage {
+        fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+            Ok(StorageSnapshot {
+                physical_disks: Vec::new(),
+                volumes: Vec::new(),
+                sensors: vec![SensorReading::io_fault(
+                    "storage.disk.0.temperature",
+                    "Disk 0 Temp",
+                    HardwareCategory::Storage,
+                    SensorUnit::Celsius,
+                    DataSource::StorageIoctl,
+                    "CRC fault",
+                )],
+            })
+        }
+    }
+
+    let mut mon = HardwareMonitor::with_providers(
+        MonitorConfig::new()
+            .with_flatten_sensors(false)
+            .with_category_cache_ttl(None),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(SensorIoFaultStorage),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let snap = mon.read_all_shared().expect("read ok");
+    assert!(snap.sensors.is_empty());
+    // Provider itself returned Ok, but an individual sensor had IoFault!
+    assert!(snap.providers_ok());
+    assert!(snap.has_sensor_errors());
+    assert!(snap.is_degraded());
+}
+
+#[test]
+fn alert_thresholds_validate_rejects_inconsistent_bounds() {
+    use crate::AlertThresholds;
+
+    assert!(AlertThresholds::default().validate().is_ok());
+    assert!(
+        AlertThresholds::new()
+            .with_disk_temp_celsius(85, 65)
+            .validate()
+            .is_err()
+    );
+    assert!(
+        AlertThresholds::new()
+            .with_nonpaged_pool_gib(6, 2)
+            .validate()
+            .is_err()
+    );
+    assert!(
+        AlertThresholds::new()
+            .with_nvme_wear_percent(101)
+            .validate()
+            .is_err()
+    );
+
+    let bad_cfg = MonitorConfig::new()
+        .with_alert_thresholds(AlertThresholds::new().with_disk_temp_celsius(85, 65));
+    let res = HardwareMonitor::with_config(bad_cfg);
+    assert!(matches!(res, Err(ChlError::InvalidConfig(_))));
+
+    let bad_try_providers = MonitorConfig::new()
+        .with_alert_thresholds(AlertThresholds::new().with_nvme_wear_percent(120));
+    let try_res = HardwareMonitor::try_with_providers(
+        bad_try_providers,
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    assert!(matches!(try_res, Err(ChlError::InvalidConfig(_))));
+}
+
+#[test]
+fn clear_caches_and_waiting_preserve_open_circuit_breaker_and_sensor_lookup_works_unflattened() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::MonitorState;
+
+    assert!(ReadingStatus::IoFault("crc".into()).is_error());
+    assert!(ReadingStatus::QueryFailed("err".into()).is_error());
+    assert!(ReadingStatus::InitializationFailed("init".into()).is_error());
+    assert!(!ReadingStatus::Ok.is_error());
+    assert!(!ReadingStatus::Unavailable.is_error());
+    assert!(!ReadingStatus::Unsupported.is_error());
+    assert!(!ReadingStatus::AccessDenied.is_error());
+    assert!(!ReadingStatus::HardwareNotSupported.is_error());
+
+    struct CountingFailStorage(Arc<AtomicUsize>);
+    impl StorageProvider for CountingFailStorage {
+        fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(ChlError::ProviderFailed {
+                provider: "storage",
+                message: "boom".into(),
+            })
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut mon = HardwareMonitor::with_providers(
+        MonitorConfig::new()
+            .with_flatten_sensors(false)
+            .with_category_cache_ttl(None)
+            .with_provider_failure_backoff(Some(Duration::from_secs(60))),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(CountingMemoryProvider {
+                calls: Rc::new(Cell::new(0)),
+            }),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(CountingFailStorage(Arc::clone(&calls))),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    // Trip storage breaker (3 failures).
+    for _ in 0..3 {
+        assert!(!mon.storage().is_ok());
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+
+    // Switching to Waiting clears caches without resetting the open breaker.
+    mon.set_state(MonitorState::Waiting)
+        .expect("Waiting transition ok");
+    assert!(!mon.storage().is_ok());
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+
+    // HardwareSnapshot::sensor() still finds category sensors when flatten_sensors == false.
+    let snap = mon.read_all_shared().expect("read ok");
+    assert!(snap.sensors.is_empty());
+    assert!(snap.sensor("gpu.0.temperature").is_some());
+    assert!(snap.sensor("thermal.acpi.zone").is_some());
+    assert!(snap.sensor("storage.provider.status").is_some());
+    assert!(snap.sensor("does.not.exist").is_none());
+}

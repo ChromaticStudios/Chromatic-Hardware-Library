@@ -267,6 +267,17 @@ impl ReadingStatus {
     pub const fn is_ok(&self) -> bool {
         matches!(self, Self::Ok)
     }
+
+    /// Returns `true` when the reading represents an operational failure
+    /// (`IoFault`, `QueryFailed`, or `InitializationFailed`), excluding expected
+    /// unavailability/permission states (`Unavailable`, `Unsupported`, `AccessDenied`, `HardwareNotSupported`).
+    #[must_use]
+    pub const fn is_error(&self) -> bool {
+        matches!(
+            self,
+            Self::IoFault(_) | Self::QueryFailed(_) | Self::InitializationFailed(_)
+        )
+    }
 }
 
 impl fmt::Display for ReadingStatus {

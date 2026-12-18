@@ -35,8 +35,8 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 
 ## Branches & Versions
 
-- **`stable` (`v0.5.0`)**: Pure user-mode Windows 10/11 & native Linux (`/proc`, `/sys`, `hwmon`, `/sys/class/drm`, `/sys/class/net`, `/sys/class/power_supply`) monitoring (`default = []` keeps `0` custom drivers and `0` PawnIO active by default), `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `QuickSummary`, 1-liner accessors, `to_prometheus()` zero-dep export, `prelude`, honest failure status (`is_ok()`, `is_degraded()`, `Option` memory helpers), typed `ReadingStatus::IoFault`, configurable `AlertThresholds`, per-provider circuit breaker (`provider_failure_backoff`), lazy PDH init + `trim_memory()` + `low_memory_profile()`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, `ThermalSamplingMode::Exact2`, AMD ADL2 + NVIDIA NVML, `[package.metadata.docs.rs]` Windows+Linux docs, and `examples/{dump_hardware,endurance_stress}.rs`.
-- **`beta` (`v0.5.0`)**: Promoted `0.5.0-beta.1`..`0.5.0-beta.8` to `stable` and serves as the base for upcoming development.
+- **`stable` (`v0.5.1`)**: Pure user-mode Windows 10/11 & native Linux monitoring (`default = []`, zero drivers or PawnIO active by default) — includes all `v0.5.0` features plus `v0.5.1` stabilization (`EmptyWorkingSet` decoupled from `MonitorState`, CPU/GPU init isolation, `providers_ok()`/`has_sensor_errors()`/`ReadingStatus::is_error()`, `sensor(id)` fallback, `AlertThresholds::validate()`, `try_with_providers()`, and circuit breaker persistence).
+- **`beta` (`v0.5.1`)**: Promoted `v0.5.1-beta.1`..`beta.2` to `stable`; base for `v0.6.0-beta.1`.
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---
