@@ -2,7 +2,7 @@
 
 CHL implements native Linux telemetry using documented Linux kernel user-space pseudo-filesystems (`/proc`, `/sys`, `hwmon`, `DRM`) without external executables, C/C++ build scripts, or custom kernel modules.
 
-> **Verification status:** All Linux parsers (`parse_proc_stat`, `parse_proc_cpuinfo`, `parse_proc_meminfo`, `parse_proc_diskstats`, `parse_proc_net_dev`, `parse_os_release`, `parse_hwmon_millidegrees`, `parse_battery_info`) and graceful missing-path fallbacks are compiled, clippy-linted, and unit-tested on Windows. **Physical Linux hardware validation is still pending** and should be run on a real Linux host (`cargo test`) before promoting Linux support to `stable`.
+> **Verification status:** All Linux parsers (including `powercap` RAPL discovery, subzone filtering, multi-socket rules, suspend guards, and `hwmon` priority) are unit-tested with tempdir fixtures. Verified live on virtualized Linux via **GitHub Codespaces** (`Ubuntu 24.04.5 LTS`, kernel `6.8.0-1073-azure`, `rustc 1.100.1`, AMD EPYC 9V74 VM: `42/42` unit, `2/2` `linux_integration`, `6/6` `shared_monitor_concurrency`, `7/7` doctests, and `dump_hardware` reporting clean `Unavailable`/`Unsupported` fallbacks for absent virtual sensors). **Physical bare-metal Linux validation** of live `powercap` RAPL and `hwmon` (`coretemp`/`k10temp`) is still pending.
 
 ---
 

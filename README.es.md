@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.5.1-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.6.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -114,7 +114,7 @@ También podés consultar subsistemas por separado, métricas internas, percenti
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capacidades (`v0.5.1`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capacidades (`v0.6.0`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Dominio | Métricas soportadas | Interfaces utilizadas |
 |---|---|---|
@@ -137,7 +137,11 @@ También podés consultar subsistemas por separado, métricas internas, percenti
 | Almacenamiento / SMART | PDH + IOCTL + NVMe Health Log | `/proc/diskstats` + temp `hwmon` (sin wear NVMe aún) |
 | Red | IP Helper (`GetIfTable2` / `GetIfEntry2`) | `/proc/net/dev` + `/sys/class/net` |
 
-## Limitaciones por Diseño (Fase 1 / User-Mode)
+## Cambios incompatibles (`0.5.1` → `0.6.0`)
+
+Los snapshots por categoría (`CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, `NvmeHealthInfo`) y `QuickSummary` ahora son `#[non_exhaustive]` e implementan `Default`. Reemplazá literales de struct por `Default::default()` + asignación de campos (los structs secundarios `GpuAdapterInfo`, `PhysicalDiskInfo`, `LogicalVolumeInfo`, `NetworkInterfaceInfo` y `HardwareAlert` siguen exhaustivos en `v0.6.0`).
+
+## Limitaciones por Diseño y Alcance Actual
 
 CHL **nunca inventa valores** y **no instala drivers de kernel ni accede directamente a MSRs o puertos I/O**. Como Windows 10/11 no ofrece una API user-mode universal para chips Super-I/O o sensores propietarios de placas madre:
 
@@ -145,7 +149,11 @@ CHL **nunca inventa valores** y **no instala drivers de kernel ni accede directa
 - **Alcance de VRAM en GPU**: el uso global de VRAM/compartida proviene de contadores PDH WDDM; DXGI `QueryVideoMemoryInfo` mide únicamente el proceso actual y se expone por separado.
 - **Temperaturas de CPU** se informan explícitamente como `ReadingStatus::Unsupported` en compilaciones user-mode estándar (`stable` y `beta` por defecto). Con `--features experimental-pawnio` en `beta` o `CHL-PIO` y elevación de administrador más módulos firmados (`IntelMSR.bin` / `AMDFamily17.bin`), se leen temperaturas de paquete y potencia RAPL; sin permisos devuelve `ReadingStatus::AccessDenied` y sin módulo/DLL devuelve `ReadingStatus::Unavailable`.
 - **Telemetría de GPU por fabricante (Fase 2)** usa `atiadlxx.dll` ya instalado (AMD, verificado en hardware real con Radeon RX 570 8GB) o `nvml.dll` (NVIDIA, implementado y probado con mocks; **aún sin validar en GPU NVIDIA física**). Si falta la DLL se reporta `ReadingStatus::Unavailable` sin afectar el resto de sensores.
-- **Alcance de hardware validado**: verificado físicamente en Windows 11 Pro (`x86_64`) con Intel Core i5-12600KF, 16 GiB DDR4, AMD Radeon RX 570 8GB, discos SATA/NVMe/USB y ACPI `\_TZ.TZ00`.
+- **Alcance de hardware validado**:
+  - **Windows (físico):** Windows 11 Pro (`x86_64`), Intel Core i5-12600KF, 16 GiB DDR4, AMD Radeon RX 570 8GB, discos SATA/NVMe/USB y ACPI `\_TZ.TZ00`.
+  - **Linux (virtualizado — GitHub Codespaces):** Verificado en Ubuntu 24.04.5 LTS (`6.8.0-1073-azure`, `rustc 1.100.1`, VM AMD EPYC 9V74): `42/42` unit, `2/2` `linux_integration`, `6/6` `shared_monitor_concurrency` y `7/7` doctests OK, con `dump_hardware` informando limpiamente `Unavailable`/`Unsupported` en sensores virtuales ausentes. *(Detalle menor conocido: la GPU virtual Hyper-V `0x1414:0x0006` actualmente informa `is_software: false`.)*
+  - **Linux `powercap` RAPL y bare-metal:** Muchas distros restringen `energy_uj` a `0400 root:root` (CVE-2020-8694), por lo que sin privilegios/reglas udev reporta `ReadingStatus::AccessDenied`. La validación en hardware Linux físico real para RAPL y `hwmon` (`coretemp`/`k10temp`) sigue pendiente.
+  - Otras combinaciones de hardware deben tratarse como listas para pruebas de integración.
 - **Zonas térmicas ACPI** reflejan zonas térmicas del firmware/OEM (a menudo ausentes o estáticas en escritorio), nunca el paquete del CPU.
 - **SMART de almacenamiento** consulta `IOCTL_STORAGE_PREDICT_FAILURE` y `StorageDeviceTemperatureProperty` de forma independiente; controladores sin soporte reportan `AccessDenied` o `HardwareNotSupported`.
 - **Contadores de tasa** (% de uso de CPU o GPU Engine) devuelven `ReadingStatus::Unavailable` en el primer muestreo previo al delta.
@@ -171,7 +179,8 @@ CHL **nunca inventa valores** y **no instala drivers de kernel ni accede directa
 2. **Fase 2 (`v0.2.0`, Cerrada)**: Telemetría de solo lectura vía DLLs ya instaladas de AMD (ADL2/ADLX) y NVIDIA (NVML).
 3. **Fase 3 (`v0.3.0` / `v0.3.1`, Cerrada)**: Motor de rendimiento (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), `NetworkSnapshot`, NVMe Health Log + IOPS/latencia/cola de disco, `HardwareAlert`s con evidencia, desglose RAMMap de kernel, batería y `RingBuffer`/`MetricHistory`.
 4. **Fase 4 (`stable` v0.4.0, Cerrada)**: Providers nativos para Linux, optimizaciones `GetIfEntry2` + ADL2/GPU PDH, exportación de historial, SemVer `#[non_exhaustive]` y CI multiplataforma (`windows-latest` + `ubuntu-latest`), publicado en crates.io.
-5. **Fase 5 (`stable` v0.5.0, Actual)**: Modos `MonitorState::{Inactive, Waiting, Active}`, `QuickSummary`, atajos de 1 línea, exportación `to_prometheus()` sin dependencias, `prelude`, estado de error honesto (`is_ok()`, `is_degraded()`, memoria en `Option`), `ReadingStatus::IoFault` tipado, `AlertThresholds`, circuit breaker, hardening de PawnIO, `Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, PDH diferido + `trim_memory()` + `low_memory_profile()`, `Exact2`, specs extendidas de GPU, `docs.rs` Windows+Linux, `README.es.md`, carpeta `docs/` organizada y ejemplos `dump_hardware` + `endurance_stress`.
+5. **Fase 5 (`stable` v0.5.0 / v0.5.1, Cerrada)**: Modos `MonitorState::{Inactive, Waiting, Active}`, `QuickSummary`, atajos de 1 línea, exportación `to_prometheus()` sin dependencias, `prelude`, estado honesto (`is_ok()`, `is_degraded()`, `providers_ok()`, `has_sensor_errors()`, `ReadingStatus::is_error()`, memoria en `Option`), `ReadingStatus::IoFault` tipado, `AlertThresholds::validate()`, persistencia de circuit breaker, `EmptyWorkingSet` desacoplado de `MonitorState`, aislamiento de init CPU/GPU en Windows, `try_with_providers()`, hardening de PawnIO, `Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, PDH diferido + `trim_memory()` + `low_memory_profile()`, `Exact2`, specs extendidas de GPU, `docs.rs` Windows+Linux, `README.es.md`, carpeta `docs/` organizada y ejemplos `dump_hardware` + `endurance_stress`.
+6. **Fase 6 (`stable` v0.6.0, Actual)**: `SharedMonitor::latest_snapshot()` no bloqueante con orden estricto `inner` → `latest_snapshot`, double-checked locking, guarda exacta de `cache_misses` para polls parciales (`smart_defaults()` / `BreakerOpen`), `fast_path_hits` integrado en `metrics()`, higiene de `PollOutcome::BreakerOpen`, mapeo `InitializationFailed`, `#[non_exhaustive]` + `Default` en snapshots y `QuickSummary`, Linux `powercap` RAPL endurecido (multi-socket, guarda suspend, `AccessDenied`, `enabled` en raíz) + prioridad `hwmon`, y verificado en Linux vía GitHub Codespaces (`Ubuntu 24.04.5 LTS`, `6.8.0-1073-azure`).
 
 ## Licencia
 
