@@ -2,6 +2,77 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.0] — Non-Blocking `SharedMonitor`, `#[non_exhaustive]` Snapshots & Hardened Linux RAPL (`stable` branch)
+
+Consolidates `v0.6.0-beta.1`..`v0.6.0-beta.4` cleanly into `stable` (`default = []` pure user-mode, zero kernel drivers or PawnIO active by default). Unanimously approved (`GO`, zero `CRITICAL`/`HIGH` findings) by **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** audits on `2458b7d`.
+
+### Added & Hardened
+- **Non-Blocking `SharedMonitor` Engine**: `RwLock` fast path + `SharedMonitor::latest_snapshot()`, strict `inner` → `latest_snapshot` lock ordering, double-checked locking coalescing concurrent bursts without double clones or `Fresh` → `Cached` degradation, `Duration::ZERO` guard, `fast_path_hits: AtomicU64` merged into `SharedMonitor::metrics()`, eviction drops outside `RwLockWriteGuard`, and `smart_defaults()` / `BreakerOpen` partial-poll publication fix.
+- **Circuit Breaker & Error Hygiene**: `PollOutcome::{Ok, Failed, BreakerOpen}` avoids fake `0 µs` latency samples, avoids extending error caches past `open_until`, and keeps live sibling categories `Fresh`. `ChlError::InitializationFailed` now maps to `SensorReading::initialization_failed(...)`.
+- **`#[non_exhaustive]` + `Default` Ergonomics**: Marked `CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, `NvmeHealthInfo`, and `QuickSummary` as `#[non_exhaustive]` with `Default` implementations so external crates can construct custom `*Provider` impls and mocks cleanly. (Secondary structs `GpuAdapterInfo`, `PhysicalDiskInfo`, `LogicalVolumeInfo`, `NetworkInterfaceInfo`, and `HardwareAlert` intentionally remain exhaustive in `v0.6.0` to avoid extra breaking churn.)
+- **Hardened Linux `powercap` RAPL & `hwmon`**: Multi-socket package discovery (`intel-rapl`, `intel-rapl-mmio`, `root/enabled`, `enabled=0`, subzone/`psys` filtering), `PermissionDenied` preserved as `ReadingStatus::AccessDenied`, non-`PermissionDenied` I/O errors surfaced as `ReadingStatus::QueryFailed`, `SystemTime` S3/s2idle suspend guard, dynamic single-wrap elapsed ceiling (`>= 1 kJ`), single rounding with `Some(0.0)` suppression, no partial single-socket sums, and prioritized `coretemp`/`k10temp`/`zenpower` over `acpitz` in `hwmon`.
+
+### Breaking Changes
+- **Migrating from `0.5.1` → `0.6.0`**: Category snapshots (`CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, `NvmeHealthInfo`) and `QuickSummary` are now `#[non_exhaustive]`. Replace struct literals with `Default::default()` + field assignment.
+
+### Known Validation Note
+- All Linux parsers, RAPL discovery/suspend/multi-socket logic, and `hwmon` priority are unit-tested with tempdir fixtures and compiled in CI. Physical bare-metal Linux verification of live `powercap` RAPL and `hwmon` remains recommended.
+
+## [0.6.0-beta.4] — `SharedMonitor` Partial-Poll Publication Fix, `BreakerOpen` Freshness & RAPL Root Guard (`beta` branch)
+
+Fixes the regression and remaining findings identified in the **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** re-audits of `v0.6.0-beta.3` (`e7f6e08`).
+
+### Fixed
+- **`SharedMonitor::read_all()` Partial-Poll Publication Regression ([src/monitor.rs](src/monitor.rs))**: Replaced the `snap.freshness == DataFreshness::Cached` early-return with an exact `cache_misses` check around `inner.read_all_shared()`, so `smart_defaults()` / `low_memory_profile()` and mixed `category()` + `read_all()` calls continue advancing `latest_snapshot()` and keeping the `RwLock` fast path active.
+- **`BreakerOpen` Freshness Flag ([src/monitor.rs](src/monitor.rs))**: Returned `(snap, false)` instead of `(snap, !record_miss)` across all 7 `*_inner()` methods so an open circuit breaker no longer marks live sibling polls as `DataFreshness::Cached`.
+- **Linux RAPL Root Enable Check & Lockup Guard ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/linux/parsers.rs](src/providers/linux/parsers.rs))**: Extracted shared `rapl_max_safe_elapsed_secs()`, re-baselined `domain.prev` when `elapsed_mono > max_safe_elapsed` even if `curr_uj == prev_uj`, and checked `root/enabled != "0"` in `discover_rapl_domains_in()`.
+- **Regression Tests ([tests/shared_monitor_concurrency.rs](tests/shared_monitor_concurrency.rs))**: Added `shared_monitor_smart_defaults_advances_latest_snapshot_and_keeps_fast_path` and `shared_monitor_open_breaker_keeps_fresh_categories_updating`.
+- **Documentation Sync**: Updated residual `v0.6.0-beta.1` references in `README.md`, `README.es.md`, `docs/README.md`, and `docs/LINUX_SUPPORT.md`.
+
+## [0.6.0-beta.3] — Double-Checked `SharedMonitor`, RAPL Discovery/Suspend Fixes & `QuickSummary::default()` (`beta` branch)
+
+Fixes every verified finding from the **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** audits of `v0.6.0-beta.2` (`6ae5dbf`).
+
+### Fixed & Hardened
+- **`SharedMonitor` Double-Checked Locking, Zero-Duration Guard & Metrics Atomicity ([src/monitor.rs](src/monitor.rs))**:
+  - Re-checks `latest_snapshot` immediately after acquiring `self.lock()` (preserving lock order `inner` → `latest_snapshot`), eliminating double deep clones, redundant write locks, and `Fresh` → `Cached` degradation on concurrent bursts.
+  - Skips caching/cloning when `min_refresh_interval == Some(Duration::ZERO)`.
+  - Keeps `self.lock()` held while reading `fast_path_hits` (`Acquire`/`Release`), preventing torn reads against `reset_metrics()`.
+  - Drops evicted `PublishedSnapshot` values outside `RwLockWriteGuard`.
+- **Circuit Breaker & Error Mapping Hygiene ([src/monitor.rs](src/monitor.rs))**:
+  - Added `PollOutcome::{Ok, Failed, BreakerOpen}` so open circuit breakers no longer record fake `0 µs` misses/errors into latency percentiles or extend category caches past `open_until`.
+  - Mapped `ChlError::InitializationFailed` to `SensorReading::initialization_failed(...)` in `provider_error_reading()`.
+  - Replaced dead `empty_{cpu,memory,system}_snapshot()` helpers with `Default::default()`.
+- **Linux `powercap` RAPL & `hwmon` Fixes ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/linux/parsers.rs](src/providers/linux/parsers.rs))**:
+  - Fixed inverted `discover_rapl_domains_in()` filter (`!is_package`) and top-level `<driver>:<socket>` check (`matches(':').count() == 1`), removed blind `intel-rapl:0` fallback that ignored `enabled=0`/`name`, and removed nonexistent `amd-rapl` root.
+  - Added `SystemTime` wall-clock discontinuity check in `sample_rapl_watts()` to catch S3/s2idle suspend/resume when `CLOCK_MONOTONIC` freezes, plus dynamic single-wrap elapsed ceiling for small 32-bit counters and re-baselining on `> 2000 W` spikes.
+  - Stopped partial single-socket RAPL reads from returning as total package power, eliminated double rounding and post-rounding `Some(0.0)` emissions, and surfaced non-`PermissionDenied` I/O errors as `ReadingStatus::QueryFailed`.
+  - Sorted `/sys/class/hwmon` entries and prioritized `coretemp`/`k10temp`/`zenpower` ahead of `acpitz` in `read_cpu_package_temp_hwmon_in()`.
+- **`QuickSummary::default()` & Documentation Sync ([src/types/hardware.rs](src/types/hardware.rs), [src/sensors/cpu.rs](src/sensors/cpu.rs), [README.md](README.md), [README.es.md](README.es.md), [docs/README.md](docs/README.md), [docs/LINUX_SUPPORT.md](docs/LINUX_SUPPORT.md))**:
+  - Derived `Default` on `#[non_exhaustive]` `QuickSummary`, removed orphan doc comment above `NetworkInterfaceInfo`, corrected `README.es.md` (`Waiting` no longer calls `EmptyWorkingSet`), and synced `0.6.0-beta.3` + Linux RAPL documentation.
+- **Tests ([tests/shared_monitor_concurrency.rs](tests/shared_monitor_concurrency.rs), [src/tests.rs](src/tests.rs))**:
+  - Added delayed-provider 8-thread `Barrier` coalescing test verifying single live poll, `Arc::ptr_eq`, `Fresh` retention on `latest_snapshot()`, and fast-path metrics consistency.
+  - Added tempdir unit tests covering `hwmon` priority, RAPL subzone/`psys`/disabled filtering, multi-socket partial failure, rounded-zero suppression, and suspend/resume discontinuity.
+
+## [0.6.0-beta.2] — `SharedMonitor` Lock Ordering, `Default` for `#[non_exhaustive]` & Hardened Linux RAPL (`beta` branch)
+
+### Fixed & Hardened
+- **`SharedMonitor` Lock-Order & Publication Race ([src/monitor.rs](src/monitor.rs))**: Enforced a single strict lock order (`inner` → `latest_snapshot`) across `read_all()`, `set_state()`, and `trim_memory()`. Eliminated stale-snapshot resurrection after `Inactive`/`Waiting`/`trim_memory()`, prevented out-of-order snapshot overwrites, and stopped internal cache hits from extending `captured_at`.
+- **`SharedMonitor` Fast-Path Observability & Poisoning Recovery ([src/monitor.rs](src/monitor.rs))**: Added `fast_path_hits: AtomicU64` merged into `SharedMonitor::metrics()` (and cleared by `reset_metrics()`), skipped cloning `cached` snapshots when `min_refresh_interval` is `None`, and unified `read_latest()`/`write_latest()` poisoning recovery helpers.
+- **`Default` Implementations for `#[non_exhaustive]` Snapshots ([src/types/hardware.rs](src/types/hardware.rs))**: Implemented `Default` for `CpuInfo`, `CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `NvmeHealthInfo`, `DiskHealthInfo` (`ReadingStatus::Unavailable`), `StorageSnapshot`, `OsInfo`, `HardwareIdentity`, `BatteryInfo`, `SystemSnapshot`, and `ThermalSnapshot` so external crates can implement custom `*Provider` traits. Added cross-platform integration tests in [tests/shared_monitor_concurrency.rs](tests/shared_monitor_concurrency.rs).
+- **Linux `powercap` RAPL Hardening ([src/providers/linux/mod.rs](src/providers/linux/mod.rs), [src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/linux/parsers.rs](src/providers/linux/parsers.rs))**: Added multi-socket/multi-backend package domain discovery (`intel-rapl`, `intel-rapl-mmio`, `amd-rapl`), preserved `PermissionDenied` (`read_trimmed_checked`) as `ReadingStatus::AccessDenied` instead of `Unavailable`, retried `max_energy_range_uj` reads, guarded against `delta_uj == 0` (no fabricated `0.0 W`), fixed boundary wraparound (`max_range >= prev_uj`), and added a `3600s` suspend/resume discontinuity guard.
+- **Docstring Alignment ([src/monitor.rs](src/monitor.rs), [src/types/hardware.rs](src/types/hardware.rs))**: Updated CPU package temperature/power docstrings to reflect Linux `hwmon`/`powercap` RAPL alongside Windows `experimental-pawnio`.
+
+### Breaking Changes
+- **`#[non_exhaustive]` Snapshots (introduced in `0.6.0-beta.1`)**: External crates can no longer construct `CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, or `NvmeHealthInfo` using struct literals; use `Default::default()` and mutate fields instead.
+
+## [0.6.0-beta.1] — Non-Blocking `SharedMonitor`, `#[non_exhaustive]` Snapshots & Linux `powercap` RAPL (`beta` branch)
+
+### Added & Changed
+- **Non-Blocking Cached Reads on `SharedMonitor` ([src/monitor.rs](src/monitor.rs))**: Added an internal `RwLock<Option<(Instant, Arc<HardwareSnapshot>)>>` fast path plus `SharedMonitor::latest_snapshot()`. Cached `read_all()` hits within `min_refresh_interval` no longer contend on the polling `Mutex`, and high-FPS UI/overlay readers can inspect the latest snapshot without stalling behind slow OS/GPU polls.
+- **SemVer `#[non_exhaustive]` Snapshot Hardening ([src/types/hardware.rs](src/types/hardware.rs))**: Marked `CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, and `NvmeHealthInfo` as `#[non_exhaustive]` ahead of `v0.6.0` expansions.
+- **Linux `powercap` RAPL CPU Package Power ([src/providers/linux/parsers.rs](src/providers/linux/parsers.rs), [src/providers/linux/cpu.rs](src/providers/linux/cpu.rs))**: Added `parse_rapl_energy_uj()` and wraparound-aware `compute_rapl_power_watts()` reading `/sys/class/powercap/intel-rapl/intel-rapl:0/energy_uj` natively when readable (falling back to `Unavailable` when restricted by kernel permissions).
+
 ## [0.5.1] — Stabilization & Hardening Release (`stable` branch)
 
 Consolidates `v0.5.1-beta.1` and `v0.5.1-beta.2` into `stable` (`default = []` pure user-mode, zero API bloat):

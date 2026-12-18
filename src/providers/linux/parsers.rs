@@ -416,6 +416,63 @@ pub(crate) fn parse_hwmon_millidegrees(raw: &str) -> Option<f64> {
     ((-40.0..=150.0).contains(&celsius)).then_some(celsius)
 }
 
+/// Parses a Linux `powercap` RAPL `energy_uj` or `max_energy_range_uj` counter value (microjoules).
+#[must_use]
+pub(crate) fn parse_rapl_energy_uj(raw: &str) -> Option<u64> {
+    raw.trim().parse::<u64>().ok()
+}
+
+/// Returns the safe single-wrap elapsed ceiling in seconds for a RAPL energy counter.
+///
+/// For real hardware-scale counters (`>= 1 kJ`), caps elapsed time assuming up to `300 W`
+/// draw (at most `3600.0 s`) so 32-bit counters (~65 kJ) reject multi-wrap gaps instead of
+/// silently under-reporting power.
+#[must_use]
+pub(crate) fn rapl_max_safe_elapsed_secs(max_range_uj: Option<u64>) -> f64 {
+    match max_range_uj {
+        Some(max_range) if max_range >= 1_000_000_000 => {
+            ((max_range as f64) / 1_000_000.0 / 300.0).clamp(1.0, 3600.0)
+        }
+        _ => 3600.0,
+    }
+}
+
+/// Computes unrounded CPU package power draw in Watts from two Linux RAPL microjoule samples,
+/// handling counter wraparound cleanly when `max_range_uj` is available.
+///
+/// Returns `None` when:
+/// - `elapsed_secs` is non-positive, non-finite, or exceeds [`rapl_max_safe_elapsed_secs`].
+/// - `delta_uj == 0` (e.g., poll interval shorter than the firmware energy update window),
+///   avoiding fabricated `0.0 W` readings.
+/// - `curr_uj < prev_uj` without a valid `max_range_uj >= prev_uj`.
+/// - Resulting power is not finite or outside `(0.0, 2000.0]`.
+#[must_use]
+pub(crate) fn compute_rapl_power_watts(
+    prev_uj: u64,
+    curr_uj: u64,
+    max_range_uj: Option<u64>,
+    elapsed_secs: f64,
+) -> Option<f64> {
+    let max_safe_elapsed = rapl_max_safe_elapsed_secs(max_range_uj);
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 || elapsed_secs > max_safe_elapsed {
+        return None;
+    }
+    let delta_uj = if curr_uj >= prev_uj {
+        curr_uj - prev_uj
+    } else if let Some(max_range) = max_range_uj
+        && max_range >= prev_uj
+    {
+        (max_range - prev_uj).saturating_add(curr_uj)
+    } else {
+        return None;
+    };
+    if delta_uj == 0 {
+        return None;
+    }
+    let watts = ((delta_uj as f64) / 1_000_000.0) / elapsed_secs;
+    (watts.is_finite() && watts > 0.0 && watts <= 2000.0).then_some(watts)
+}
+
 /// Normalizes `/sys/class/power_supply/*` inputs into CHL [`BatteryInfo`].
 #[must_use]
 pub(crate) fn parse_battery_info(
