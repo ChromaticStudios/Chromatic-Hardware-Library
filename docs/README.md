@@ -36,7 +36,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ## Branches & Versions
 
 - **`stable` (`v0.5.1`)**: Pure user-mode Windows 10/11 & native Linux monitoring (`default = []`, zero drivers or PawnIO active by default) — includes all `v0.5.0` features plus `v0.5.1` stabilization (`EmptyWorkingSet` decoupled from `MonitorState`, CPU/GPU init isolation, `providers_ok()`/`has_sensor_errors()`/`ReadingStatus::is_error()`, `sensor(id)` fallback, `AlertThresholds::validate()`, `try_with_providers()`, and circuit breaker persistence).
-- **`beta` (`v0.5.1`)**: Promoted `v0.5.1-beta.1`..`beta.2` to `stable`; base for `v0.6.0-beta.1`.
+- **`beta` (`v0.6.0-beta.1`)**: Non-blocking `SharedMonitor::latest_snapshot()` + `RwLock` cached reads, `#[non_exhaustive]` on all category snapshots, and native Linux `powercap`/RAPL CPU package power with wraparound math.
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---

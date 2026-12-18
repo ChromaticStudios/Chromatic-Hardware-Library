@@ -2424,3 +2424,85 @@ fn clear_caches_and_waiting_preserve_open_circuit_breaker_and_sensor_lookup_work
     assert!(snap.sensor("storage.provider.status").is_some());
     assert!(snap.sensor("does.not.exist").is_none());
 }
+
+#[test]
+fn shared_monitor_latest_snapshot_fast_path_and_linux_rapl_math() {
+    use std::sync::Arc;
+
+    use crate::providers::linux::parsers::{compute_rapl_power_watts, parse_rapl_energy_uj};
+    use crate::{MonitorState, SharedMonitor};
+
+    // Linux RAPL microjoule parsing & wraparound delta math
+    assert_eq!(parse_rapl_energy_uj("123456789\n"), Some(123_456_789));
+    assert_eq!(parse_rapl_energy_uj("not_a_number"), None);
+    // 50 Joules over 2 seconds = 25.0 W
+    assert_eq!(
+        compute_rapl_power_watts(100_000_000, 150_000_000, Some(200_000_000), 2.0),
+        Some(25.0)
+    );
+    // Wraparound across max_energy_range_uj = 200 J: (200 - 180) + 30 = 50 J / 2s = 25.0 W
+    assert_eq!(
+        compute_rapl_power_watts(180_000_000, 30_000_000, Some(200_000_000), 2.0),
+        Some(25.0)
+    );
+    // Counter drop without max range returns None (never fabricates negative/zero power)
+    assert_eq!(compute_rapl_power_watts(180, 30, None, 1.0), None);
+    assert_eq!(compute_rapl_power_watts(100, 200, None, 0.0), None);
+
+    // Non-blocking SharedMonitor::latest_snapshot()
+    struct SendMemoryProvider;
+    impl MemoryProvider for SendMemoryProvider {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            let total = 16 * 1024 * 1024 * 1024u64;
+            let avail = 8 * 1024 * 1024 * 1024u64;
+            Ok(MemorySnapshot {
+                total_physical_bytes: total,
+                available_physical_bytes: avail,
+                used_physical_bytes: total - avail,
+                utilization_percent: 50.0,
+                total_pagefile_bytes: total,
+                available_pagefile_bytes: avail,
+                total_virtual_bytes: total,
+                available_virtual_bytes: avail,
+                commit_total_bytes: None,
+                commit_limit_bytes: None,
+                kernel_paged_bytes: None,
+                kernel_nonpaged_bytes: None,
+                kernel_total_bytes: None,
+                system_cache_bytes: None,
+                handle_count: None,
+                thread_count: None,
+                sensors: Vec::new(),
+            })
+        }
+    }
+
+    let shared = SharedMonitor::with_providers(
+        MonitorConfig::new().with_min_refresh_interval(Some(Duration::from_secs(30))),
+        ProviderSet {
+            cpu: Box::new(OkCpuProvider),
+            memory: Box::new(SendMemoryProvider),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    assert!(shared.latest_snapshot().is_none());
+    let first = shared.read_all().expect("1st poll ok");
+    assert_eq!(first.freshness, DataFreshness::Fresh);
+    let latest = shared.latest_snapshot().expect("latest snapshot populated");
+    assert!(Arc::ptr_eq(&first, &latest));
+    // Cached RwLock fast-path marks Cached and reuses the exact same Arc across hits.
+    let second = shared.read_all().expect("2nd fast-path read ok");
+    let third = shared.read_all().expect("3rd fast-path read ok");
+    assert_eq!(second.freshness, DataFreshness::Cached);
+    assert!(Arc::ptr_eq(&second, &third));
+
+    shared
+        .set_state(MonitorState::Waiting)
+        .expect("Waiting clears latest_snapshot");
+    assert!(shared.latest_snapshot().is_none());
+}

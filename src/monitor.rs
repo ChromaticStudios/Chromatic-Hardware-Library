@@ -1,6 +1,6 @@
 //! Core monitoring engine and snapshot orchestration.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::{AlertThresholds, MonitorConfig, MonitorState};
@@ -903,6 +903,12 @@ impl HardwareMonitor {
     }
 }
 
+struct PublishedSnapshot {
+    captured_at: Instant,
+    latest: Arc<HardwareSnapshot>,
+    cached: Arc<HardwareSnapshot>,
+}
+
 /// Thread-safe, single-flight wrapper around [`HardwareMonitor`].
 ///
 /// Multiple worker or UI threads can hold `&SharedMonitor` (or `Arc<SharedMonitor>`) and poll
@@ -921,46 +927,49 @@ impl HardwareMonitor {
 /// ```
 pub struct SharedMonitor {
     inner: Mutex<HardwareMonitor>,
+    latest_snapshot: RwLock<Option<PublishedSnapshot>>,
+    min_refresh_interval: Option<Duration>,
 }
 
 impl SharedMonitor {
+    fn from_monitor(monitor: HardwareMonitor) -> Self {
+        let min_refresh_interval = monitor.config().min_refresh_interval;
+        Self {
+            inner: Mutex::new(monitor),
+            latest_snapshot: RwLock::new(None),
+            min_refresh_interval,
+        }
+    }
+
     /// Initializes a [`SharedMonitor`] with [`MonitorConfig::default()`].
     pub fn new() -> Result<Self, ChlError> {
-        Ok(Self {
-            inner: Mutex::new(HardwareMonitor::new()?),
-        })
+        Ok(Self::from_monitor(HardwareMonitor::new()?))
     }
 
     /// Creates a dormant [`SharedMonitor`] in [`MonitorState::Inactive`] with near-`0 B` overhead.
     pub fn new_inactive() -> Result<Self, ChlError> {
-        Ok(Self {
-            inner: Mutex::new(HardwareMonitor::new_inactive()?),
-        })
+        Ok(Self::from_monitor(HardwareMonitor::new_inactive()?))
     }
 
     /// Initializes a [`SharedMonitor`] with custom config and explicit initial [`MonitorState`].
     pub fn with_state(config: MonitorConfig, state: MonitorState) -> Result<Self, ChlError> {
-        Ok(Self {
-            inner: Mutex::new(HardwareMonitor::with_state(config, state)?),
-        })
+        Ok(Self::from_monitor(HardwareMonitor::with_state(
+            config, state,
+        )?))
     }
 
     /// Initializes a [`SharedMonitor`] with custom [`MonitorConfig`].
     pub fn with_config(config: MonitorConfig) -> Result<Self, ChlError> {
-        Ok(Self {
-            inner: Mutex::new(HardwareMonitor::with_config(config)?),
-        })
+        Ok(Self::from_monitor(HardwareMonitor::with_config(config)?))
     }
 
     /// Creates a [`SharedMonitor`] from an explicit [`ProviderSet`].
     ///
-    /// Note: does not validate [`AlertThresholds`] for `0.5.x` backwards compatibility; use
+    /// Note: does not validate [`AlertThresholds`] for backwards compatibility; use
     /// [`SharedMonitor::try_with_providers`] for validated construction.
     #[must_use]
     pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
-        Self {
-            inner: Mutex::new(HardwareMonitor::with_providers(config, providers)),
-        }
+        Self::from_monitor(HardwareMonitor::with_providers(config, providers))
     }
 
     /// Validated variant of [`SharedMonitor::with_providers`].
@@ -968,18 +977,58 @@ impl SharedMonitor {
         config: MonitorConfig,
         providers: ProviderSet,
     ) -> Result<Self, ChlError> {
-        Ok(Self {
-            inner: Mutex::new(HardwareMonitor::try_with_providers(config, providers)?),
-        })
+        Ok(Self::from_monitor(HardwareMonitor::try_with_providers(
+            config, providers,
+        )?))
     }
 
     fn lock(&self) -> MutexGuard<'_, HardwareMonitor> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Returns the most recently published [`Arc<HardwareSnapshot>`] without blocking active polls.
+    ///
+    /// Ideal for high-FPS overlays, UI render loops, or concurrent readers that must never stall
+    /// behind an in-flight storage/GPU poll. Returns `None` before the first [`Self::read_all`] or
+    /// after caches are cleared via `trim_memory()` / `set_state(Waiting | Inactive)`.
+    #[must_use]
+    pub fn latest_snapshot(&self) -> Option<Arc<HardwareSnapshot>> {
+        self.latest_snapshot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|pub_snap| Arc::clone(&pub_snap.latest))
+    }
+
     /// Polls all subsystems, returning a zero-clone shared [`Arc<HardwareSnapshot>`].
+    ///
+    /// When `min_refresh_interval` is configured and the cached snapshot is still fresh,
+    /// readers take only a non-blocking `RwLock::read()` and never contend on the polling `Mutex`,
+    /// always returning [`DataFreshness::Cached`].
     pub fn read_all(&self) -> Result<Arc<HardwareSnapshot>, ChlError> {
-        self.lock().read_all_shared()
+        if let Some(interval) = self.min_refresh_interval
+            && let Ok(guard) = self.latest_snapshot.read()
+            && let Some(pub_snap) = guard.as_ref()
+            && pub_snap.captured_at.elapsed() < interval
+        {
+            return Ok(Arc::clone(&pub_snap.cached));
+        }
+        let snap = self.lock().read_all_shared()?;
+        let cached = if snap.freshness == DataFreshness::Cached {
+            Arc::clone(&snap)
+        } else {
+            let mut c = (*snap).clone();
+            c.freshness = DataFreshness::Cached;
+            Arc::new(c)
+        };
+        if let Ok(mut guard) = self.latest_snapshot.write() {
+            *guard = Some(PublishedSnapshot {
+                captured_at: Instant::now(),
+                latest: Arc::clone(&snap),
+                cached,
+            });
+        }
+        Ok(snap)
     }
 
     /// Polls only the requested hardware categories.
@@ -1052,6 +1101,9 @@ impl SharedMonitor {
     /// render loops or games. Prefer calling this explicitly only in background tray apps when idle;
     /// `MonitorState::Waiting` and `MonitorState::Inactive` do **not** call `EmptyWorkingSet`.
     pub fn trim_memory(&self) {
+        if let Ok(mut guard) = self.latest_snapshot.write() {
+            *guard = None;
+        }
         self.lock().trim_memory();
     }
 
@@ -1064,6 +1116,11 @@ impl SharedMonitor {
     /// Transitions the monitor between [`MonitorState::Inactive`], [`MonitorState::Waiting`],
     /// and [`MonitorState::Active`].
     pub fn set_state(&self, state: MonitorState) -> Result<(), ChlError> {
+        if matches!(state, MonitorState::Inactive | MonitorState::Waiting)
+            && let Ok(mut guard) = self.latest_snapshot.write()
+        {
+            *guard = None;
+        }
         self.lock().set_state(state)
     }
 

@@ -53,6 +53,7 @@ pub struct CpuInfo {
 
 /// CPU telemetry snapshot.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CpuSnapshot {
     /// Static identification and topology.
@@ -80,6 +81,7 @@ pub struct CpuSnapshot {
 
 /// System physical and virtual memory snapshot.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MemorySnapshot {
     /// Total installed physical RAM in bytes.
@@ -188,6 +190,7 @@ pub struct GpuAdapterInfo {
 
 /// GPU telemetry snapshot across all detected adapters.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GpuSnapshot {
     /// Detected GPU adapters.
@@ -244,6 +247,7 @@ impl GpuSnapshot {
 
 /// NVMe SMART / Health Log telemetry read via `StorageAdapterProtocolSpecificProperty`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NvmeHealthInfo {
     /// Controller critical warning bitmask (`0` = healthy).
@@ -265,6 +269,7 @@ pub struct NvmeHealthInfo {
 /// Note: Queries Windows `IOCTL_STORAGE_PREDICT_FAILURE` (failure prediction flag only),
 /// `StorageDeviceTemperatureProperty`, and (for NVMe drives) NVMe Health Log independently.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiskHealthInfo {
     /// `Some(true)` if storage driver predicts imminent failure, `Some(false)` if no failure predicted,
@@ -342,6 +347,7 @@ pub struct LogicalVolumeInfo {
 
 /// Storage telemetry snapshot.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StorageSnapshot {
     /// Physical disks discovered via documented storage interfaces.
@@ -432,6 +438,7 @@ pub struct BatteryInfo {
 
 /// General system snapshot.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SystemSnapshot {
     /// Operating system metadata.
@@ -491,6 +498,7 @@ pub struct NetworkInterfaceInfo {
 
 /// Network subsystem telemetry snapshot across active physical/virtual adapters.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NetworkSnapshot {
     /// Enumerated non-loopback network interfaces.
@@ -546,6 +554,7 @@ pub struct HardwareAlert {
 
 /// Thermal telemetry snapshot.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ThermalSnapshot {
     /// Thermal readings (ACPI thermal zones when exposed, or explicit unavailability records).

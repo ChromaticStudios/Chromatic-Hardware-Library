@@ -416,6 +416,37 @@ pub(crate) fn parse_hwmon_millidegrees(raw: &str) -> Option<f64> {
     ((-40.0..=150.0).contains(&celsius)).then_some(celsius)
 }
 
+/// Parses a Linux `powercap` RAPL `energy_uj` or `max_energy_range_uj` counter value (microjoules).
+#[must_use]
+pub(crate) fn parse_rapl_energy_uj(raw: &str) -> Option<u64> {
+    raw.trim().parse::<u64>().ok()
+}
+
+/// Computes CPU package power draw in Watts from two Linux RAPL microjoule samples,
+/// handling counter wraparound cleanly when `max_range_uj` is available.
+#[must_use]
+pub(crate) fn compute_rapl_power_watts(
+    prev_uj: u64,
+    curr_uj: u64,
+    max_range_uj: Option<u64>,
+    elapsed_secs: f64,
+) -> Option<f64> {
+    if elapsed_secs <= 0.0 || !elapsed_secs.is_finite() {
+        return None;
+    }
+    let delta_uj = if curr_uj >= prev_uj {
+        curr_uj - prev_uj
+    } else if let Some(max_range) = max_range_uj
+        && max_range > prev_uj
+    {
+        (max_range - prev_uj).saturating_add(curr_uj)
+    } else {
+        return None;
+    };
+    let watts = ((delta_uj as f64) / 1_000_000.0) / elapsed_secs;
+    (watts.is_finite() && (0.0..=2000.0).contains(&watts)).then(|| (watts * 100.0).round() / 100.0)
+}
+
 /// Normalizes `/sys/class/power_supply/*` inputs into CHL [`BatteryInfo`].
 #[must_use]
 pub(crate) fn parse_battery_info(

@@ -2,6 +2,13 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.0-beta.1] — Non-Blocking `SharedMonitor`, `#[non_exhaustive]` Snapshots & Linux `powercap` RAPL (`beta` branch)
+
+### Added & Changed
+- **Non-Blocking Cached Reads on `SharedMonitor` ([src/monitor.rs](src/monitor.rs))**: Added an internal `RwLock<Option<(Instant, Arc<HardwareSnapshot>)>>` fast path plus `SharedMonitor::latest_snapshot()`. Cached `read_all()` hits within `min_refresh_interval` no longer contend on the polling `Mutex`, and high-FPS UI/overlay readers can inspect the latest snapshot without stalling behind slow OS/GPU polls.
+- **SemVer `#[non_exhaustive]` Snapshot Hardening ([src/types/hardware.rs](src/types/hardware.rs))**: Marked `CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, and `NvmeHealthInfo` as `#[non_exhaustive]` ahead of `v0.6.0` expansions.
+- **Linux `powercap` RAPL CPU Package Power ([src/providers/linux/parsers.rs](src/providers/linux/parsers.rs), [src/providers/linux/cpu.rs](src/providers/linux/cpu.rs))**: Added `parse_rapl_energy_uj()` and wraparound-aware `compute_rapl_power_watts()` reading `/sys/class/powercap/intel-rapl/intel-rapl:0/energy_uj` natively when readable (falling back to `Unavailable` when restricted by kernel permissions).
+
 ## [0.5.1] — Stabilization & Hardening Release (`stable` branch)
 
 Consolidates `v0.5.1-beta.1` and `v0.5.1-beta.2` into `stable` (`default = []` pure user-mode, zero API bloat):

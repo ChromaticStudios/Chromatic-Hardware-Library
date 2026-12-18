@@ -2,20 +2,19 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::config::{ThermalSamplingMode, average_exact2};
 use crate::error::ChlError;
 use crate::providers::CpuProvider;
 use crate::providers::linux::parsers::{
-    CpuTimes, LinuxCpuInfo, compute_cpu_utilization, parse_hwmon_millidegrees, parse_proc_cpuinfo,
-    parse_proc_stat,
+    CpuTimes, LinuxCpuInfo, compute_cpu_utilization, compute_rapl_power_watts,
+    parse_hwmon_millidegrees, parse_proc_cpuinfo, parse_proc_stat, parse_rapl_energy_uj,
 };
 use crate::providers::linux::read_trimmed;
 use crate::sensors::cpu as cpu_sensors;
 use crate::types::{
-    CpuInfo, CpuSnapshot, DataSource, HardwareCategory, ReadingStatus, SensorReading, SensorUnit,
-    SensorValue,
+    CpuInfo, CpuSnapshot, DataSource, HardwareCategory, SensorReading, SensorUnit, SensorValue,
 };
 
 /// Native Linux CPU telemetry provider.
@@ -25,6 +24,8 @@ pub struct LinuxCpuProvider {
     prev_cores: Vec<(usize, CpuTimes)>,
     cpuinfo_fallback_mhz: Vec<u32>,
     thermal_sampling: ThermalSamplingMode,
+    prev_rapl: Option<(u64, Instant)>,
+    rapl_max_range_uj: Option<u64>,
 }
 
 impl LinuxCpuProvider {
@@ -52,6 +53,16 @@ impl LinuxCpuProvider {
             .map(|s| parse_proc_stat(&s))
             .unwrap_or((None, Vec::new()));
 
+        let rapl_max_range_uj = read_trimmed(Path::new(
+            "/sys/class/powercap/intel-rapl/intel-rapl:0/max_energy_range_uj",
+        ))
+        .and_then(|s| parse_rapl_energy_uj(&s));
+        let prev_rapl = read_trimmed(Path::new(
+            "/sys/class/powercap/intel-rapl/intel-rapl:0/energy_uj",
+        ))
+        .and_then(|s| parse_rapl_energy_uj(&s))
+        .map(|uj| (uj, Instant::now()));
+
         Self {
             info: CpuInfo {
                 name: parsed.name,
@@ -66,6 +77,8 @@ impl LinuxCpuProvider {
             prev_cores,
             cpuinfo_fallback_mhz: parsed.per_core_mhz,
             thermal_sampling,
+            prev_rapl,
+            rapl_max_range_uj,
         }
     }
 }
@@ -193,17 +206,40 @@ impl CpuProvider for LinuxCpuProvider {
                 DataSource::Hwmon,
             ));
         }
-        sensors.push(SensorReading {
-            id: cpu_sensors::ID_PACKAGE_POWER.into(),
-            name: "CPU Package Power".to_owned(),
-            category: HardwareCategory::Cpu,
-            value: None,
-            unit: SensorUnit::Watts,
-            source: DataSource::SysFs,
-            availability: crate::types::Availability::Unavailable,
-            timestamp: std::time::SystemTime::now(),
-            status: ReadingStatus::Unavailable,
+        let package_power_watts = read_trimmed(Path::new(
+            "/sys/class/powercap/intel-rapl/intel-rapl:0/energy_uj",
+        ))
+        .and_then(|s| parse_rapl_energy_uj(&s))
+        .and_then(|curr_uj| {
+            let now = Instant::now();
+            let prev = self.prev_rapl.replace((curr_uj, now));
+            let (prev_uj, prev_ts) = prev?;
+            compute_rapl_power_watts(
+                prev_uj,
+                curr_uj,
+                self.rapl_max_range_uj,
+                now.duration_since(prev_ts).as_secs_f64(),
+            )
         });
+
+        if let Some(watts) = package_power_watts {
+            sensors.push(SensorReading::ok(
+                cpu_sensors::ID_PACKAGE_POWER,
+                "CPU Package Power",
+                HardwareCategory::Cpu,
+                SensorValue::Float(watts),
+                SensorUnit::Watts,
+                DataSource::SysFs,
+            ));
+        } else {
+            sensors.push(SensorReading::unavailable(
+                cpu_sensors::ID_PACKAGE_POWER,
+                "CPU Package Power",
+                HardwareCategory::Cpu,
+                SensorUnit::Watts,
+                DataSource::SysFs,
+            ));
+        }
 
         Ok(CpuSnapshot {
             info: self.info.clone(),
@@ -213,7 +249,7 @@ impl CpuProvider for LinuxCpuProvider {
             max_frequency_mhz,
             per_core_frequency_mhz,
             package_temperature_celsius,
-            package_power_watts: None,
+            package_power_watts,
             sensors,
         })
     }
