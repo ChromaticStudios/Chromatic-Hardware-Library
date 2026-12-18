@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.5.0` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.5.1-beta.1`) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.5.0` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.5.1-beta.2`) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.5.0` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `SharedMonitor`, `read_selected`, `CategoryCacheTtls`, lazy PDH init, `trim_memory()` + `low_memory_profile()`, `QuickSummary`, 1-liner accessors, `to_prometheus()`, no-lies `is_ok()`/`is_degraded()`, `ReadingStatus::IoFault`, `AlertThresholds`, circuit breaker, `prelude`, `Exact2` thermal averaging, AMD ADL2 + NVIDIA NVML, and `[package.metadata.docs.rs]` Windows+Linux docs. |
-| **Beta / Development** | `beta` | `0.5.1-beta.1` | Stabilization & hardening: `MonitorState` transitions no longer call host-wide `EmptyWorkingSet`, Windows init failure isolation on CPU/GPU, granular `providers_ok()` / `has_sensor_errors()` / `is_degraded()`, and `AlertThresholds::validate()`. |
+| **Beta / Development** | `beta` | `0.5.1-beta.2` | Stabilization & audit hardening: circuit breakers preserved across `Waiting`/`trim_memory()`, `sensor(id)` fallback when `flatten_sensors = false`, `ReadingStatus::is_error()`, `try_with_providers()`, aligned docs & Windows/Linux parity table. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
@@ -116,6 +116,17 @@ You can also query individual subsystems, performance metrics, historical percen
 | **Network** | Non-loopback interface alias, description, link state, negotiated Tx/Rx link speed (bps), RX/TX byte & packet counters, error counters, live download/upload B/s & aggregate totals (disable with `MonitorConfig::with_network(false)` for zero overhead) | IP Helper API (`GetIfTable2`, `GetIfEntry2`, `FreeMibTable`) |
 | **System & Alerts** | OS name (with Windows 11 build normalization), version, build/UBR, architecture, hostname, uptime, SMBIOS BIOS/System/Baseboard identity, battery status (`GetSystemPowerStatus`), process count & on-demand top processes, and evidence-graded `HardwareAlert` diagnostics (`AlertEvidence`: `Confirmed`, `StrongIndicator`, `PossibleCause`, `InsufficientEvidence`) | Registry, `GetNativeSystemInfo`, `GetTickCount64`, `GetSystemFirmwareTable(RSMB)`, `GetSystemPowerStatus`, `GetPerformanceInfo`, `CreateToolhelp32Snapshot`, `GetProcessMemoryInfo` |
 | **Thermal** | ACPI Firmware Thermal Zones (motherboard/OEM firmware only, not CPU package) | PDH `\Thermal Zone Information(*)\Temperature` |
+
+## Windows vs Linux Parity
+
+| Capability | Windows 10/11 | Linux |
+|---|---|---|
+| CPU utilization & topology | Win32 + PDH | `/proc/stat`, `/proc/cpuinfo` |
+| CPU temp / power | Opt-in `experimental-pawnio` (Admin) | `hwmon` (temp); power pending `powercap`/RAPL |
+| RAM & commit / kernel pools | `GlobalMemoryStatusEx` + `GetPerformanceInfo` | `/proc/meminfo` (no Win32 pool metrics) |
+| GPU VRAM / engines / vendor | DXGI + WDDM PDH + AMD ADL2 + NVIDIA NVML | DRM + `hwmon` (`amdgpu` best; NVIDIA/Intel limited) |
+| Storage throughput / SMART | PDH + IOCTL + NVMe Health Log | `/proc/diskstats` + `hwmon` temp (no NVMe wear log yet) |
+| Network | IP Helper (`GetIfTable2` / `GetIfEntry2`) | `/proc/net/dev` + `/sys/class/net` |
 
 ## Phase 1 Limitations (By Design)
 

@@ -91,7 +91,8 @@ impl AlertThresholds {
         self
     }
 
-    /// Validates threshold invariants (`warn <= critical` and `nvme_wear_warn_percent <= 100`).
+    /// Validates threshold relational consistency (`warn <= critical` and `nvme_wear_warn_percent <= 100`),
+    /// even when `enabled` is `false`. Does not impose arbitrary physical bounds on temperatures.
     pub fn validate(&self) -> Result<(), crate::ChlError> {
         if self.nonpaged_pool_warn_bytes > self.nonpaged_pool_critical_bytes {
             return Err(crate::ChlError::InvalidConfig(
@@ -142,7 +143,7 @@ pub enum MonitorState {
     /// Calling a query while `Inactive` automatically transitions to `Active` on demand;
     /// that wake-up call takes longer than calling from `Waiting` or `Active`.
     Inactive,
-    /// Armed standby: providers ready for instant reads, snapshot caches cleared, pages trimmed.
+    /// Armed standby: providers ready for instant reads, snapshot caches cleared (no host working-set trim).
     Waiting,
     /// Active monitoring state servicing fast queries (default).
     #[default]

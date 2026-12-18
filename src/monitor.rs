@@ -125,6 +125,9 @@ impl HardwareMonitor {
     /// Creates a [`HardwareMonitor`] from an explicit [`ProviderSet`].
     ///
     /// Useful for dependency injection, custom providers, and deterministic unit tests.
+    /// Note: for backwards compatibility in `0.5.x`, this infallible constructor does **not** call
+    /// [`AlertThresholds::validate`]. Prefer [`HardwareMonitor::try_with_providers`] when validating
+    /// untrusted configurations.
     #[must_use]
     pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
         let state = match config.initial_state {
@@ -132,6 +135,15 @@ impl HardwareMonitor {
             _ => MonitorState::Active,
         };
         Self::with_providers_internal(config, providers, false, state)
+    }
+
+    /// Validated variant of [`HardwareMonitor::with_providers`] that checks [`AlertThresholds::validate`].
+    pub fn try_with_providers(
+        config: MonitorConfig,
+        providers: ProviderSet,
+    ) -> Result<Self, ChlError> {
+        config.alert_thresholds.validate()?;
+        Ok(Self::with_providers(config, providers))
     }
 
     fn with_providers_internal(
@@ -180,6 +192,9 @@ impl HardwareMonitor {
             MonitorState::Inactive => {
                 if self.native_providers {
                     self.providers = None;
+                    for b in &mut self.breakers {
+                        b.reset();
+                    }
                 }
                 self.clear_caches();
                 self.state = MonitorState::Inactive;
@@ -265,9 +280,6 @@ impl HardwareMonitor {
         self.network_cache = None;
         self.system_cache = None;
         self.thermal_cache = None;
-        for b in &mut self.breakers {
-            b.reset();
-        }
     }
 
     /// Clears internal snapshot caches and manually asks Windows to trim cold pages via
@@ -941,11 +953,24 @@ impl SharedMonitor {
     }
 
     /// Creates a [`SharedMonitor`] from an explicit [`ProviderSet`].
+    ///
+    /// Note: does not validate [`AlertThresholds`] for `0.5.x` backwards compatibility; use
+    /// [`SharedMonitor::try_with_providers`] for validated construction.
     #[must_use]
     pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
         Self {
             inner: Mutex::new(HardwareMonitor::with_providers(config, providers)),
         }
+    }
+
+    /// Validated variant of [`SharedMonitor::with_providers`].
+    pub fn try_with_providers(
+        config: MonitorConfig,
+        providers: ProviderSet,
+    ) -> Result<Self, ChlError> {
+        Ok(Self {
+            inner: Mutex::new(HardwareMonitor::try_with_providers(config, providers)?),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, HardwareMonitor> {
@@ -1018,7 +1043,14 @@ impl SharedMonitor {
         self.lock().reset_metrics();
     }
 
-    /// Clears internal snapshot caches and requests the OS to trim cold pages from working set.
+    /// Clears internal snapshot caches and manually asks Windows to trim cold pages via
+    /// `EmptyWorkingSet(GetCurrentProcess())`.
+    ///
+    /// # Warning
+    /// On Windows, `EmptyWorkingSet` trims working-set pages across the **entire host process**
+    /// (not just CHL buffers), which can induce hard/soft page-fault micro-stutters on latency-sensitive
+    /// render loops or games. Prefer calling this explicitly only in background tray apps when idle;
+    /// `MonitorState::Waiting` and `MonitorState::Inactive` do **not** call `EmptyWorkingSet`.
     pub fn trim_memory(&self) {
         self.lock().trim_memory();
     }

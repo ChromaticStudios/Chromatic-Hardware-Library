@@ -2,6 +2,15 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.1-beta.2] — Audit Hardening, `ReadingStatus::is_error()`, `try_with_providers` & Parity Docs (`beta` branch)
+
+### Fixed & Changed
+- **Circuit Breaker Persistence Across `Waiting` / `trim_memory()` ([src/monitor.rs](src/monitor.rs))**: Removed `b.reset()` from `clear_caches()` so clearing snapshot caches no longer resets open circuit breakers on failing providers; breakers now reset only when native providers are torn down in `MonitorState::Inactive` or recover naturally.
+- **`HardwareSnapshot::sensor(id)` with `flatten_sensors = false` ([src/types/hardware.rs](src/types/hardware.rs))**: Falls back to scanning the 7 category `.sensors` slices when `self.sensors` is empty instead of silently returning `None`.
+- **`ReadingStatus::is_error()` Single Source of Truth ([src/types/sensor.rs](src/types/sensor.rs), [src/types/hardware.rs](src/types/hardware.rs))**: Added `const fn is_error()` (`IoFault | QueryFailed | InitializationFailed`) and wired `has_sensor_errors()` to use it.
+- **`is_degraded()` Semantic Note**: Compared to `v0.5.0`, `is_degraded()` now returns `!providers_ok() || has_sensor_errors()`. Callers wanting the `v0.5.0` provider-only check should call `!snapshot.providers_ok()`.
+- **Documentation & Validation Alignment ([src/config.rs](src/config.rs), [src/monitor.rs](src/monitor.rs), [src/types/hardware.rs](src/types/hardware.rs), [README.md](README.md), [README.es.md](README.es.md))**: Fixed `MonitorState::Waiting` doc comment (no host working-set trim), copied the `EmptyWorkingSet` host-process `# Warning` onto `SharedMonitor::trim_memory()`, updated Prometheus `# HELP chl_snapshot_degraded`, added `try_with_providers()` for validated custom-provider construction without breaking `0.5.x` `with_providers()`, and added an explicit Windows vs Linux Parity table.
+
 ## [0.5.1-beta.1] — Stabilization, Initialization Isolation & Validation (`beta` branch)
 
 ### Fixed & Hardened
