@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.5.1-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.5.0` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.5.1-beta.2`) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.5.1` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.5.1-beta.2` promoted) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -19,8 +19,8 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 
 | Track | Branch | Version | Scope |
 |---|---|---|---|
-| **Stable** | `stable` | `0.5.0` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `SharedMonitor`, `read_selected`, `CategoryCacheTtls`, lazy PDH init, `trim_memory()` + `low_memory_profile()`, `QuickSummary`, 1-liner accessors, `to_prometheus()`, no-lies `is_ok()`/`is_degraded()`, `ReadingStatus::IoFault`, `AlertThresholds`, circuit breaker, `prelude`, `Exact2` thermal averaging, AMD ADL2 + NVIDIA NVML, and `[package.metadata.docs.rs]` Windows+Linux docs. |
-| **Beta / Development** | `beta` | `0.5.1-beta.2` | Stabilization & audit hardening: circuit breakers preserved across `Waiting`/`trim_memory()`, `sensor(id)` fallback when `flatten_sensors = false`, `ReadingStatus::is_error()`, `try_with_providers()`, aligned docs & Windows/Linux parity table. |
+| **Stable** | `stable` | `0.5.1` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): stabilization release decoupling `EmptyWorkingSet` from `MonitorState`, Windows CPU/GPU init isolation, `providers_ok()`/`has_sensor_errors()`/`ReadingStatus::is_error()`, `sensor(id)` unflattened fallback, `AlertThresholds::validate()`, `try_with_providers()`, circuit breaker persistence, `QuickSummary`, `to_prometheus()`, `prelude`, and Windows/Linux parity table. |
+| **Beta / Development** | `beta` | `0.5.1` | Promoted `v0.5.1-beta.1`..`beta.2` to `stable`; base for `v0.6.0-beta.1`. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
@@ -105,7 +105,7 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capabilities (`v0.5.0`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capabilities (`v0.5.1`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|

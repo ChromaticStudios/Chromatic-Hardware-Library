@@ -2,6 +2,14 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.5.1] — Stabilization & Hardening Release (`stable` branch)
+
+Consolidates `v0.5.1-beta.1` and `v0.5.1-beta.2` into `stable` (`default = []` pure user-mode, zero API bloat):
+- **Host Working-Set Safety**: `MonitorState::Waiting` and `Inactive` call `clear_caches()` instead of `EmptyWorkingSet`; `trim_memory()` remains an explicit manual helper with a prominent host-process `# Warning` on both `HardwareMonitor` and `SharedMonitor`.
+- **Initialization Isolation (Windows)**: `create_provider_set()` isolates CPU/GPU initialization failures/panics via `FailingCpuProvider` / `FailingGpuProvider` instead of aborting `HardwareMonitor::new()`.
+- **Granular Health & Lookup**: Added `providers_ok()`, `has_sensor_errors()`, `ReadingStatus::is_error()`, updated `is_degraded()` (`!providers_ok() || has_sensor_errors()` — use `!providers_ok()` for `v0.5.0` provider-only semantics), updated Prometheus `# HELP chl_snapshot_degraded`, and made `HardwareSnapshot::sensor(id)` scan category slices when `flatten_sensors = false`.
+- **Validation & Resilience**: Circuit breakers persist across `Waiting`/`trim_memory()` (resetting only on `Inactive` teardown), added `AlertThresholds::validate()` (invoked in `with_config()` and `try_with_providers()`), clarified `default = []` vs opt-in `experimental-pawnio` in `src/lib.rs`, and added a Windows vs Linux parity table.
+
 ## [0.5.1-beta.2] — Audit Hardening, `ReadingStatus::is_error()`, `try_with_providers` & Parity Docs (`beta` branch)
 
 ### Fixed & Changed
