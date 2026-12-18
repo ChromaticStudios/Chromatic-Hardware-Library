@@ -2,6 +2,22 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.0] — Non-Blocking `SharedMonitor`, `#[non_exhaustive]` Snapshots & Hardened Linux RAPL (`stable` branch)
+
+Consolidates `v0.6.0-beta.1`..`v0.6.0-beta.4` cleanly into `stable` (`default = []` pure user-mode, zero kernel drivers or PawnIO active by default). Unanimously approved (`GO`, zero `CRITICAL`/`HIGH` findings) by **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** audits on `2458b7d`.
+
+### Added & Hardened
+- **Non-Blocking `SharedMonitor` Engine**: `RwLock` fast path + `SharedMonitor::latest_snapshot()`, strict `inner` → `latest_snapshot` lock ordering, double-checked locking coalescing concurrent bursts without double clones or `Fresh` → `Cached` degradation, `Duration::ZERO` guard, `fast_path_hits: AtomicU64` merged into `SharedMonitor::metrics()`, eviction drops outside `RwLockWriteGuard`, and `smart_defaults()` / `BreakerOpen` partial-poll publication fix.
+- **Circuit Breaker & Error Hygiene**: `PollOutcome::{Ok, Failed, BreakerOpen}` avoids fake `0 µs` latency samples, avoids extending error caches past `open_until`, and keeps live sibling categories `Fresh`. `ChlError::InitializationFailed` now maps to `SensorReading::initialization_failed(...)`.
+- **`#[non_exhaustive]` + `Default` Ergonomics**: Marked `CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, `NvmeHealthInfo`, and `QuickSummary` as `#[non_exhaustive]` with `Default` implementations so external crates can construct custom `*Provider` impls and mocks cleanly. (Secondary structs `GpuAdapterInfo`, `PhysicalDiskInfo`, `LogicalVolumeInfo`, `NetworkInterfaceInfo`, and `HardwareAlert` intentionally remain exhaustive in `v0.6.0` to avoid extra breaking churn.)
+- **Hardened Linux `powercap` RAPL & `hwmon`**: Multi-socket package discovery (`intel-rapl`, `intel-rapl-mmio`, `root/enabled`, `enabled=0`, subzone/`psys` filtering), `PermissionDenied` preserved as `ReadingStatus::AccessDenied`, non-`PermissionDenied` I/O errors surfaced as `ReadingStatus::QueryFailed`, `SystemTime` S3/s2idle suspend guard, dynamic single-wrap elapsed ceiling (`>= 1 kJ`), single rounding with `Some(0.0)` suppression, no partial single-socket sums, and prioritized `coretemp`/`k10temp`/`zenpower` over `acpitz` in `hwmon`.
+
+### Breaking Changes
+- **Migrating from `0.5.1` → `0.6.0`**: Category snapshots (`CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, `NvmeHealthInfo`) and `QuickSummary` are now `#[non_exhaustive]`. Replace struct literals with `Default::default()` + field assignment.
+
+### Known Validation Note
+- All Linux parsers, RAPL discovery/suspend/multi-socket logic, and `hwmon` priority are unit-tested with tempdir fixtures and compiled in CI. Physical bare-metal Linux verification of live `powercap` RAPL and `hwmon` remains recommended.
+
 ## [0.6.0-beta.4] — `SharedMonitor` Partial-Poll Publication Fix, `BreakerOpen` Freshness & RAPL Root Guard (`beta` branch)
 
 Fixes the regression and remaining findings identified in the **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** re-audits of `v0.6.0-beta.3` (`e7f6e08`).
