@@ -10,10 +10,10 @@ use crate::metrics::MonitorMetrics;
 use crate::providers::ProviderSet;
 use crate::types::hardware::sum_opt_watts;
 use crate::types::{
-    AlertEvidence, AlertSeverity, BatteryInfo, CpuInfo, CpuSnapshot, DataFreshness, DataSource,
-    GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCategory, HardwareIdentity,
-    HardwareSnapshot, MemorySnapshot, NetworkSnapshot, OsInfo, ProcessInfo, QuickSummary,
-    ReadingStatus, SensorReading, SensorUnit, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    AlertEvidence, AlertSeverity, CpuSnapshot, DataFreshness, DataSource, GpuProcessMemory,
+    GpuSnapshot, HardwareAlert, HardwareCategory, HardwareSnapshot, MemorySnapshot,
+    NetworkSnapshot, ProcessInfo, QuickSummary, ReadingStatus, SensorReading, SensorUnit,
+    StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
 
 /// Main entry point for querying hardware telemetry in CHL.
@@ -234,14 +234,17 @@ impl HardwareMonitor {
         &mut self,
         category: HardwareCategory,
         op: impl FnOnce(&mut ProviderSet, bool) -> Result<T, ChlError>,
-    ) -> Result<T, ChlError> {
+    ) -> PollOutcome<T> {
         let idx = breaker_index(category);
         let backoff = self.config.provider_failure_backoff;
         if let Some(cached_err) = self.breakers[idx].check_open(backoff) {
-            return Err(cached_err);
+            return PollOutcome::BreakerOpen(cached_err);
         }
         if self.providers.is_none() {
-            self.providers = Some(create_native_providers(&self.config)?);
+            match create_native_providers(&self.config) {
+                Ok(providers) => self.providers = Some(providers),
+                Err(err) => return PollOutcome::Failed(err),
+            }
         }
         self.state = MonitorState::Active;
         let include_processes = self.config.include_processes;
@@ -252,11 +255,16 @@ impl HardwareMonitor {
                 .expect("providers initialized above");
             op(providers, include_processes)
         };
-        match &res {
-            Ok(_) => self.breakers[idx].record_success(),
-            Err(err) => self.breakers[idx].record_failure(err, backoff),
+        match res {
+            Ok(val) => {
+                self.breakers[idx].record_success();
+                PollOutcome::Ok(val)
+            }
+            Err(err) => {
+                self.breakers[idx].record_failure(&err, backoff);
+                PollOutcome::Failed(err)
+            }
         }
-        res
     }
 
     /// Returns internal latency and cache hit/miss instrumentation across all providers.
@@ -374,7 +382,11 @@ impl HardwareMonitor {
             sensors,
         });
 
-        if self.config.min_refresh_interval.is_some() {
+        if self
+            .config
+            .min_refresh_interval
+            .is_some_and(|i| !i.is_zero())
+        {
             self.last_poll = Some(Instant::now());
             self.cached_hit_snapshot =
                 (arc.freshness == DataFreshness::Cached).then(|| Arc::clone(&arc));
@@ -412,35 +424,22 @@ impl HardwareMonitor {
         let (cpu, cpu_c) = if want_cpu {
             self.cpu_inner()
         } else {
-            (empty_cpu_snapshot(), false)
+            (CpuSnapshot::default(), false)
         };
         let (memory, mem_c) = if want_mem {
             self.memory_inner()
         } else {
-            (empty_memory_snapshot(), false)
+            (MemorySnapshot::default(), false)
         };
         let (gpu, gpu_c) = if want_gpu {
             self.gpu_inner()
         } else {
-            (
-                GpuSnapshot {
-                    adapters: Vec::new(),
-                    sensors: Vec::new(),
-                },
-                false,
-            )
+            (GpuSnapshot::default(), false)
         };
         let (storage, stor_c) = if want_storage {
             self.storage_inner()
         } else {
-            (
-                StorageSnapshot {
-                    physical_disks: Vec::new(),
-                    volumes: Vec::new(),
-                    sensors: Vec::new(),
-                },
-                false,
-            )
+            (StorageSnapshot::default(), false)
         };
         let (network, net_c) = if want_net {
             self.network_inner()
@@ -450,17 +449,12 @@ impl HardwareMonitor {
         let (system, sys_c) = if want_sys {
             self.system_inner()
         } else {
-            (empty_system_snapshot(), false)
+            (SystemSnapshot::default(), false)
         };
         let (thermal, therm_c) = if want_therm {
             self.thermal_inner()
         } else {
-            (
-                ThermalSnapshot {
-                    sensors: Vec::new(),
-                },
-                false,
-            )
+            (ThermalSnapshot::default(), false)
         };
 
         let any_cached = cpu_c || mem_c || gpu_c || stor_c || net_c || sys_c || therm_c;
@@ -522,29 +516,39 @@ impl HardwareMonitor {
             return (cached.clone(), true);
         }
         let t0 = Instant::now();
-        let mut is_err = false;
-        let read_res = self.poll_with_breaker(HardwareCategory::Cpu, |p, _| p.cpu.read());
-        let snap = match read_res {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                is_err = true;
-                let mut empty = empty_cpu_snapshot();
-                empty.sensors.push(provider_error_reading(
-                    "cpu.provider.status",
-                    "CPU Provider",
-                    HardwareCategory::Cpu,
-                    &err,
-                ));
-                empty
-            }
-        };
-        self.metrics
-            .cpu
-            .record_miss(t0.elapsed().as_micros() as u64, is_err);
-        if ttl.is_some() {
+        let (snap, record_miss, is_err, cacheable) =
+            match self.poll_with_breaker(HardwareCategory::Cpu, |p, _| p.cpu.read()) {
+                PollOutcome::Ok(snapshot) => (snapshot, true, false, true),
+                PollOutcome::Failed(err) => {
+                    let mut empty = CpuSnapshot::default();
+                    empty.sensors.push(provider_error_reading(
+                        "cpu.provider.status",
+                        "CPU Provider",
+                        HardwareCategory::Cpu,
+                        &err,
+                    ));
+                    (empty, true, true, true)
+                }
+                PollOutcome::BreakerOpen(err) => {
+                    let mut empty = CpuSnapshot::default();
+                    empty.sensors.push(provider_error_reading(
+                        "cpu.provider.status",
+                        "CPU Provider",
+                        HardwareCategory::Cpu,
+                        &err,
+                    ));
+                    (empty, false, true, false)
+                }
+            };
+        if record_miss {
+            self.metrics
+                .cpu
+                .record_miss(t0.elapsed().as_micros() as u64, is_err);
+        }
+        if cacheable && ttl.is_some() {
             self.cpu_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, false)
+        (snap, !record_miss)
     }
 
     /// Queries only physical and virtual memory metrics.
@@ -561,29 +565,39 @@ impl HardwareMonitor {
             return (cached.clone(), true);
         }
         let t0 = Instant::now();
-        let mut is_err = false;
-        let read_res = self.poll_with_breaker(HardwareCategory::Memory, |p, _| p.memory.read());
-        let snap = match read_res {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                is_err = true;
-                let mut empty = empty_memory_snapshot();
-                empty.sensors.push(provider_error_reading(
-                    "memory.provider.status",
-                    "Memory Provider",
-                    HardwareCategory::Memory,
-                    &err,
-                ));
-                empty
-            }
-        };
-        self.metrics
-            .memory
-            .record_miss(t0.elapsed().as_micros() as u64, is_err);
-        if ttl.is_some() {
+        let (snap, record_miss, is_err, cacheable) =
+            match self.poll_with_breaker(HardwareCategory::Memory, |p, _| p.memory.read()) {
+                PollOutcome::Ok(snapshot) => (snapshot, true, false, true),
+                PollOutcome::Failed(err) => {
+                    let mut empty = MemorySnapshot::default();
+                    empty.sensors.push(provider_error_reading(
+                        "memory.provider.status",
+                        "Memory Provider",
+                        HardwareCategory::Memory,
+                        &err,
+                    ));
+                    (empty, true, true, true)
+                }
+                PollOutcome::BreakerOpen(err) => {
+                    let mut empty = MemorySnapshot::default();
+                    empty.sensors.push(provider_error_reading(
+                        "memory.provider.status",
+                        "Memory Provider",
+                        HardwareCategory::Memory,
+                        &err,
+                    ));
+                    (empty, false, true, false)
+                }
+            };
+        if record_miss {
+            self.metrics
+                .memory
+                .record_miss(t0.elapsed().as_micros() as u64, is_err);
+        }
+        if cacheable && ttl.is_some() {
             self.memory_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, false)
+        (snap, !record_miss)
     }
 
     /// Queries only GPU adapter information, memory usage, and engine utilization.
@@ -600,30 +614,47 @@ impl HardwareMonitor {
             return (cached.clone(), true);
         }
         let t0 = Instant::now();
-        let mut is_err = false;
-        let read_res = self.poll_with_breaker(HardwareCategory::Gpu, |p, _| p.gpu.read());
-        let snap = match read_res {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                is_err = true;
-                GpuSnapshot {
-                    adapters: Vec::new(),
-                    sensors: vec![provider_error_reading(
-                        "gpu.provider.status",
-                        "GPU Provider",
-                        HardwareCategory::Gpu,
-                        &err,
-                    )],
-                }
-            }
-        };
-        self.metrics
-            .gpu
-            .record_miss(t0.elapsed().as_micros() as u64, is_err);
-        if ttl.is_some() {
+        let (snap, record_miss, is_err, cacheable) =
+            match self.poll_with_breaker(HardwareCategory::Gpu, |p, _| p.gpu.read()) {
+                PollOutcome::Ok(snapshot) => (snapshot, true, false, true),
+                PollOutcome::Failed(err) => (
+                    GpuSnapshot {
+                        adapters: Vec::new(),
+                        sensors: vec![provider_error_reading(
+                            "gpu.provider.status",
+                            "GPU Provider",
+                            HardwareCategory::Gpu,
+                            &err,
+                        )],
+                    },
+                    true,
+                    true,
+                    true,
+                ),
+                PollOutcome::BreakerOpen(err) => (
+                    GpuSnapshot {
+                        adapters: Vec::new(),
+                        sensors: vec![provider_error_reading(
+                            "gpu.provider.status",
+                            "GPU Provider",
+                            HardwareCategory::Gpu,
+                            &err,
+                        )],
+                    },
+                    false,
+                    true,
+                    false,
+                ),
+            };
+        if record_miss {
+            self.metrics
+                .gpu
+                .record_miss(t0.elapsed().as_micros() as u64, is_err);
+        }
+        if cacheable && ttl.is_some() {
             self.gpu_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, false)
+        (snap, !record_miss)
     }
 
     /// Queries only physical disks, logical volumes, and accessible SMART/NVMe probes.
@@ -642,31 +673,49 @@ impl HardwareMonitor {
             return (cached.clone(), true);
         }
         let t0 = Instant::now();
-        let mut is_err = false;
-        let read_res = self.poll_with_breaker(HardwareCategory::Storage, |p, _| p.storage.read());
-        let snap = match read_res {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                is_err = true;
-                StorageSnapshot {
-                    physical_disks: Vec::new(),
-                    volumes: Vec::new(),
-                    sensors: vec![provider_error_reading(
-                        "storage.provider.status",
-                        "Storage Provider",
-                        HardwareCategory::Storage,
-                        &err,
-                    )],
-                }
-            }
-        };
-        self.metrics
-            .storage
-            .record_miss(t0.elapsed().as_micros() as u64, is_err);
-        if ttl.is_some() {
+        let (snap, record_miss, is_err, cacheable) =
+            match self.poll_with_breaker(HardwareCategory::Storage, |p, _| p.storage.read()) {
+                PollOutcome::Ok(snapshot) => (snapshot, true, false, true),
+                PollOutcome::Failed(err) => (
+                    StorageSnapshot {
+                        physical_disks: Vec::new(),
+                        volumes: Vec::new(),
+                        sensors: vec![provider_error_reading(
+                            "storage.provider.status",
+                            "Storage Provider",
+                            HardwareCategory::Storage,
+                            &err,
+                        )],
+                    },
+                    true,
+                    true,
+                    true,
+                ),
+                PollOutcome::BreakerOpen(err) => (
+                    StorageSnapshot {
+                        physical_disks: Vec::new(),
+                        volumes: Vec::new(),
+                        sensors: vec![provider_error_reading(
+                            "storage.provider.status",
+                            "Storage Provider",
+                            HardwareCategory::Storage,
+                            &err,
+                        )],
+                    },
+                    false,
+                    true,
+                    false,
+                ),
+            };
+        if record_miss {
+            self.metrics
+                .storage
+                .record_miss(t0.elapsed().as_micros() as u64, is_err);
+        }
+        if cacheable && ttl.is_some() {
             self.storage_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, false)
+        (snap, !record_miss)
     }
 
     /// Queries network interface statistics, link speeds, and live throughput.
@@ -685,32 +734,51 @@ impl HardwareMonitor {
             return (cached.clone(), true);
         }
         let t0 = Instant::now();
-        let mut is_err = false;
-        let read_res = self.poll_with_breaker(HardwareCategory::Network, |p, _| p.network.read());
-        let snap = match read_res {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                is_err = true;
-                NetworkSnapshot {
-                    interfaces: Vec::new(),
-                    total_download_bytes_per_sec: None,
-                    total_upload_bytes_per_sec: None,
-                    sensors: vec![provider_error_reading(
-                        "network.provider.status",
-                        "Network Provider",
-                        HardwareCategory::Network,
-                        &err,
-                    )],
-                }
-            }
-        };
-        self.metrics
-            .network
-            .record_miss(t0.elapsed().as_micros() as u64, is_err);
-        if ttl.is_some() {
+        let (snap, record_miss, is_err, cacheable) =
+            match self.poll_with_breaker(HardwareCategory::Network, |p, _| p.network.read()) {
+                PollOutcome::Ok(snapshot) => (snapshot, true, false, true),
+                PollOutcome::Failed(err) => (
+                    NetworkSnapshot {
+                        interfaces: Vec::new(),
+                        total_download_bytes_per_sec: None,
+                        total_upload_bytes_per_sec: None,
+                        sensors: vec![provider_error_reading(
+                            "network.provider.status",
+                            "Network Provider",
+                            HardwareCategory::Network,
+                            &err,
+                        )],
+                    },
+                    true,
+                    true,
+                    true,
+                ),
+                PollOutcome::BreakerOpen(err) => (
+                    NetworkSnapshot {
+                        interfaces: Vec::new(),
+                        total_download_bytes_per_sec: None,
+                        total_upload_bytes_per_sec: None,
+                        sensors: vec![provider_error_reading(
+                            "network.provider.status",
+                            "Network Provider",
+                            HardwareCategory::Network,
+                            &err,
+                        )],
+                    },
+                    false,
+                    true,
+                    false,
+                ),
+            };
+        if record_miss {
+            self.metrics
+                .network
+                .record_miss(t0.elapsed().as_micros() as u64, is_err);
+        }
+        if cacheable && ttl.is_some() {
             self.network_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, false)
+        (snap, !record_miss)
     }
 
     /// Queries general system information, OS metadata, SMBIOS identity, and uptime.
@@ -727,31 +795,41 @@ impl HardwareMonitor {
             return (cached.clone(), true);
         }
         let t0 = Instant::now();
-        let mut is_err = false;
-        let read_res = self.poll_with_breaker(HardwareCategory::System, |p, include_proc| {
-            p.system.read(include_proc)
-        });
-        let snap = match read_res {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                is_err = true;
-                let mut empty = empty_system_snapshot();
+        let (snap, record_miss, is_err, cacheable) = match self
+            .poll_with_breaker(HardwareCategory::System, |p, include_proc| {
+                p.system.read(include_proc)
+            }) {
+            PollOutcome::Ok(snapshot) => (snapshot, true, false, true),
+            PollOutcome::Failed(err) => {
+                let mut empty = SystemSnapshot::default();
                 empty.sensors.push(provider_error_reading(
                     "system.provider.status",
                     "System Provider",
                     HardwareCategory::System,
                     &err,
                 ));
-                empty
+                (empty, true, true, true)
+            }
+            PollOutcome::BreakerOpen(err) => {
+                let mut empty = SystemSnapshot::default();
+                empty.sensors.push(provider_error_reading(
+                    "system.provider.status",
+                    "System Provider",
+                    HardwareCategory::System,
+                    &err,
+                ));
+                (empty, false, true, false)
             }
         };
-        self.metrics
-            .system
-            .record_miss(t0.elapsed().as_micros() as u64, is_err);
-        if ttl.is_some() {
+        if record_miss {
+            self.metrics
+                .system
+                .record_miss(t0.elapsed().as_micros() as u64, is_err);
+        }
+        if cacheable && ttl.is_some() {
             self.system_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, false)
+        (snap, !record_miss)
     }
 
     /// Queries documented user-mode thermal interfaces (such as ACPI thermal zones).
@@ -770,29 +848,45 @@ impl HardwareMonitor {
             return (cached.clone(), true);
         }
         let t0 = Instant::now();
-        let mut is_err = false;
-        let read_res = self.poll_with_breaker(HardwareCategory::Thermal, |p, _| p.thermal.read());
-        let snap = match read_res {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                is_err = true;
-                ThermalSnapshot {
-                    sensors: vec![provider_error_reading(
-                        "thermal.provider.status",
-                        "Thermal Provider",
-                        HardwareCategory::Thermal,
-                        &err,
-                    )],
-                }
-            }
-        };
-        self.metrics
-            .thermal
-            .record_miss(t0.elapsed().as_micros() as u64, is_err);
-        if ttl.is_some() {
+        let (snap, record_miss, is_err, cacheable) =
+            match self.poll_with_breaker(HardwareCategory::Thermal, |p, _| p.thermal.read()) {
+                PollOutcome::Ok(snapshot) => (snapshot, true, false, true),
+                PollOutcome::Failed(err) => (
+                    ThermalSnapshot {
+                        sensors: vec![provider_error_reading(
+                            "thermal.provider.status",
+                            "Thermal Provider",
+                            HardwareCategory::Thermal,
+                            &err,
+                        )],
+                    },
+                    true,
+                    true,
+                    true,
+                ),
+                PollOutcome::BreakerOpen(err) => (
+                    ThermalSnapshot {
+                        sensors: vec![provider_error_reading(
+                            "thermal.provider.status",
+                            "Thermal Provider",
+                            HardwareCategory::Thermal,
+                            &err,
+                        )],
+                    },
+                    false,
+                    true,
+                    false,
+                ),
+            };
+        if record_miss {
+            self.metrics
+                .thermal
+                .record_miss(t0.elapsed().as_micros() as u64, is_err);
+        }
+        if cacheable && ttl.is_some() {
             self.thermal_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, false)
+        (snap, !record_miss)
     }
 
     /// Enumerates active OS processes on demand.
@@ -1021,7 +1115,8 @@ impl SharedMonitor {
     /// readers take only a non-blocking `RwLock::read()` and never contend on the polling `Mutex`,
     /// always returning [`DataFreshness::Cached`].
     pub fn read_all(&self) -> Result<Arc<HardwareSnapshot>, ChlError> {
-        if let Some(interval) = self.min_refresh_interval
+        let active_interval = self.min_refresh_interval.filter(|i| !i.is_zero());
+        if let Some(interval) = active_interval
             && let Some(pub_snap) = self.read_latest().as_ref()
             && pub_snap.captured_at.elapsed() < interval
         {
@@ -1033,26 +1128,45 @@ impl SharedMonitor {
         // `read_all()`, `set_state()`, and `trim_memory()` cannot resurrect stale snapshots
         // or invert publication order.
         let mut inner = self.lock();
+
+        // Double-checked locking: coalesce burst waiters onto the snapshot just published by
+        // the winning thread without entering `read_all_shared()`, cloning twice, taking
+        // `write_latest()`, or degrading `latest_snapshot().freshness` from Fresh to Cached.
+        if let Some(interval) = active_interval
+            && let Some(pub_snap) = self.read_latest().as_ref()
+            && pub_snap.captured_at.elapsed() < interval
+        {
+            self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(Arc::clone(&pub_snap.cached));
+        }
+
         let snap = inner.read_all_shared()?;
+        if snap.freshness == DataFreshness::Cached && self.read_latest().is_some() {
+            return Ok(snap);
+        }
+
         let captured_at = if snap.freshness == DataFreshness::Cached {
             inner.last_poll.unwrap_or_else(Instant::now)
         } else {
             Instant::now()
         };
-        let cached =
-            if self.min_refresh_interval.is_some() && snap.freshness != DataFreshness::Cached {
-                let mut c = (*snap).clone();
-                c.freshness = DataFreshness::Cached;
-                Arc::new(c)
-            } else {
-                Arc::clone(&snap)
-            };
-        let mut guard = self.write_latest();
-        *guard = Some(PublishedSnapshot {
-            captured_at,
-            latest: Arc::clone(&snap),
-            cached,
-        });
+        let cached = if active_interval.is_some() && snap.freshness != DataFreshness::Cached {
+            let mut c = (*snap).clone();
+            c.freshness = DataFreshness::Cached;
+            Arc::new(c)
+        } else {
+            Arc::clone(&snap)
+        };
+        let old = {
+            let mut guard = self.write_latest();
+            guard.replace(PublishedSnapshot {
+                captured_at,
+                latest: Arc::clone(&snap),
+                cached,
+            })
+        };
+        drop(inner);
+        drop(old);
         Ok(snap)
     }
 
@@ -1110,8 +1224,9 @@ impl SharedMonitor {
     /// non-blocking [`SharedMonitor::read_all`] fast-path hits.
     #[must_use]
     pub fn metrics(&self) -> MonitorMetrics {
-        let mut metrics = self.lock().metrics().clone();
-        let fast_hits = self.fast_path_hits.load(Ordering::Relaxed);
+        let inner = self.lock();
+        let mut metrics = inner.metrics().clone();
+        let fast_hits = self.fast_path_hits.load(Ordering::Acquire);
         metrics.read_all.calls = metrics.read_all.calls.saturating_add(fast_hits);
         metrics.read_all.cache_hits = metrics.read_all.cache_hits.saturating_add(fast_hits);
         metrics
@@ -1121,7 +1236,7 @@ impl SharedMonitor {
     pub fn reset_metrics(&self) {
         let mut inner = self.lock();
         inner.reset_metrics();
-        self.fast_path_hits.store(0, Ordering::Relaxed);
+        self.fast_path_hits.store(0, Ordering::Release);
     }
 
     /// Clears internal snapshot caches and manually asks Windows to trim cold pages via
@@ -1135,7 +1250,9 @@ impl SharedMonitor {
     pub fn trim_memory(&self) {
         let mut inner = self.lock();
         inner.trim_memory();
-        *self.write_latest() = None;
+        let old = self.write_latest().take();
+        drop(inner);
+        drop(old);
     }
 
     /// Returns the current lifecycle operating mode (`Inactive`, `Waiting`, or `Active`).
@@ -1149,9 +1266,14 @@ impl SharedMonitor {
     pub fn set_state(&self, state: MonitorState) -> Result<(), ChlError> {
         let mut inner = self.lock();
         let res = inner.set_state(state);
-        if res.is_ok() && matches!(state, MonitorState::Inactive | MonitorState::Waiting) {
-            *self.write_latest() = None;
-        }
+        let old = if res.is_ok() && matches!(state, MonitorState::Inactive | MonitorState::Waiting)
+        {
+            self.write_latest().take()
+        } else {
+            None
+        };
+        drop(inner);
+        drop(old);
         res
     }
 
@@ -1262,79 +1384,10 @@ fn create_native_providers(config: &MonitorConfig) -> Result<ProviderSet, ChlErr
     }
 }
 
-fn empty_cpu_snapshot() -> CpuSnapshot {
-    CpuSnapshot {
-        info: CpuInfo {
-            name: String::new(),
-            vendor: String::new(),
-            physical_cores: 0,
-            logical_processors: 0,
-            packages: 0,
-            caches: Vec::new(),
-            efficiency_classes: Vec::new(),
-        },
-        total_utilization_percent: None,
-        per_core_utilization_percent: Vec::new(),
-        current_frequency_mhz: None,
-        max_frequency_mhz: None,
-        per_core_frequency_mhz: Vec::new(),
-        package_temperature_celsius: None,
-        package_power_watts: None,
-        sensors: Vec::new(),
-    }
-}
-
-fn empty_memory_snapshot() -> MemorySnapshot {
-    MemorySnapshot {
-        total_physical_bytes: 0,
-        available_physical_bytes: 0,
-        used_physical_bytes: 0,
-        utilization_percent: 0.0,
-        total_pagefile_bytes: 0,
-        available_pagefile_bytes: 0,
-        total_virtual_bytes: 0,
-        available_virtual_bytes: 0,
-        commit_total_bytes: None,
-        commit_limit_bytes: None,
-        kernel_paged_bytes: None,
-        kernel_nonpaged_bytes: None,
-        kernel_total_bytes: None,
-        system_cache_bytes: None,
-        handle_count: None,
-        thread_count: None,
-        sensors: Vec::new(),
-    }
-}
-
-fn empty_system_snapshot() -> SystemSnapshot {
-    SystemSnapshot {
-        os: OsInfo {
-            name: String::new(),
-            display_version: None,
-            build: String::new(),
-            architecture: String::new(),
-            hostname: String::new(),
-        },
-        hardware: HardwareIdentity {
-            system_manufacturer: None,
-            system_product: None,
-            baseboard_manufacturer: None,
-            baseboard_product: None,
-            bios_vendor: None,
-            bios_version: None,
-        },
-        uptime_seconds: 0,
-        battery: BatteryInfo {
-            has_battery: false,
-            ac_online: None,
-            charge_percent: None,
-            is_charging: false,
-            remaining_seconds: None,
-        },
-        process_count: None,
-        processes: None,
-        sensors: Vec::new(),
-    }
+enum PollOutcome<T> {
+    Ok(T),
+    Failed(ChlError),
+    BreakerOpen(ChlError),
 }
 
 const fn breaker_index(cat: HardwareCategory) -> usize {
@@ -1624,6 +1677,14 @@ fn provider_error_reading(
             category,
             SensorUnit::Unitless,
             DataSource::Unknown,
+        ),
+        ChlError::InitializationFailed(msg) => SensorReading::initialization_failed(
+            id,
+            name,
+            category,
+            SensorUnit::Unitless,
+            DataSource::Unknown,
+            msg.clone(),
         ),
         other => SensorReading::query_failed(
             id,

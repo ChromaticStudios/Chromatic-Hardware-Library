@@ -2458,11 +2458,19 @@ fn shared_monitor_latest_snapshot_fast_path_and_linux_rapl_math() {
         compute_rapl_power_watts(100_000_000, 100_000_000, Some(200_000_000), 0.001),
         None
     );
-    // Discontinuity / suspend-resume guard (> 3600s elapsed)
+    // Discontinuity / multi-wrap guard (> max safe elapsed ceiling)
     assert_eq!(
         compute_rapl_power_watts(100_000_000, 200_000_000, Some(300_000_000), 4000.0),
         None
     );
+    // Small 32-bit counter (65 kJ): dynamic ceiling (~216.7s at 300 W) rejects 300s gap
+    assert_eq!(
+        compute_rapl_power_watts(10_000_000, 20_000_000, Some(65_000_000_000), 300.0),
+        None
+    );
+    // Unrounded value preserved for multi-socket summing (no double rounding)
+    let raw_w = compute_rapl_power_watts(0, 1_004, Some(1_000_000_000), 1.0).unwrap();
+    assert!((raw_w - 0.001004).abs() < 1e-9);
 
     // Non-blocking SharedMonitor::latest_snapshot()
     struct SendMemoryProvider;
@@ -2520,4 +2528,191 @@ fn shared_monitor_latest_snapshot_fast_path_and_linux_rapl_math() {
         .set_state(MonitorState::Waiting)
         .expect("Waiting clears latest_snapshot");
     assert!(shared.latest_snapshot().is_none());
+}
+
+#[test]
+fn linux_rapl_discovery_subzones_multi_socket_and_hwmon_priority() {
+    use std::fs;
+    use std::time::{Duration, Instant, SystemTime};
+
+    use crate::providers::linux::cpu::{
+        RaplDomainState, discover_rapl_domains_in, read_cpu_package_temp_hwmon_in,
+        sample_rapl_watts,
+    };
+
+    let base = std::env::temp_dir().join(format!(
+        "chl_rapl_test_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+
+    // 1. hwmon priority: acpitz listed first, coretemp listed second -> must pick coretemp.
+    let hwmon = base.join("hwmon");
+    let h0 = hwmon.join("hwmon0");
+    let h1 = hwmon.join("hwmon1");
+    fs::create_dir_all(&h0).unwrap();
+    fs::create_dir_all(&h1).unwrap();
+    fs::write(h0.join("name"), "acpitz\n").unwrap();
+    fs::write(h0.join("temp1_input"), "27800\n").unwrap();
+    fs::write(h1.join("name"), "coretemp\n").unwrap();
+    fs::write(h1.join("temp1_input"), "62000\n").unwrap();
+    assert_eq!(read_cpu_package_temp_hwmon_in(&hwmon), Some(62.0));
+
+    // 2. RAPL discovery skips disabled, psys, and subzones, keeps package-0.
+    // Windows NTFS forbids `:` in folder names, so Linux CI exercises real colon-delimited names.
+    let rapl_root = base.join("intel-rapl");
+    #[cfg(unix)]
+    let (pkg0, sub_core, psys, disabled) = (
+        rapl_root.join("intel-rapl:0"),
+        rapl_root.join("intel-rapl:0:0"),
+        rapl_root.join("intel-rapl:1"),
+        rapl_root.join("intel-rapl:2"),
+    );
+    #[cfg(not(unix))]
+    let (pkg0, sub_core, psys, disabled) = (
+        rapl_root.join("intel-rapl-0"),
+        rapl_root.join("intel-rapl-0-0"),
+        rapl_root.join("intel-rapl-1"),
+        rapl_root.join("intel-rapl-2"),
+    );
+    for d in [&pkg0, &sub_core, &psys, &disabled] {
+        fs::create_dir_all(d).unwrap();
+        fs::write(d.join("energy_uj"), "1000000\n").unwrap();
+        fs::write(d.join("max_energy_range_uj"), "1000000000\n").unwrap();
+    }
+    fs::write(pkg0.join("name"), "package-0\n").unwrap();
+    fs::write(pkg0.join("enabled"), "1\n").unwrap();
+    fs::write(sub_core.join("name"), "core\n").unwrap();
+    fs::write(psys.join("name"), "psys\n").unwrap();
+    fs::write(disabled.join("name"), "package-1\n").unwrap();
+    fs::write(disabled.join("enabled"), "0\n").unwrap();
+
+    let found = discover_rapl_domains_in(&[rapl_root.as_path()]);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].energy_path.starts_with(&pkg0));
+
+    // 3. Multi-socket: if socket 1 fails to read, must NOT return partial socket 0 watts.
+    let s0 = base.join("sock0");
+    let s1 = base.join("sock1");
+    fs::create_dir_all(&s0).unwrap();
+    fs::create_dir_all(&s1).unwrap();
+    fs::write(s0.join("energy_uj"), "50000000\n").unwrap();
+    fs::write(s0.join("max_energy_range_uj"), "10000000000\n").unwrap();
+    let mut domains = vec![
+        RaplDomainState {
+            energy_path: s0.join("energy_uj"),
+            max_range_path: s0.join("max_energy_range_uj"),
+            max_range_uj: Some(10_000_000_000),
+            prev: Some((
+                0,
+                Instant::now() - Duration::from_secs(1),
+                SystemTime::now() - Duration::from_secs(1),
+            )),
+        },
+        RaplDomainState {
+            energy_path: s1.join("energy_uj"), // missing -> partial failure
+            max_range_path: s1.join("max_energy_range_uj"),
+            max_range_uj: Some(10_000_000_000),
+            prev: Some((
+                0,
+                Instant::now() - Duration::from_secs(1),
+                SystemTime::now() - Duration::from_secs(1),
+            )),
+        },
+    ];
+    assert_eq!(sample_rapl_watts(&mut domains).watts, None);
+
+    // 4. Tiny delta rounding to 0.00 must return None (never Some(0.0)).
+    fs::write(s0.join("energy_uj"), "1000\n").unwrap();
+    let mut single = vec![RaplDomainState {
+        energy_path: s0.join("energy_uj"),
+        max_range_path: s0.join("max_energy_range_uj"),
+        max_range_uj: Some(10_000_000_000),
+        prev: Some((
+            0,
+            Instant::now() - Duration::from_secs(1),
+            SystemTime::now() - Duration::from_secs(1),
+        )),
+    }];
+    assert_eq!(sample_rapl_watts(&mut single).watts, None);
+
+    // 5. Suspend/resume wall-clock jump invalidates baseline instead of returning bogus watts.
+    fs::write(s0.join("energy_uj"), "50000000\n").unwrap();
+    let mut suspended = vec![RaplDomainState {
+        energy_path: s0.join("energy_uj"),
+        max_range_path: s0.join("max_energy_range_uj"),
+        max_range_uj: Some(10_000_000_000),
+        prev: Some((
+            0,
+            Instant::now() - Duration::from_secs(1),
+            SystemTime::now() - Duration::from_secs(120),
+        )),
+    }];
+    assert_eq!(sample_rapl_watts(&mut suspended).watts, None);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn breaker_open_does_not_inflate_latency_and_preserves_initialization_failed() {
+    struct InitFailCpu;
+    impl CpuProvider for InitFailCpu {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            Err(ChlError::InitializationFailed("dxgi missing".to_owned()))
+        }
+    }
+    struct DefaultMem;
+    impl MemoryProvider for DefaultMem {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            Ok(MemorySnapshot::default())
+        }
+    }
+
+    let mut monitor = HardwareMonitor::with_providers(
+        MonitorConfig::new()
+            .with_category_cache_ttl(Some(Duration::from_secs(30)))
+            .with_provider_failure_backoff(Some(Duration::from_secs(30))),
+        ProviderSet {
+            cpu: Box::new(InitFailCpu),
+            memory: Box::new(DefaultMem),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+
+    let snap = monitor.cpu();
+    assert!(matches!(
+        snap.sensors[0].status,
+        ReadingStatus::InitializationFailed(ref msg) if msg.contains("dxgi missing")
+    ));
+
+    // Expire category cache by clearing caches (preserves breaker state).
+    let mut m_no_ttl = HardwareMonitor::with_providers(
+        MonitorConfig::new()
+            .with_category_cache_ttl(None)
+            .with_provider_failure_backoff(Some(Duration::from_secs(30))),
+        ProviderSet {
+            cpu: Box::new(InitFailCpu),
+            memory: Box::new(DefaultMem),
+            gpu: Box::new(MockGpuProvider),
+            storage: Box::new(MockStorageProvider),
+            network: Box::new(MockNetworkProvider),
+            system: Box::new(MockSystemProvider),
+            thermal: Box::new(MockThermalProvider),
+        },
+    );
+    // 3 failures trip breaker; 4th call hits BreakerOpen and must NOT record a 4th miss/error.
+    for _ in 0..4 {
+        let _ = m_no_ttl.cpu();
+    }
+    assert_eq!(m_no_ttl.metrics().cpu.cache_misses, 3);
+    assert_eq!(m_no_ttl.metrics().cpu.errors, 3);
 }

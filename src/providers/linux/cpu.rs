@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::{ThermalSamplingMode, average_exact2};
 use crate::error::ChlError;
@@ -18,10 +18,17 @@ use crate::types::{
     CpuInfo, CpuSnapshot, DataSource, HardwareCategory, SensorReading, SensorUnit, SensorValue,
 };
 
-struct RaplDomainState {
-    dir: PathBuf,
-    max_range_uj: Option<u64>,
-    prev: Option<(u64, Instant)>,
+pub(crate) struct RaplDomainState {
+    pub(crate) energy_path: PathBuf,
+    pub(crate) max_range_path: PathBuf,
+    pub(crate) max_range_uj: Option<u64>,
+    pub(crate) prev: Option<(u64, Instant, SystemTime)>,
+}
+
+pub(crate) struct RaplSample {
+    pub(crate) watts: Option<f64>,
+    pub(crate) access_denied: bool,
+    pub(crate) io_error: Option<String>,
 }
 
 /// Native Linux CPU telemetry provider.
@@ -203,7 +210,8 @@ impl CpuProvider for LinuxCpuProvider {
                 DataSource::Hwmon,
             ));
         }
-        let (package_power_watts, rapl_access_denied) = sample_rapl_watts(&mut self.rapl_domains);
+        let rapl_sample = sample_rapl_watts(&mut self.rapl_domains);
+        let package_power_watts = rapl_sample.watts;
 
         if let Some(watts) = package_power_watts {
             sensors.push(SensorReading::ok(
@@ -214,13 +222,22 @@ impl CpuProvider for LinuxCpuProvider {
                 SensorUnit::Watts,
                 DataSource::SysFs,
             ));
-        } else if rapl_access_denied {
+        } else if rapl_sample.access_denied {
             sensors.push(SensorReading::access_denied(
                 cpu_sensors::ID_PACKAGE_POWER,
                 "CPU Package Power",
                 HardwareCategory::Cpu,
                 SensorUnit::Watts,
                 DataSource::SysFs,
+            ));
+        } else if let Some(msg) = rapl_sample.io_error {
+            sensors.push(SensorReading::query_failed(
+                cpu_sensors::ID_PACKAGE_POWER,
+                "CPU Package Power",
+                HardwareCategory::Cpu,
+                SensorUnit::Watts,
+                DataSource::SysFs,
+                msg,
             ));
         } else {
             sensors.push(SensorReading::unavailable(
@@ -282,38 +299,59 @@ fn read_linux_frequencies(
 }
 
 fn read_cpu_package_temp_hwmon() -> Option<f64> {
-    let entries = fs::read_dir("/sys/class/hwmon").ok()?;
-    for entry in entries.flatten() {
-        let dir = entry.path();
+    read_cpu_package_temp_hwmon_in(Path::new("/sys/class/hwmon"))
+}
+
+pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+
+    let mut acpi_fallback: Option<f64> = None;
+    for dir in dirs {
         let Some(name) = read_trimmed(&dir.join("name")) else {
             continue;
         };
-        if matches!(
-            name.as_str(),
-            "coretemp" | "k10temp" | "zenpower" | "acpitz"
-        ) && let Some(raw) = read_trimmed(&dir.join("temp1_input"))
+        let is_cpu_sensor = matches!(name.as_str(), "coretemp" | "k10temp" | "zenpower");
+        let is_acpi = name == "acpitz";
+        if (!is_cpu_sensor && !is_acpi) || (is_acpi && acpi_fallback.is_some()) {
+            continue;
+        }
+        if let Some(raw) = read_trimmed(&dir.join("temp1_input"))
             && let Some(temp) = parse_hwmon_millidegrees(&raw)
         {
-            return Some(temp);
+            if is_cpu_sensor {
+                return Some(temp);
+            }
+            acpi_fallback = Some(temp);
         }
     }
-    None
+    acpi_fallback
 }
 
 fn discover_rapl_domains() -> Vec<RaplDomainState> {
-    const ROOTS: &[&str] = &[
-        "/sys/class/powercap/intel-rapl",
-        "/sys/class/powercap/intel-rapl-mmio",
-        "/sys/class/powercap/amd-rapl",
+    let roots = [
+        Path::new("/sys/class/powercap/intel-rapl"),
+        Path::new("/sys/class/powercap/intel-rapl-mmio"),
     ];
+    discover_rapl_domains_in(&roots)
+}
+
+pub(crate) fn discover_rapl_domains_in(roots: &[&Path]) -> Vec<RaplDomainState> {
     let mut domains = Vec::new();
-    for root in ROOTS {
-        let Ok(entries) = fs::read_dir(root) else {
+    for root in roots {
+        let Ok(read_dir) = fs::read_dir(root) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            if !dir.join("energy_uj").exists() {
+        let mut dirs: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).collect();
+        dirs.sort();
+
+        for dir in dirs {
+            let energy_path = dir.join("energy_uj");
+            if fs::symlink_metadata(&energy_path).is_err() {
                 continue;
             }
             if let Some(enabled) = read_trimmed(&dir.join("enabled"))
@@ -321,24 +359,28 @@ fn discover_rapl_domains() -> Vec<RaplDomainState> {
             {
                 continue;
             }
-            // Prefer package-level domains (`package-0`, `package-1`, ...); skip subzones (core/dram).
+            // Select package-level domains (`package-0`, `package-1`, ...); skip subzones (`core`, `dram`, `psys`).
             let name = read_trimmed(&dir.join("name")).unwrap_or_default();
-            let is_package = name.starts_with("package")
-                || (name.is_empty()
-                    && dir
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| !n.contains(':')));
-            if !is_package && !name.is_empty() {
+            let is_package = if !name.is_empty() {
+                name.starts_with("package")
+            } else {
+                // Top-level powercap zone dirs follow `<driver>:<socket>` (exactly one `:`).
+                // Subzones follow `<driver>:<socket>:<subzone>` (two `:`).
+                dir.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.matches(':').count() == 1)
+            };
+            if !is_package {
                 continue;
             }
-            let max_range_uj = read_trimmed(&dir.join("max_energy_range_uj"))
-                .and_then(|s| parse_rapl_energy_uj(&s));
-            let prev = read_trimmed(&dir.join("energy_uj"))
+            let max_range_path = dir.join("max_energy_range_uj");
+            let max_range_uj = read_trimmed(&max_range_path).and_then(|s| parse_rapl_energy_uj(&s));
+            let prev = read_trimmed(&energy_path)
                 .and_then(|s| parse_rapl_energy_uj(&s))
-                .map(|uj| (uj, Instant::now()));
+                .map(|uj| (uj, Instant::now(), SystemTime::now()));
             domains.push(RaplDomainState {
-                dir,
+                energy_path,
+                max_range_path,
                 max_range_uj,
                 prev,
             });
@@ -347,66 +389,90 @@ fn discover_rapl_domains() -> Vec<RaplDomainState> {
             break;
         }
     }
-
-    if domains.is_empty() {
-        let fallback = PathBuf::from("/sys/class/powercap/intel-rapl/intel-rapl:0");
-        if fallback.join("energy_uj").exists() {
-            let max_range_uj = read_trimmed(&fallback.join("max_energy_range_uj"))
-                .and_then(|s| parse_rapl_energy_uj(&s));
-            let prev = read_trimmed(&fallback.join("energy_uj"))
-                .and_then(|s| parse_rapl_energy_uj(&s))
-                .map(|uj| (uj, Instant::now()));
-            domains.push(RaplDomainState {
-                dir: fallback,
-                max_range_uj,
-                prev,
-            });
-        }
-    }
     domains
 }
 
-fn sample_rapl_watts(domains: &mut [RaplDomainState]) -> (Option<f64>, bool) {
-    let mut total_watts = 0.0;
-    let mut any_valid = false;
-    let mut any_denied = false;
+pub(crate) fn sample_rapl_watts(domains: &mut [RaplDomainState]) -> RaplSample {
+    if domains.is_empty() {
+        return RaplSample {
+            watts: None,
+            access_denied: false,
+            io_error: None,
+        };
+    }
 
-    for domain in domains {
+    let mut total_watts = 0.0;
+    let mut valid_count = 0usize;
+    let mut any_denied = false;
+    let mut first_io_error: Option<String> = None;
+
+    for domain in domains.iter_mut() {
         if domain.max_range_uj.is_none() {
-            domain.max_range_uj = read_trimmed(&domain.dir.join("max_energy_range_uj"))
-                .and_then(|s| parse_rapl_energy_uj(&s));
+            domain.max_range_uj =
+                read_trimmed(&domain.max_range_path).and_then(|s| parse_rapl_energy_uj(&s));
         }
-        match read_trimmed_checked(&domain.dir.join("energy_uj")) {
+        match read_trimmed_checked(&domain.energy_path) {
             Ok(Some(raw)) => {
                 if let Some(curr_uj) = parse_rapl_energy_uj(&raw) {
-                    let now = Instant::now();
-                    if let Some((prev_uj, prev_ts)) = domain.prev {
-                        let elapsed = now.duration_since(prev_ts).as_secs_f64();
-                        if let Some(watts) =
-                            compute_rapl_power_watts(prev_uj, curr_uj, domain.max_range_uj, elapsed)
-                        {
+                    let now_mono = Instant::now();
+                    let now_wall = SystemTime::now();
+                    if let Some((prev_uj, prev_mono, prev_wall)) = domain.prev {
+                        let elapsed_mono = now_mono.duration_since(prev_mono).as_secs_f64();
+                        // Detect S3/s2idle suspend where CLOCK_MONOTONIC freezes while wall clock
+                        // advances (or jumps backward), invalidating the previous energy baseline.
+                        let wall_discontinuity = match now_wall.duration_since(prev_wall) {
+                            Ok(wall_delta) => wall_delta.as_secs_f64() > elapsed_mono + 5.0,
+                            Err(_) => true,
+                        };
+                        if wall_discontinuity {
+                            domain.prev = Some((curr_uj, now_mono, now_wall));
+                            continue;
+                        }
+                        if let Some(watts) = compute_rapl_power_watts(
+                            prev_uj,
+                            curr_uj,
+                            domain.max_range_uj,
+                            elapsed_mono,
+                        ) {
                             total_watts += watts;
-                            any_valid = true;
-                            domain.prev = Some((curr_uj, now));
-                        } else if elapsed > 3600.0 || curr_uj < prev_uj {
-                            // Re-baseline after suspend/resume or counter reset.
-                            domain.prev = Some((curr_uj, now));
+                            valid_count += 1;
+                            domain.prev = Some((curr_uj, now_mono, now_wall));
+                        } else if curr_uj != prev_uj {
+                            // Re-baseline after wrap/range overflow, multi-wrap gap, or >2000 W spike.
+                            domain.prev = Some((curr_uj, now_mono, now_wall));
                         }
                     } else {
-                        domain.prev = Some((curr_uj, now));
+                        domain.prev = Some((curr_uj, now_mono, now_wall));
                     }
                 }
             }
             Err(ErrorKind::PermissionDenied) => {
                 any_denied = true;
             }
-            _ => {}
+            Err(kind) => {
+                if first_io_error.is_none() {
+                    first_io_error = Some(format!("RAPL read failed ({kind:?})"));
+                }
+            }
+            Ok(None) => {}
         }
     }
 
-    if any_valid {
-        (Some((total_watts * 100.0).round() / 100.0), false)
+    // Require every discovered package domain to return a valid reading so multi-socket systems
+    // never silently report a partial single-socket total as full CPU package power.
+    if valid_count == domains.len() {
+        let rounded = (total_watts * 100.0).round() / 100.0;
+        let watts = (rounded > 0.0).then_some(rounded);
+        RaplSample {
+            watts,
+            access_denied: false,
+            io_error: None,
+        }
     } else {
-        (None, any_denied)
+        RaplSample {
+            watts: None,
+            access_denied: any_denied,
+            io_error: first_io_error,
+        }
     }
 }

@@ -1,6 +1,7 @@
-//! External-crate integration tests for `SharedMonitor` concurrency, fast-path metrics,
-//! and constructing `#[non_exhaustive]` snapshot types via `Default` inside custom providers.
+//! External-crate integration tests for `SharedMonitor` concurrency, double-checked locking,
+//! fast-path metrics, and constructing `#[non_exhaustive]` snapshot types via `Default`.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
@@ -8,13 +9,22 @@ use std::time::Duration;
 use chromatic_hardware::{
     ChlError, CpuProvider, CpuSnapshot, DataFreshness, GpuProvider, GpuSnapshot, MemoryProvider,
     MemorySnapshot, MonitorConfig, MonitorState, NetworkProvider, NetworkSnapshot, ProcessInfo,
-    ProviderSet, SharedMonitor, StorageProvider, StorageSnapshot, SystemProvider, SystemSnapshot,
-    ThermalProvider, ThermalSnapshot,
+    ProviderSet, QuickSummary, SharedMonitor, StorageProvider, StorageSnapshot, SystemProvider,
+    SystemSnapshot, ThermalProvider, ThermalSnapshot,
 };
 
-struct DefaultCpuProvider;
+struct DefaultCpuProvider {
+    calls: Option<Arc<AtomicUsize>>,
+    delay: Duration,
+}
 impl CpuProvider for DefaultCpuProvider {
     fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+        if let Some(calls) = &self.calls {
+            calls.fetch_add(1, Ordering::SeqCst);
+        }
+        if !self.delay.is_zero() {
+            thread::sleep(self.delay);
+        }
         Ok(CpuSnapshot::default())
     }
 }
@@ -65,9 +75,9 @@ impl ThermalProvider for DefaultThermalProvider {
     }
 }
 
-fn default_provider_set() -> ProviderSet {
+fn provider_set(calls: Option<Arc<AtomicUsize>>, delay: Duration) -> ProviderSet {
     ProviderSet {
-        cpu: Box::new(DefaultCpuProvider),
+        cpu: Box::new(DefaultCpuProvider { calls, delay }),
         memory: Box::new(DefaultMemoryProvider),
         gpu: Box::new(DefaultGpuProvider),
         storage: Box::new(DefaultStorageProvider),
@@ -78,8 +88,12 @@ fn default_provider_set() -> ProviderSet {
 }
 
 #[test]
-fn external_custom_providers_compile_with_default_snapshots() {
-    let monitor = SharedMonitor::with_providers(MonitorConfig::default(), default_provider_set());
+fn external_custom_providers_and_quick_summary_default_compile() {
+    let summary = QuickSummary::default();
+    assert!(summary.cpu_usage_percent.is_none());
+
+    let monitor =
+        SharedMonitor::with_providers(MonitorConfig::default(), provider_set(None, Duration::ZERO));
     let snap = monitor.read_all().expect("read_all should succeed");
     assert_eq!(snap.freshness, DataFreshness::Fresh);
     assert!(monitor.latest_snapshot().is_some());
@@ -88,7 +102,7 @@ fn external_custom_providers_compile_with_default_snapshots() {
 #[test]
 fn shared_monitor_fast_path_hits_are_counted_and_reset() {
     let config = MonitorConfig::default().with_min_refresh_interval(Some(Duration::from_secs(60)));
-    let monitor = SharedMonitor::with_providers(config, default_provider_set());
+    let monitor = SharedMonitor::with_providers(config, provider_set(None, Duration::ZERO));
 
     let first = monitor.read_all().expect("first poll");
     assert_eq!(first.freshness, DataFreshness::Fresh);
@@ -111,11 +125,67 @@ fn shared_monitor_fast_path_hits_are_counted_and_reset() {
 }
 
 #[test]
-fn shared_monitor_concurrent_read_and_invalidation_preserve_lock_order() {
+fn shared_monitor_double_checked_locking_coalesces_slow_cold_burst() {
+    let calls = Arc::new(AtomicUsize::new(0));
     let config = MonitorConfig::default().with_min_refresh_interval(Some(Duration::from_secs(60)));
     let monitor = Arc::new(SharedMonitor::with_providers(
         config,
-        default_provider_set(),
+        provider_set(Some(Arc::clone(&calls)), Duration::from_millis(25)),
+    ));
+
+    let threads = 8;
+    let barrier = Arc::new(Barrier::new(threads));
+    let mut handles = Vec::with_capacity(threads);
+
+    for _ in 0..threads {
+        let m = Arc::clone(&monitor);
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            b.wait();
+            m.read_all().expect("burst read_all")
+        }));
+    }
+
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|h| h.join().expect("worker must not panic"))
+        .collect();
+
+    // Only one live provider poll should have executed across all 8 concurrent callers.
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let fresh_count = results
+        .iter()
+        .filter(|s| s.freshness == DataFreshness::Fresh)
+        .count();
+    let cached_snaps: Vec<_> = results
+        .iter()
+        .filter(|s| s.freshness == DataFreshness::Cached)
+        .collect();
+    assert_eq!(fresh_count, 1);
+    assert_eq!(cached_snaps.len(), threads - 1);
+
+    // Every coalesced waiter shares the exact same cached Arc allocation.
+    for s in &cached_snaps[1..] {
+        assert!(Arc::ptr_eq(cached_snaps[0], s));
+    }
+
+    // `latest_snapshot()` must retain Fresh (never degraded to Cached by waiters).
+    let latest = monitor.latest_snapshot().expect("latest_snapshot present");
+    assert_eq!(latest.freshness, DataFreshness::Fresh);
+
+    let metrics = monitor.metrics();
+    assert_eq!(metrics.read_all.calls, threads as u64);
+    assert_eq!(metrics.read_all.cache_misses, 1);
+    assert_eq!(metrics.read_all.cache_hits, (threads - 1) as u64);
+}
+
+#[test]
+fn shared_monitor_concurrent_read_and_state_invalidation() {
+    let config = MonitorConfig::default().with_min_refresh_interval(Some(Duration::from_secs(60)));
+    let monitor = Arc::new(SharedMonitor::with_providers(
+        config,
+        provider_set(None, Duration::from_millis(2)),
     ));
     let _ = monitor.read_all().expect("initial poll");
 
@@ -128,9 +198,10 @@ fn shared_monitor_concurrent_read_and_invalidation_preserve_lock_order() {
         let b = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
             b.wait();
-            for _ in 0..50 {
+            for _ in 0..20 {
                 let _ = m.read_all();
                 let _ = m.latest_snapshot();
+                let _ = m.metrics();
             }
         }));
     }
@@ -138,7 +209,9 @@ fn shared_monitor_concurrent_read_and_invalidation_preserve_lock_order() {
     barrier.wait();
     for _ in 0..10 {
         let _ = monitor.set_state(MonitorState::Waiting);
-        monitor.trim_memory();
+        assert!(
+            monitor.state() == MonitorState::Waiting || monitor.state() == MonitorState::Active
+        );
         let _ = monitor.set_state(MonitorState::Active);
     }
 

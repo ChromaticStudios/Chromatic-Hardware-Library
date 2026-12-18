@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.5.1` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): stabilization release decoupling `EmptyWorkingSet` from `MonitorState`, Windows CPU/GPU init isolation, `providers_ok()`/`has_sensor_errors()`/`ReadingStatus::is_error()`, `sensor(id)` unflattened fallback, `AlertThresholds::validate()`, `try_with_providers()`, circuit breaker persistence, `QuickSummary`, `to_prometheus()`, `prelude`, and Windows/Linux parity table. |
-| **Beta / Development** | `beta` | `0.6.0-beta.1` | Non-blocking `SharedMonitor::latest_snapshot()` + `RwLock` cached reads, `#[non_exhaustive]` on all category snapshots, and native Linux `powercap`/RAPL CPU package power (graceful fallback when restricted). |
+| **Beta / Development** | `beta` | `0.6.0-beta.3` | Non-blocking `SharedMonitor::latest_snapshot()` with double-checked locking & atomic fast-path metrics, `#[non_exhaustive]` + `Default` snapshots & `QuickSummary`, hardened Linux `powercap` RAPL (multi-socket, suspend guard, `AccessDenied`), prioritized `hwmon` CPU temp, and circuit-breaker metric hygiene. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App

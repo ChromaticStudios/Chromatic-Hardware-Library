@@ -2,6 +2,31 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.0-beta.3] — Double-Checked `SharedMonitor`, RAPL Discovery/Suspend Fixes & `QuickSummary::default()` (`beta` branch)
+
+Fixes every verified finding from the **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** audits of `v0.6.0-beta.2` (`6ae5dbf`).
+
+### Fixed & Hardened
+- **`SharedMonitor` Double-Checked Locking, Zero-Duration Guard & Metrics Atomicity ([src/monitor.rs](src/monitor.rs))**:
+  - Re-checks `latest_snapshot` immediately after acquiring `self.lock()` (preserving lock order `inner` → `latest_snapshot`), eliminating double deep clones, redundant write locks, and `Fresh` → `Cached` degradation on concurrent bursts.
+  - Skips caching/cloning when `min_refresh_interval == Some(Duration::ZERO)`.
+  - Keeps `self.lock()` held while reading `fast_path_hits` (`Acquire`/`Release`), preventing torn reads against `reset_metrics()`.
+  - Drops evicted `PublishedSnapshot` values outside `RwLockWriteGuard`.
+- **Circuit Breaker & Error Mapping Hygiene ([src/monitor.rs](src/monitor.rs))**:
+  - Added `PollOutcome::{Ok, Failed, BreakerOpen}` so open circuit breakers no longer record fake `0 µs` misses/errors into latency percentiles or extend category caches past `open_until`.
+  - Mapped `ChlError::InitializationFailed` to `SensorReading::initialization_failed(...)` in `provider_error_reading()`.
+  - Replaced dead `empty_{cpu,memory,system}_snapshot()` helpers with `Default::default()`.
+- **Linux `powercap` RAPL & `hwmon` Fixes ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/linux/parsers.rs](src/providers/linux/parsers.rs))**:
+  - Fixed inverted `discover_rapl_domains_in()` filter (`!is_package`) and top-level `<driver>:<socket>` check (`matches(':').count() == 1`), removed blind `intel-rapl:0` fallback that ignored `enabled=0`/`name`, and removed nonexistent `amd-rapl` root.
+  - Added `SystemTime` wall-clock discontinuity check in `sample_rapl_watts()` to catch S3/s2idle suspend/resume when `CLOCK_MONOTONIC` freezes, plus dynamic single-wrap elapsed ceiling for small 32-bit counters and re-baselining on `> 2000 W` spikes.
+  - Stopped partial single-socket RAPL reads from returning as total package power, eliminated double rounding and post-rounding `Some(0.0)` emissions, and surfaced non-`PermissionDenied` I/O errors as `ReadingStatus::QueryFailed`.
+  - Sorted `/sys/class/hwmon` entries and prioritized `coretemp`/`k10temp`/`zenpower` ahead of `acpitz` in `read_cpu_package_temp_hwmon_in()`.
+- **`QuickSummary::default()` & Documentation Sync ([src/types/hardware.rs](src/types/hardware.rs), [src/sensors/cpu.rs](src/sensors/cpu.rs), [README.md](README.md), [README.es.md](README.es.md), [docs/README.md](docs/README.md), [docs/LINUX_SUPPORT.md](docs/LINUX_SUPPORT.md))**:
+  - Derived `Default` on `#[non_exhaustive]` `QuickSummary`, removed orphan doc comment above `NetworkInterfaceInfo`, corrected `README.es.md` (`Waiting` no longer calls `EmptyWorkingSet`), and synced `0.6.0-beta.3` + Linux RAPL documentation.
+- **Tests ([tests/shared_monitor_concurrency.rs](tests/shared_monitor_concurrency.rs), [src/tests.rs](src/tests.rs))**:
+  - Added delayed-provider 8-thread `Barrier` coalescing test verifying single live poll, `Arc::ptr_eq`, `Fresh` retention on `latest_snapshot()`, and fast-path metrics consistency.
+  - Added tempdir unit tests covering `hwmon` priority, RAPL subzone/`psys`/disabled filtering, multi-socket partial failure, rounded-zero suppression, and suspend/resume discontinuity.
+
 ## [0.6.0-beta.2] — `SharedMonitor` Lock Ordering, `Default` for `#[non_exhaustive]` & Hardened Linux RAPL (`beta` branch)
 
 ### Fixed & Hardened

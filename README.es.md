@@ -20,7 +20,7 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
 | **Estable** | `stable` | `0.5.1` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = []`, cero drivers kernel ni PawnIO activo por defecto): estabilización desacoplando `EmptyWorkingSet` de `MonitorState`, aislamiento de init CPU/GPU Windows, `providers_ok()`/`has_sensor_errors()`/`ReadingStatus::is_error()`, `sensor(id)` sin flattening, `AlertThresholds::validate()`, `try_with_providers()`, circuit breakers persistentes, `QuickSummary`, `to_prometheus()`, `prelude` y tabla de paridad Windows/Linux. |
-| **Beta / Desarrollo** | `beta` | `0.6.0-beta.1` | Lecturas cacheadas no bloqueantes en `SharedMonitor::latest_snapshot()` (`RwLock`), `#[non_exhaustive]` en todos los snapshots de categoría y potencia de CPU Linux `powercap`/RAPL (con fallback limpio si está restringida). |
+| **Beta / Desarrollo** | `beta` | `0.6.0-beta.3` | `SharedMonitor::latest_snapshot()` no bloqueante con double-checked locking y métricas de fast path, snapshots y `QuickSummary` `#[non_exhaustive]` + `Default`, Linux `powercap` RAPL endurecido (multi-socket, guarda suspend, `AccessDenied`), prioridad `hwmon` CPU y limpieza de métricas en circuit breakers. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust
@@ -58,7 +58,7 @@ Por defecto, si el desarrollador **no especifica nada** (`HardwareMonitor::new()
 Para apps donde buscás optimización extrema de memoria cuando CHL todavía no se está usando, podés optar explícitamente por `Inactive` o `Waiting` (ver [docs/LIFECYCLE_AND_MODES.md](docs/LIFECYCLE_AND_MODES.md)):
 
 - **`MonitorState::Inactive`** (`HardwareMonitor::new_inactive()`): casi **`0 B`** extra y `0` handles abiertos al crearlo. Si se envía una consulta directamente en `Inactive`, CHL despierta automáticamente a `Active`, pero esa primera llamada paga la inicialización en frío.
-- **`MonitorState::Waiting`** (`monitor.set_state(MonitorState::Waiting)`): mantiene los providers armados para responder sin arranque en frío, limpia cachés y recorta el Working Set con `EmptyWorkingSet`.
+- **`MonitorState::Waiting`** (`monitor.set_state(MonitorState::Waiting)`): mantiene los providers armados para responder sin arranque en frío y limpia las cachés internas de CHL sin tocar el Working Set global del proceso host (`EmptyWorkingSet` solo ocurre si llamás explícitamente a `trim_memory()`).
 - **`MonitorState::Active`**: funcionamiento completo por defecto.
 
 ## Inicio Rápido (1 línea o Snapshot completo)

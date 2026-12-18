@@ -14,9 +14,9 @@ pub const ID_MAX_FREQUENCY: &str = "cpu.frequency.max";
 pub const ID_PHYSICAL_CORES: &str = "cpu.topology.physical_cores";
 /// Logical processor count sensor ID.
 pub const ID_LOGICAL_PROCESSORS: &str = "cpu.topology.logical_processors";
-/// CPU package temperature sensor ID (supported in `beta` via `experimental-pawnio`).
+/// CPU package temperature sensor ID (Linux `hwmon`, or Windows `experimental-pawnio`).
 pub const ID_PACKAGE_TEMPERATURE: &str = "cpu.temperature.package";
-/// CPU package power draw sensor ID (supported in `beta` via `experimental-pawnio`).
+/// CPU package power draw sensor ID (Linux `powercap` RAPL, or Windows `experimental-pawnio`).
 pub const ID_PACKAGE_POWER: &str = "cpu.power.package";
 
 /// Formats a per-logical-processor utilization sensor ID.

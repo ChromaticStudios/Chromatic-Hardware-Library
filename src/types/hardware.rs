@@ -470,7 +470,6 @@ pub struct SystemSnapshot {
     pub sensors: Vec<SensorReading>,
 }
 
-/// Severity level for an automated [`HardwareAlert`].
 /// Active network interface metadata, byte/packet counters, and live throughput.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -614,7 +613,7 @@ pub struct HardwareSnapshot {
 /// print!("{}", summary.to_prometheus());
 /// # Ok::<(), ChlError>(())
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct QuickSummary {
