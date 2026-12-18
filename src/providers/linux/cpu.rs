@@ -11,6 +11,7 @@ use crate::providers::CpuProvider;
 use crate::providers::linux::parsers::{
     CpuTimes, LinuxCpuInfo, compute_cpu_utilization, compute_rapl_power_watts,
     parse_hwmon_millidegrees, parse_proc_cpuinfo, parse_proc_stat, parse_rapl_energy_uj,
+    rapl_max_safe_elapsed_secs,
 };
 use crate::providers::linux::{read_trimmed, read_trimmed_checked};
 use crate::sensors::cpu as cpu_sensors;
@@ -343,6 +344,11 @@ fn discover_rapl_domains() -> Vec<RaplDomainState> {
 pub(crate) fn discover_rapl_domains_in(roots: &[&Path]) -> Vec<RaplDomainState> {
     let mut domains = Vec::new();
     for root in roots {
+        if let Some(enabled) = read_trimmed(&root.join("enabled"))
+            && enabled == "0"
+        {
+            continue;
+        }
         let Ok(read_dir) = fs::read_dir(root) else {
             continue;
         };
@@ -437,8 +443,11 @@ pub(crate) fn sample_rapl_watts(domains: &mut [RaplDomainState]) -> RaplSample {
                             total_watts += watts;
                             valid_count += 1;
                             domain.prev = Some((curr_uj, now_mono, now_wall));
-                        } else if curr_uj != prev_uj {
-                            // Re-baseline after wrap/range overflow, multi-wrap gap, or >2000 W spike.
+                        } else if curr_uj != prev_uj
+                            || elapsed_mono > rapl_max_safe_elapsed_secs(domain.max_range_uj)
+                        {
+                            // Re-baseline after wrap/range overflow, multi-wrap gap (even if
+                            // curr_uj == prev_uj), or >2000 W spike.
                             domain.prev = Some((curr_uj, now_mono, now_wall));
                         }
                     } else {

@@ -2,6 +2,17 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.0-beta.4] — `SharedMonitor` Partial-Poll Publication Fix, `BreakerOpen` Freshness & RAPL Root Guard (`beta` branch)
+
+Fixes the regression and remaining findings identified in the **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** re-audits of `v0.6.0-beta.3` (`e7f6e08`).
+
+### Fixed
+- **`SharedMonitor::read_all()` Partial-Poll Publication Regression ([src/monitor.rs](src/monitor.rs))**: Replaced the `snap.freshness == DataFreshness::Cached` early-return with an exact `cache_misses` check around `inner.read_all_shared()`, so `smart_defaults()` / `low_memory_profile()` and mixed `category()` + `read_all()` calls continue advancing `latest_snapshot()` and keeping the `RwLock` fast path active.
+- **`BreakerOpen` Freshness Flag ([src/monitor.rs](src/monitor.rs))**: Returned `(snap, false)` instead of `(snap, !record_miss)` across all 7 `*_inner()` methods so an open circuit breaker no longer marks live sibling polls as `DataFreshness::Cached`.
+- **Linux RAPL Root Enable Check & Lockup Guard ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/linux/parsers.rs](src/providers/linux/parsers.rs))**: Extracted shared `rapl_max_safe_elapsed_secs()`, re-baselined `domain.prev` when `elapsed_mono > max_safe_elapsed` even if `curr_uj == prev_uj`, and checked `root/enabled != "0"` in `discover_rapl_domains_in()`.
+- **Regression Tests ([tests/shared_monitor_concurrency.rs](tests/shared_monitor_concurrency.rs))**: Added `shared_monitor_smart_defaults_advances_latest_snapshot_and_keeps_fast_path` and `shared_monitor_open_breaker_keeps_fresh_categories_updating`.
+- **Documentation Sync**: Updated residual `v0.6.0-beta.1` references in `README.md`, `README.es.md`, `docs/README.md`, and `docs/LINUX_SUPPORT.md`.
+
 ## [0.6.0-beta.3] — Double-Checked `SharedMonitor`, RAPL Discovery/Suspend Fixes & `QuickSummary::default()` (`beta` branch)
 
 Fixes every verified finding from the **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** audits of `v0.6.0-beta.2` (`6ae5dbf`).

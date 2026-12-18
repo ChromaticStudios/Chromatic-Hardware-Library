@@ -225,3 +225,87 @@ fn shared_monitor_concurrent_read_and_state_invalidation() {
         .expect("set_state Inactive");
     assert!(monitor.latest_snapshot().is_none());
 }
+
+#[test]
+fn shared_monitor_smart_defaults_advances_latest_snapshot_and_keeps_fast_path() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let config = MonitorConfig::default()
+        .with_category_ttls(chromatic_hardware::CategoryCacheTtls::smart_defaults())
+        .with_min_refresh_interval(Some(Duration::from_millis(20)));
+    let monitor = SharedMonitor::with_providers(
+        config,
+        provider_set(Some(Arc::clone(&calls)), Duration::ZERO),
+    );
+
+    let snap1 = monitor.read_all().expect("first poll");
+    assert_eq!(snap1.freshness, DataFreshness::Fresh);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Wait past `min_refresh_interval` (20 ms) and `cpu` TTL (100 ms) while `storage` (2 s)
+    // and `system` (30 s) stay cached.
+    thread::sleep(Duration::from_millis(120));
+
+    let snap2 = monitor.read_all().expect("second poll");
+    assert_eq!(snap2.freshness, DataFreshness::Cached);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // `latest_snapshot()` MUST advance to `snap2`, NOT stay frozen on `snap1` for 30 s.
+    let latest = monitor.latest_snapshot().expect("latest_snapshot");
+    assert!(Arc::ptr_eq(&latest, &snap2));
+
+    // Subsequent call within 20 ms MUST hit the non-blocking fast path (no 3rd CPU poll).
+    let snap3 = monitor.read_all().expect("fast-path hit");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(snap3.freshness, DataFreshness::Cached);
+}
+
+#[test]
+fn shared_monitor_open_breaker_keeps_fresh_categories_updating() {
+    struct AlwaysFailStorage;
+    impl StorageProvider for AlwaysFailStorage {
+        fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
+            Err(ChlError::ProviderFailed {
+                provider: "storage",
+                message: "simulated fault".to_owned(),
+            })
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let config = MonitorConfig::default()
+        .with_category_cache_ttl(None)
+        .with_min_refresh_interval(Some(Duration::from_millis(15)))
+        .with_provider_failure_backoff(Some(Duration::from_secs(30)));
+    let monitor = SharedMonitor::with_providers(
+        config,
+        ProviderSet {
+            cpu: Box::new(DefaultCpuProvider {
+                calls: Some(Arc::clone(&calls)),
+                delay: Duration::ZERO,
+            }),
+            memory: Box::new(DefaultMemoryProvider),
+            gpu: Box::new(DefaultGpuProvider),
+            storage: Box::new(AlwaysFailStorage),
+            network: Box::new(DefaultNetworkProvider),
+            system: Box::new(DefaultSystemProvider),
+            thermal: Box::new(DefaultThermalProvider),
+        },
+    );
+
+    // Trip storage breaker (3 consecutive live failures).
+    for _ in 0..3 {
+        let _ = monitor.storage();
+    }
+
+    let snap1 = monitor.read_all().expect("poll with open breaker");
+    assert_eq!(snap1.freshness, DataFreshness::Fresh);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    thread::sleep(Duration::from_millis(25));
+
+    let snap2 = monitor.read_all().expect("second poll with open breaker");
+    assert_eq!(snap2.freshness, DataFreshness::Fresh);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let latest = monitor.latest_snapshot().expect("latest_snapshot");
+    assert!(Arc::ptr_eq(&latest, &snap2));
+}

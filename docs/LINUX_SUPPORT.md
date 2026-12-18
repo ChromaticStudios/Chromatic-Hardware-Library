@@ -1,4 +1,4 @@
-# Linux Support (`v0.6.0-beta.3`)
+# Linux Support (`v0.6.0-beta.4`)
 
 CHL implements native Linux telemetry using documented Linux kernel user-space pseudo-filesystems (`/proc`, `/sys`, `hwmon`, `DRM`) without external executables, C/C++ build scripts, or custom kernel modules.
 

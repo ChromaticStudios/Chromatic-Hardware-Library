@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.5.1` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.6.0-beta.1`) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.5.1` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.6.0-beta.4`) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.5.1` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): stabilization release decoupling `EmptyWorkingSet` from `MonitorState`, Windows CPU/GPU init isolation, `providers_ok()`/`has_sensor_errors()`/`ReadingStatus::is_error()`, `sensor(id)` unflattened fallback, `AlertThresholds::validate()`, `try_with_providers()`, circuit breaker persistence, `QuickSummary`, `to_prometheus()`, `prelude`, and Windows/Linux parity table. |
-| **Beta / Development** | `beta` | `0.6.0-beta.3` | Non-blocking `SharedMonitor::latest_snapshot()` with double-checked locking & atomic fast-path metrics, `#[non_exhaustive]` + `Default` snapshots & `QuickSummary`, hardened Linux `powercap` RAPL (multi-socket, suspend guard, `AccessDenied`), prioritized `hwmon` CPU temp, and circuit-breaker metric hygiene. |
+| **Beta / Development** | `beta` | `0.6.0-beta.4` | Non-blocking `SharedMonitor::latest_snapshot()` with double-checked locking & atomic fast-path metrics, `smart_defaults()`/`BreakerOpen` publication fix, `#[non_exhaustive]` + `Default` snapshots & `QuickSummary`, hardened Linux `powercap` RAPL (multi-socket, suspend guard, `AccessDenied`, root-enable check), prioritized `hwmon` CPU temp, and circuit-breaker metric hygiene. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
@@ -122,7 +122,7 @@ You can also query individual subsystems, performance metrics, historical percen
 | Capability | Windows 10/11 | Linux |
 |---|---|---|
 | CPU utilization & topology | Win32 + PDH | `/proc/stat`, `/proc/cpuinfo` |
-| CPU temp / power | Opt-in `experimental-pawnio` (Admin) | `hwmon` (temp) + `powercap`/RAPL (when readable, `v0.6.0-beta.1`) |
+| CPU temp / power | Opt-in `experimental-pawnio` (Admin) | `hwmon` (temp) + `powercap`/RAPL (when readable, `v0.6.0-beta.4`) |
 | RAM & commit / kernel pools | `GlobalMemoryStatusEx` + `GetPerformanceInfo` | `/proc/meminfo` (no Win32 pool metrics) |
 | GPU VRAM / engines / vendor | DXGI + WDDM PDH + AMD ADL2 + NVIDIA NVML | DRM + `hwmon` (`amdgpu` best; NVIDIA/Intel limited) |
 | Storage throughput / SMART | PDH + IOCTL + NVMe Health Log | `/proc/diskstats` + `hwmon` temp (no NVMe wear log yet) |

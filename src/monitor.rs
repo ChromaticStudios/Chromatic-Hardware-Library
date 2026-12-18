@@ -548,7 +548,7 @@ impl HardwareMonitor {
         if cacheable && ttl.is_some() {
             self.cpu_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, !record_miss)
+        (snap, false)
     }
 
     /// Queries only physical and virtual memory metrics.
@@ -597,7 +597,7 @@ impl HardwareMonitor {
         if cacheable && ttl.is_some() {
             self.memory_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, !record_miss)
+        (snap, false)
     }
 
     /// Queries only GPU adapter information, memory usage, and engine utilization.
@@ -654,7 +654,7 @@ impl HardwareMonitor {
         if cacheable && ttl.is_some() {
             self.gpu_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, !record_miss)
+        (snap, false)
     }
 
     /// Queries only physical disks, logical volumes, and accessible SMART/NVMe probes.
@@ -715,7 +715,7 @@ impl HardwareMonitor {
         if cacheable && ttl.is_some() {
             self.storage_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, !record_miss)
+        (snap, false)
     }
 
     /// Queries network interface statistics, link speeds, and live throughput.
@@ -778,7 +778,7 @@ impl HardwareMonitor {
         if cacheable && ttl.is_some() {
             self.network_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, !record_miss)
+        (snap, false)
     }
 
     /// Queries general system information, OS metadata, SMBIOS identity, and uptime.
@@ -829,7 +829,7 @@ impl HardwareMonitor {
         if cacheable && ttl.is_some() {
             self.system_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, !record_miss)
+        (snap, false)
     }
 
     /// Queries documented user-mode thermal interfaces (such as ACPI thermal zones).
@@ -886,7 +886,7 @@ impl HardwareMonitor {
         if cacheable && ttl.is_some() {
             self.thermal_cache = Some((Instant::now(), snap.clone()));
         }
-        (snap, !record_miss)
+        (snap, false)
     }
 
     /// Enumerates active OS processes on demand.
@@ -1140,16 +1140,16 @@ impl SharedMonitor {
             return Ok(Arc::clone(&pub_snap.cached));
         }
 
+        let misses_before = inner.metrics().read_all.cache_misses;
         let snap = inner.read_all_shared()?;
-        if snap.freshness == DataFreshness::Cached && self.read_latest().is_some() {
+        // Only skip republishing when `read_all_shared()` served a whole-interval
+        // `min_refresh_interval` cache hit; partial polls where some categories hit
+        // `category_cache_ttl` MUST still advance `latest_snapshot()` and `captured_at`.
+        if inner.metrics().read_all.cache_misses == misses_before && self.read_latest().is_some() {
             return Ok(snap);
         }
 
-        let captured_at = if snap.freshness == DataFreshness::Cached {
-            inner.last_poll.unwrap_or_else(Instant::now)
-        } else {
-            Instant::now()
-        };
+        let captured_at = Instant::now();
         let cached = if active_interval.is_some() && snap.freshness != DataFreshness::Cached {
             let mut c = (*snap).clone();
             c.freshness = DataFreshness::Cached;
