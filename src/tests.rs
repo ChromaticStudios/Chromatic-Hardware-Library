@@ -2448,6 +2448,21 @@ fn shared_monitor_latest_snapshot_fast_path_and_linux_rapl_math() {
     // Counter drop without max range returns None (never fabricates negative/zero power)
     assert_eq!(compute_rapl_power_watts(180, 30, None, 1.0), None);
     assert_eq!(compute_rapl_power_watts(100, 200, None, 0.0), None);
+    // Exact boundary wraparound: max_range == prev_uj -> delta = curr_uj
+    assert_eq!(
+        compute_rapl_power_watts(200_000_000, 50_000_000, Some(200_000_000), 2.0),
+        Some(25.0)
+    );
+    // Zero delta on short poll does not fabricate 0.0 W
+    assert_eq!(
+        compute_rapl_power_watts(100_000_000, 100_000_000, Some(200_000_000), 0.001),
+        None
+    );
+    // Discontinuity / suspend-resume guard (> 3600s elapsed)
+    assert_eq!(
+        compute_rapl_power_watts(100_000_000, 200_000_000, Some(300_000_000), 4000.0),
+        None
+    );
 
     // Non-blocking SharedMonitor::latest_snapshot()
     struct SendMemoryProvider;

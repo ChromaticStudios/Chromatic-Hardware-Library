@@ -32,7 +32,7 @@ pub struct CacheInfo {
 }
 
 /// Static processor identification and topology metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CpuInfo {
     /// Processor brand string (e.g., `"12th Gen Intel(R) Core(TM) i5-12600KF"`).
@@ -52,7 +52,7 @@ pub struct CpuInfo {
 }
 
 /// CPU telemetry snapshot.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CpuSnapshot {
@@ -71,16 +71,16 @@ pub struct CpuSnapshot {
     pub max_frequency_mhz: Option<u32>,
     /// Per-logical-processor OS-reported frequency in MHz (subject to HWP nominal reporting).
     pub per_core_frequency_mhz: Vec<u32>,
-    /// CPU package temperature in Celsius (available only with `experimental-pawnio` feature + PawnIO).
+    /// CPU package temperature in Celsius (Linux `hwmon`, or Windows `experimental-pawnio` + PawnIO).
     pub package_temperature_celsius: Option<f64>,
-    /// CPU package power draw in Watts via RAPL MSR (available only with `experimental-pawnio` + PawnIO).
+    /// CPU package power draw in Watts (Linux `powercap` RAPL, or Windows `experimental-pawnio` + PawnIO).
     pub package_power_watts: Option<f64>,
     /// Individual sensor readings for this CPU snapshot.
     pub sensors: Vec<SensorReading>,
 }
 
 /// System physical and virtual memory snapshot.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MemorySnapshot {
@@ -189,7 +189,7 @@ pub struct GpuAdapterInfo {
 }
 
 /// GPU telemetry snapshot across all detected adapters.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GpuSnapshot {
@@ -246,7 +246,7 @@ impl GpuSnapshot {
 }
 
 /// NVMe SMART / Health Log telemetry read via `StorageAdapterProtocolSpecificProperty`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NvmeHealthInfo {
@@ -285,6 +285,19 @@ pub struct DiskHealthInfo {
     pub temperature_status: ReadingStatus,
     /// Mirrors [`Self::predict_failure_status`] (never `Ok` unless `predict_failure` succeeded).
     pub status: ReadingStatus,
+}
+
+impl Default for DiskHealthInfo {
+    fn default() -> Self {
+        Self {
+            predict_failure: None,
+            temperature_celsius: None,
+            nvme_health: None,
+            predict_failure_status: ReadingStatus::Unavailable,
+            temperature_status: ReadingStatus::Unavailable,
+            status: ReadingStatus::Unavailable,
+        }
+    }
 }
 
 /// Physical storage device information.
@@ -346,7 +359,7 @@ pub struct LogicalVolumeInfo {
 }
 
 /// Storage telemetry snapshot.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StorageSnapshot {
@@ -359,7 +372,7 @@ pub struct StorageSnapshot {
 }
 
 /// Operating system identification.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OsInfo {
     /// Normalized OS product name (e.g., `"Windows 11 Pro"`).
@@ -375,7 +388,7 @@ pub struct OsInfo {
 }
 
 /// System hardware / firmware identity from SMBIOS.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HardwareIdentity {
     /// System manufacturer (SMBIOS Type 1), if exposed.
@@ -421,7 +434,7 @@ pub struct GpuProcessMemory {
 }
 
 /// System battery and AC power summary (`GetSystemPowerStatus`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BatteryInfo {
     /// `true` if the system has a battery installed (laptop/UPS).
@@ -437,7 +450,7 @@ pub struct BatteryInfo {
 }
 
 /// General system snapshot.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SystemSnapshot {
@@ -553,7 +566,7 @@ pub struct HardwareAlert {
 }
 
 /// Thermal telemetry snapshot.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ThermalSnapshot {
@@ -781,13 +794,13 @@ impl HardwareSnapshot {
         self.cpu.total_utilization_percent
     }
 
-    /// Returns CPU package temperature in Celsius (`experimental-pawnio` + PawnIO), if available.
+    /// Returns CPU package temperature in Celsius (Linux `hwmon`, or Windows `experimental-pawnio` + PawnIO), if available.
     #[must_use]
     pub fn cpu_temp_celsius(&self) -> Option<f64> {
         self.cpu.package_temperature_celsius
     }
 
-    /// Returns CPU package power draw in Watts via RAPL (`experimental-pawnio` + PawnIO), if available.
+    /// Returns CPU package power draw in Watts (Linux `powercap` RAPL, or Windows `experimental-pawnio` + PawnIO), if available.
     #[must_use]
     pub fn cpu_power_watts(&self) -> Option<f64> {
         self.cpu.package_power_watts

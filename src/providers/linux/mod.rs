@@ -37,12 +37,25 @@ pub fn create_provider_set(config: &MonitorConfig) -> Result<ProviderSet, ChlErr
 }
 
 /// Reads a small sysfs/procfs text file and trims trailing whitespace/newlines.
-pub(crate) fn read_trimmed(path: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(path).ok()?;
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
+///
+/// Preserves [`std::io::ErrorKind`] so callers can distinguish `PermissionDenied`
+/// (e.g., `powercap` RAPL `0400 root:root`) from missing files.
+pub(crate) fn read_trimmed_checked(path: &Path) -> Result<Option<String>, std::io::ErrorKind> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => {
+            let trimmed = content.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_owned()))
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.kind()),
     }
+}
+
+/// Reads a small sysfs/procfs text file and trims trailing whitespace/newlines.
+pub(crate) fn read_trimmed(path: &Path) -> Option<String> {
+    read_trimmed_checked(path).ok().flatten()
 }

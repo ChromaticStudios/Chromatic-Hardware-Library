@@ -2,6 +2,18 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.0-beta.2] — `SharedMonitor` Lock Ordering, `Default` for `#[non_exhaustive]` & Hardened Linux RAPL (`beta` branch)
+
+### Fixed & Hardened
+- **`SharedMonitor` Lock-Order & Publication Race ([src/monitor.rs](src/monitor.rs))**: Enforced a single strict lock order (`inner` → `latest_snapshot`) across `read_all()`, `set_state()`, and `trim_memory()`. Eliminated stale-snapshot resurrection after `Inactive`/`Waiting`/`trim_memory()`, prevented out-of-order snapshot overwrites, and stopped internal cache hits from extending `captured_at`.
+- **`SharedMonitor` Fast-Path Observability & Poisoning Recovery ([src/monitor.rs](src/monitor.rs))**: Added `fast_path_hits: AtomicU64` merged into `SharedMonitor::metrics()` (and cleared by `reset_metrics()`), skipped cloning `cached` snapshots when `min_refresh_interval` is `None`, and unified `read_latest()`/`write_latest()` poisoning recovery helpers.
+- **`Default` Implementations for `#[non_exhaustive]` Snapshots ([src/types/hardware.rs](src/types/hardware.rs))**: Implemented `Default` for `CpuInfo`, `CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `NvmeHealthInfo`, `DiskHealthInfo` (`ReadingStatus::Unavailable`), `StorageSnapshot`, `OsInfo`, `HardwareIdentity`, `BatteryInfo`, `SystemSnapshot`, and `ThermalSnapshot` so external crates can implement custom `*Provider` traits. Added cross-platform integration tests in [tests/shared_monitor_concurrency.rs](tests/shared_monitor_concurrency.rs).
+- **Linux `powercap` RAPL Hardening ([src/providers/linux/mod.rs](src/providers/linux/mod.rs), [src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/linux/parsers.rs](src/providers/linux/parsers.rs))**: Added multi-socket/multi-backend package domain discovery (`intel-rapl`, `intel-rapl-mmio`, `amd-rapl`), preserved `PermissionDenied` (`read_trimmed_checked`) as `ReadingStatus::AccessDenied` instead of `Unavailable`, retried `max_energy_range_uj` reads, guarded against `delta_uj == 0` (no fabricated `0.0 W`), fixed boundary wraparound (`max_range >= prev_uj`), and added a `3600s` suspend/resume discontinuity guard.
+- **Docstring Alignment ([src/monitor.rs](src/monitor.rs), [src/types/hardware.rs](src/types/hardware.rs))**: Updated CPU package temperature/power docstrings to reflect Linux `hwmon`/`powercap` RAPL alongside Windows `experimental-pawnio`.
+
+### Breaking Changes
+- **`#[non_exhaustive]` Snapshots (introduced in `0.6.0-beta.1`)**: External crates can no longer construct `CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, or `NvmeHealthInfo` using struct literals; use `Default::default()` and mutate fields instead.
+
 ## [0.6.0-beta.1] — Non-Blocking `SharedMonitor`, `#[non_exhaustive]` Snapshots & Linux `powercap` RAPL (`beta` branch)
 
 ### Added & Changed

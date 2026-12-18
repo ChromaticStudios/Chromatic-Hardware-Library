@@ -424,6 +424,13 @@ pub(crate) fn parse_rapl_energy_uj(raw: &str) -> Option<u64> {
 
 /// Computes CPU package power draw in Watts from two Linux RAPL microjoule samples,
 /// handling counter wraparound cleanly when `max_range_uj` is available.
+///
+/// Returns `None` when:
+/// - `elapsed_secs` is non-positive, non-finite, or exceeds `3600.0` seconds (guarding against
+///   long idle/suspend discontinuities where `CLOCK_MONOTONIC` freezes while RAPL resets).
+/// - `delta_uj == 0` (e.g., poll interval shorter than the firmware energy update window),
+///   avoiding fabricated `0.0 W` readings.
+/// - `curr_uj < prev_uj` without a valid `max_range_uj >= prev_uj`.
 #[must_use]
 pub(crate) fn compute_rapl_power_watts(
     prev_uj: u64,
@@ -431,20 +438,23 @@ pub(crate) fn compute_rapl_power_watts(
     max_range_uj: Option<u64>,
     elapsed_secs: f64,
 ) -> Option<f64> {
-    if elapsed_secs <= 0.0 || !elapsed_secs.is_finite() {
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 || elapsed_secs > 3600.0 {
         return None;
     }
     let delta_uj = if curr_uj >= prev_uj {
         curr_uj - prev_uj
     } else if let Some(max_range) = max_range_uj
-        && max_range > prev_uj
+        && max_range >= prev_uj
     {
         (max_range - prev_uj).saturating_add(curr_uj)
     } else {
         return None;
     };
+    if delta_uj == 0 {
+        return None;
+    }
     let watts = ((delta_uj as f64) / 1_000_000.0) / elapsed_secs;
-    (watts.is_finite() && (0.0..=2000.0).contains(&watts)).then(|| (watts * 100.0).round() / 100.0)
+    (watts.is_finite() && watts > 0.0 && watts <= 2000.0).then(|| (watts * 100.0).round() / 100.0)
 }
 
 /// Normalizes `/sys/class/power_supply/*` inputs into CHL [`BatteryInfo`].

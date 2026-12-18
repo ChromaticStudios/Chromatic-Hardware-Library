@@ -1,7 +1,8 @@
 //! Linux CPU provider using `/proc/cpuinfo`, `/proc/stat`, `/sys/devices/system/cpu/cpufreq`, and `hwmon`.
 
 use std::fs;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::config::{ThermalSamplingMode, average_exact2};
@@ -11,11 +12,17 @@ use crate::providers::linux::parsers::{
     CpuTimes, LinuxCpuInfo, compute_cpu_utilization, compute_rapl_power_watts,
     parse_hwmon_millidegrees, parse_proc_cpuinfo, parse_proc_stat, parse_rapl_energy_uj,
 };
-use crate::providers::linux::read_trimmed;
+use crate::providers::linux::{read_trimmed, read_trimmed_checked};
 use crate::sensors::cpu as cpu_sensors;
 use crate::types::{
     CpuInfo, CpuSnapshot, DataSource, HardwareCategory, SensorReading, SensorUnit, SensorValue,
 };
+
+struct RaplDomainState {
+    dir: PathBuf,
+    max_range_uj: Option<u64>,
+    prev: Option<(u64, Instant)>,
+}
 
 /// Native Linux CPU telemetry provider.
 pub struct LinuxCpuProvider {
@@ -24,8 +31,7 @@ pub struct LinuxCpuProvider {
     prev_cores: Vec<(usize, CpuTimes)>,
     cpuinfo_fallback_mhz: Vec<u32>,
     thermal_sampling: ThermalSamplingMode,
-    prev_rapl: Option<(u64, Instant)>,
-    rapl_max_range_uj: Option<u64>,
+    rapl_domains: Vec<RaplDomainState>,
 }
 
 impl LinuxCpuProvider {
@@ -53,15 +59,7 @@ impl LinuxCpuProvider {
             .map(|s| parse_proc_stat(&s))
             .unwrap_or((None, Vec::new()));
 
-        let rapl_max_range_uj = read_trimmed(Path::new(
-            "/sys/class/powercap/intel-rapl/intel-rapl:0/max_energy_range_uj",
-        ))
-        .and_then(|s| parse_rapl_energy_uj(&s));
-        let prev_rapl = read_trimmed(Path::new(
-            "/sys/class/powercap/intel-rapl/intel-rapl:0/energy_uj",
-        ))
-        .and_then(|s| parse_rapl_energy_uj(&s))
-        .map(|uj| (uj, Instant::now()));
+        let rapl_domains = discover_rapl_domains();
 
         Self {
             info: CpuInfo {
@@ -77,8 +75,7 @@ impl LinuxCpuProvider {
             prev_cores,
             cpuinfo_fallback_mhz: parsed.per_core_mhz,
             thermal_sampling,
-            prev_rapl,
-            rapl_max_range_uj,
+            rapl_domains,
         }
     }
 }
@@ -206,21 +203,7 @@ impl CpuProvider for LinuxCpuProvider {
                 DataSource::Hwmon,
             ));
         }
-        let package_power_watts = read_trimmed(Path::new(
-            "/sys/class/powercap/intel-rapl/intel-rapl:0/energy_uj",
-        ))
-        .and_then(|s| parse_rapl_energy_uj(&s))
-        .and_then(|curr_uj| {
-            let now = Instant::now();
-            let prev = self.prev_rapl.replace((curr_uj, now));
-            let (prev_uj, prev_ts) = prev?;
-            compute_rapl_power_watts(
-                prev_uj,
-                curr_uj,
-                self.rapl_max_range_uj,
-                now.duration_since(prev_ts).as_secs_f64(),
-            )
-        });
+        let (package_power_watts, rapl_access_denied) = sample_rapl_watts(&mut self.rapl_domains);
 
         if let Some(watts) = package_power_watts {
             sensors.push(SensorReading::ok(
@@ -228,6 +211,14 @@ impl CpuProvider for LinuxCpuProvider {
                 "CPU Package Power",
                 HardwareCategory::Cpu,
                 SensorValue::Float(watts),
+                SensorUnit::Watts,
+                DataSource::SysFs,
+            ));
+        } else if rapl_access_denied {
+            sensors.push(SensorReading::access_denied(
+                cpu_sensors::ID_PACKAGE_POWER,
+                "CPU Package Power",
+                HardwareCategory::Cpu,
                 SensorUnit::Watts,
                 DataSource::SysFs,
             ));
@@ -307,4 +298,115 @@ fn read_cpu_package_temp_hwmon() -> Option<f64> {
         }
     }
     None
+}
+
+fn discover_rapl_domains() -> Vec<RaplDomainState> {
+    const ROOTS: &[&str] = &[
+        "/sys/class/powercap/intel-rapl",
+        "/sys/class/powercap/intel-rapl-mmio",
+        "/sys/class/powercap/amd-rapl",
+    ];
+    let mut domains = Vec::new();
+    for root in ROOTS {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.join("energy_uj").exists() {
+                continue;
+            }
+            if let Some(enabled) = read_trimmed(&dir.join("enabled"))
+                && enabled == "0"
+            {
+                continue;
+            }
+            // Prefer package-level domains (`package-0`, `package-1`, ...); skip subzones (core/dram).
+            let name = read_trimmed(&dir.join("name")).unwrap_or_default();
+            let is_package = name.starts_with("package")
+                || (name.is_empty()
+                    && dir
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| !n.contains(':')));
+            if !is_package && !name.is_empty() {
+                continue;
+            }
+            let max_range_uj = read_trimmed(&dir.join("max_energy_range_uj"))
+                .and_then(|s| parse_rapl_energy_uj(&s));
+            let prev = read_trimmed(&dir.join("energy_uj"))
+                .and_then(|s| parse_rapl_energy_uj(&s))
+                .map(|uj| (uj, Instant::now()));
+            domains.push(RaplDomainState {
+                dir,
+                max_range_uj,
+                prev,
+            });
+        }
+        if !domains.is_empty() {
+            break;
+        }
+    }
+
+    if domains.is_empty() {
+        let fallback = PathBuf::from("/sys/class/powercap/intel-rapl/intel-rapl:0");
+        if fallback.join("energy_uj").exists() {
+            let max_range_uj = read_trimmed(&fallback.join("max_energy_range_uj"))
+                .and_then(|s| parse_rapl_energy_uj(&s));
+            let prev = read_trimmed(&fallback.join("energy_uj"))
+                .and_then(|s| parse_rapl_energy_uj(&s))
+                .map(|uj| (uj, Instant::now()));
+            domains.push(RaplDomainState {
+                dir: fallback,
+                max_range_uj,
+                prev,
+            });
+        }
+    }
+    domains
+}
+
+fn sample_rapl_watts(domains: &mut [RaplDomainState]) -> (Option<f64>, bool) {
+    let mut total_watts = 0.0;
+    let mut any_valid = false;
+    let mut any_denied = false;
+
+    for domain in domains {
+        if domain.max_range_uj.is_none() {
+            domain.max_range_uj = read_trimmed(&domain.dir.join("max_energy_range_uj"))
+                .and_then(|s| parse_rapl_energy_uj(&s));
+        }
+        match read_trimmed_checked(&domain.dir.join("energy_uj")) {
+            Ok(Some(raw)) => {
+                if let Some(curr_uj) = parse_rapl_energy_uj(&raw) {
+                    let now = Instant::now();
+                    if let Some((prev_uj, prev_ts)) = domain.prev {
+                        let elapsed = now.duration_since(prev_ts).as_secs_f64();
+                        if let Some(watts) =
+                            compute_rapl_power_watts(prev_uj, curr_uj, domain.max_range_uj, elapsed)
+                        {
+                            total_watts += watts;
+                            any_valid = true;
+                            domain.prev = Some((curr_uj, now));
+                        } else if elapsed > 3600.0 || curr_uj < prev_uj {
+                            // Re-baseline after suspend/resume or counter reset.
+                            domain.prev = Some((curr_uj, now));
+                        }
+                    } else {
+                        domain.prev = Some((curr_uj, now));
+                    }
+                }
+            }
+            Err(ErrorKind::PermissionDenied) => {
+                any_denied = true;
+            }
+            _ => {}
+        }
+    }
+
+    if any_valid {
+        (Some((total_watts * 100.0).round() / 100.0), false)
+    } else {
+        (None, any_denied)
+    }
 }

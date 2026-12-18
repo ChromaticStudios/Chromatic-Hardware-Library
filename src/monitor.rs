@@ -1,6 +1,7 @@
 //! Core monitoring engine and snapshot orchestration.
 
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::{AlertThresholds, MonitorConfig, MonitorState};
@@ -841,13 +842,15 @@ impl HardwareMonitor {
         self.gpu().utilization_percent()
     }
 
-    /// 1-liner: queries only the CPU subsystem and returns CPU package power draw in Watts (PawnIO).
+    /// 1-liner: queries only the CPU subsystem and returns CPU package power draw in Watts
+    /// (Linux `powercap` RAPL, or Windows `experimental-pawnio` when available).
     #[must_use]
     pub fn cpu_power_watts(&mut self) -> Option<f64> {
         self.cpu().package_power_watts
     }
 
-    /// 1-liner: queries only the CPU subsystem and returns CPU package temperature in Celsius (PawnIO).
+    /// 1-liner: queries only the CPU subsystem and returns CPU package temperature in Celsius
+    /// (Linux `hwmon`, or Windows `experimental-pawnio` when available).
     #[must_use]
     pub fn cpu_temp_celsius(&mut self) -> Option<f64> {
         self.cpu().package_temperature_celsius
@@ -929,6 +932,7 @@ pub struct SharedMonitor {
     inner: Mutex<HardwareMonitor>,
     latest_snapshot: RwLock<Option<PublishedSnapshot>>,
     min_refresh_interval: Option<Duration>,
+    fast_path_hits: AtomicU64,
 }
 
 impl SharedMonitor {
@@ -938,6 +942,7 @@ impl SharedMonitor {
             inner: Mutex::new(monitor),
             latest_snapshot: RwLock::new(None),
             min_refresh_interval,
+            fast_path_hits: AtomicU64::new(0),
         }
     }
 
@@ -986,6 +991,18 @@ impl SharedMonitor {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn read_latest(&self) -> RwLockReadGuard<'_, Option<PublishedSnapshot>> {
+        self.latest_snapshot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write_latest(&self) -> RwLockWriteGuard<'_, Option<PublishedSnapshot>> {
+        self.latest_snapshot
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Returns the most recently published [`Arc<HardwareSnapshot>`] without blocking active polls.
     ///
     /// Ideal for high-FPS overlays, UI render loops, or concurrent readers that must never stall
@@ -993,9 +1010,7 @@ impl SharedMonitor {
     /// after caches are cleared via `trim_memory()` / `set_state(Waiting | Inactive)`.
     #[must_use]
     pub fn latest_snapshot(&self) -> Option<Arc<HardwareSnapshot>> {
-        self.latest_snapshot
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
+        self.read_latest()
             .as_ref()
             .map(|pub_snap| Arc::clone(&pub_snap.latest))
     }
@@ -1007,27 +1022,37 @@ impl SharedMonitor {
     /// always returning [`DataFreshness::Cached`].
     pub fn read_all(&self) -> Result<Arc<HardwareSnapshot>, ChlError> {
         if let Some(interval) = self.min_refresh_interval
-            && let Ok(guard) = self.latest_snapshot.read()
-            && let Some(pub_snap) = guard.as_ref()
+            && let Some(pub_snap) = self.read_latest().as_ref()
             && pub_snap.captured_at.elapsed() < interval
         {
+            self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(Arc::clone(&pub_snap.cached));
         }
-        let snap = self.lock().read_all_shared()?;
-        let cached = if snap.freshness == DataFreshness::Cached {
-            Arc::clone(&snap)
+
+        // Strict lock order: always acquire `inner` before `latest_snapshot` so concurrent
+        // `read_all()`, `set_state()`, and `trim_memory()` cannot resurrect stale snapshots
+        // or invert publication order.
+        let mut inner = self.lock();
+        let snap = inner.read_all_shared()?;
+        let captured_at = if snap.freshness == DataFreshness::Cached {
+            inner.last_poll.unwrap_or_else(Instant::now)
         } else {
-            let mut c = (*snap).clone();
-            c.freshness = DataFreshness::Cached;
-            Arc::new(c)
+            Instant::now()
         };
-        if let Ok(mut guard) = self.latest_snapshot.write() {
-            *guard = Some(PublishedSnapshot {
-                captured_at: Instant::now(),
-                latest: Arc::clone(&snap),
-                cached,
-            });
-        }
+        let cached =
+            if self.min_refresh_interval.is_some() && snap.freshness != DataFreshness::Cached {
+                let mut c = (*snap).clone();
+                c.freshness = DataFreshness::Cached;
+                Arc::new(c)
+            } else {
+                Arc::clone(&snap)
+            };
+        let mut guard = self.write_latest();
+        *guard = Some(PublishedSnapshot {
+            captured_at,
+            latest: Arc::clone(&snap),
+            cached,
+        });
         Ok(snap)
     }
 
@@ -1081,15 +1106,22 @@ impl SharedMonitor {
         self.lock().thermal()
     }
 
-    /// Returns a snapshot of internal latency and cache hit/miss counters.
+    /// Returns a snapshot of internal latency and cache hit/miss counters, including
+    /// non-blocking [`SharedMonitor::read_all`] fast-path hits.
     #[must_use]
     pub fn metrics(&self) -> MonitorMetrics {
-        self.lock().metrics().clone()
+        let mut metrics = self.lock().metrics().clone();
+        let fast_hits = self.fast_path_hits.load(Ordering::Relaxed);
+        metrics.read_all.calls = metrics.read_all.calls.saturating_add(fast_hits);
+        metrics.read_all.cache_hits = metrics.read_all.cache_hits.saturating_add(fast_hits);
+        metrics
     }
 
     /// Resets accumulated instrumentation counters.
     pub fn reset_metrics(&self) {
-        self.lock().reset_metrics();
+        let mut inner = self.lock();
+        inner.reset_metrics();
+        self.fast_path_hits.store(0, Ordering::Relaxed);
     }
 
     /// Clears internal snapshot caches and manually asks Windows to trim cold pages via
@@ -1101,10 +1133,9 @@ impl SharedMonitor {
     /// render loops or games. Prefer calling this explicitly only in background tray apps when idle;
     /// `MonitorState::Waiting` and `MonitorState::Inactive` do **not** call `EmptyWorkingSet`.
     pub fn trim_memory(&self) {
-        if let Ok(mut guard) = self.latest_snapshot.write() {
-            *guard = None;
-        }
-        self.lock().trim_memory();
+        let mut inner = self.lock();
+        inner.trim_memory();
+        *self.write_latest() = None;
     }
 
     /// Returns the current lifecycle operating mode (`Inactive`, `Waiting`, or `Active`).
@@ -1116,12 +1147,12 @@ impl SharedMonitor {
     /// Transitions the monitor between [`MonitorState::Inactive`], [`MonitorState::Waiting`],
     /// and [`MonitorState::Active`].
     pub fn set_state(&self, state: MonitorState) -> Result<(), ChlError> {
-        if matches!(state, MonitorState::Inactive | MonitorState::Waiting)
-            && let Ok(mut guard) = self.latest_snapshot.write()
-        {
-            *guard = None;
+        let mut inner = self.lock();
+        let res = inner.set_state(state);
+        if res.is_ok() && matches!(state, MonitorState::Inactive | MonitorState::Waiting) {
+            *self.write_latest() = None;
         }
-        self.lock().set_state(state)
+        res
     }
 
     /// 1-liner: queries only GPU telemetry and returns primary GPU power draw in Watts.
@@ -1148,13 +1179,15 @@ impl SharedMonitor {
         self.lock().gpu_usage_percent()
     }
 
-    /// 1-liner: queries only CPU telemetry and returns CPU package power draw in Watts (PawnIO).
+    /// 1-liner: queries only CPU telemetry and returns CPU package power draw in Watts
+    /// (Linux `powercap` RAPL, or Windows `experimental-pawnio` when available).
     #[must_use]
     pub fn cpu_power_watts(&self) -> Option<f64> {
         self.lock().cpu_power_watts()
     }
 
-    /// 1-liner: queries only CPU telemetry and returns CPU package temperature in Celsius (PawnIO).
+    /// 1-liner: queries only CPU telemetry and returns CPU package temperature in Celsius
+    /// (Linux `hwmon`, or Windows `experimental-pawnio` when available).
     #[must_use]
     pub fn cpu_temp_celsius(&self) -> Option<f64> {
         self.lock().cpu_temp_celsius()
