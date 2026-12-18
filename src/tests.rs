@@ -2463,9 +2463,14 @@ fn shared_monitor_latest_snapshot_fast_path_and_linux_rapl_math() {
         compute_rapl_power_watts(100_000_000, 200_000_000, Some(300_000_000), 4000.0),
         None
     );
-    // Small 32-bit counter (65 kJ): dynamic ceiling (~216.7s at 300 W) rejects 300s gap
+    // Small 32-bit counter (65 kJ): dynamic ceiling (~130s at 500 W) rejects 150s gap
     assert_eq!(
-        compute_rapl_power_watts(10_000_000, 20_000_000, Some(65_000_000_000), 300.0),
+        compute_rapl_power_watts(10_000_000, 20_000_000, Some(65_000_000_000), 150.0),
+        None
+    );
+    // Unknown max_range_uj uses conservative 120s ceiling (rejects 200s gap)
+    assert_eq!(
+        compute_rapl_power_watts(10_000_000, 20_000_000, None, 200.0),
         None
     );
     // Unrounded value preserved for multi-socket summing (no double rounding)
@@ -2537,8 +2542,15 @@ fn linux_rapl_discovery_subzones_multi_socket_and_hwmon_priority() {
 
     use crate::providers::linux::cpu::{
         RaplDomainState, discover_rapl_domains_in, read_cpu_package_temp_hwmon_in,
-        sample_rapl_watts,
+        sample_rapl_watts_with_clock,
     };
+    use crate::providers::linux::gpu::is_virtual_pci_vendor;
+
+    // 0. Virtual GPU PCI vendors (including Hyper-V 0x1414 from Codespaces) are flagged.
+    assert!(is_virtual_pci_vendor(0x1414));
+    assert!(is_virtual_pci_vendor(0x1234));
+    assert!(!is_virtual_pci_vendor(0x1002));
+    assert!(!is_virtual_pci_vendor(0x10DE));
 
     let base = std::env::temp_dir().join(format!(
         "chl_rapl_test_{}_{}",
@@ -2551,16 +2563,24 @@ fn linux_rapl_discovery_subzones_multi_socket_and_hwmon_priority() {
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
 
-    // 1. hwmon priority: acpitz listed first, coretemp listed second -> must pick coretemp.
+    // 1. hwmon priority: acpitz listed first, coretemp/k10temp listed after, numeric order
+    // (hwmon2 before hwmon10), and `Tdie` preferred over `Tctl`.
     let hwmon = base.join("hwmon");
     let h0 = hwmon.join("hwmon0");
-    let h1 = hwmon.join("hwmon1");
+    let h2 = hwmon.join("hwmon2");
+    let h10 = hwmon.join("hwmon10");
     fs::create_dir_all(&h0).unwrap();
-    fs::create_dir_all(&h1).unwrap();
+    fs::create_dir_all(&h2).unwrap();
+    fs::create_dir_all(&h10).unwrap();
     fs::write(h0.join("name"), "acpitz\n").unwrap();
     fs::write(h0.join("temp1_input"), "27800\n").unwrap();
-    fs::write(h1.join("name"), "coretemp\n").unwrap();
-    fs::write(h1.join("temp1_input"), "62000\n").unwrap();
+    fs::write(h10.join("name"), "coretemp\n").unwrap();
+    fs::write(h10.join("temp1_input"), "75000\n").unwrap();
+    fs::write(h2.join("name"), "k10temp\n").unwrap();
+    fs::write(h2.join("temp1_label"), "Tctl\n").unwrap();
+    fs::write(h2.join("temp1_input"), "72000\n").unwrap();
+    fs::write(h2.join("temp2_label"), "Tdie\n").unwrap();
+    fs::write(h2.join("temp2_input"), "62000\n").unwrap();
     assert_eq!(read_cpu_package_temp_hwmon_in(&hwmon), Some(62.0));
 
     // 2. RAPL discovery skips disabled, psys, and subzones, keeps package-0.
@@ -2596,36 +2616,34 @@ fn linux_rapl_discovery_subzones_multi_socket_and_hwmon_priority() {
     assert_eq!(found.len(), 1);
     assert!(found[0].energy_path.starts_with(&pkg0));
 
-    // 3. Multi-socket: if socket 1 fails to read, must NOT return partial socket 0 watts.
+    // 3. Multi-socket atomic baseline: if socket 1 fails to read, must NOT return partial watts
+    // and must NOT advance socket 0's `prev` baseline out of sync with socket 1.
     let s0 = base.join("sock0");
     let s1 = base.join("sock1");
     fs::create_dir_all(&s0).unwrap();
     fs::create_dir_all(&s1).unwrap();
     fs::write(s0.join("energy_uj"), "50000000\n").unwrap();
     fs::write(s0.join("max_energy_range_uj"), "10000000000\n").unwrap();
+    let now_mono = Instant::now();
     let mut domains = vec![
         RaplDomainState {
             energy_path: s0.join("energy_uj"),
             max_range_path: s0.join("max_energy_range_uj"),
             max_range_uj: Some(10_000_000_000),
-            prev: Some((
-                0,
-                Instant::now() - Duration::from_secs(1),
-                SystemTime::now() - Duration::from_secs(1),
-            )),
+            prev: Some((0, now_mono - Duration::from_secs(1), Some(100.0))),
         },
         RaplDomainState {
             energy_path: s1.join("energy_uj"), // missing -> partial failure
             max_range_path: s1.join("max_energy_range_uj"),
             max_range_uj: Some(10_000_000_000),
-            prev: Some((
-                0,
-                Instant::now() - Duration::from_secs(1),
-                SystemTime::now() - Duration::from_secs(1),
-            )),
+            prev: Some((0, now_mono - Duration::from_secs(1), Some(100.0))),
         },
     ];
-    assert_eq!(sample_rapl_watts(&mut domains).watts, None);
+    assert_eq!(
+        sample_rapl_watts_with_clock(&mut domains, now_mono, Some(101.0)).watts,
+        None
+    );
+    assert_eq!(domains[0].prev.unwrap().0, 0);
 
     // 4. Tiny delta rounding to 0.00 must return None (never Some(0.0)).
     fs::write(s0.join("energy_uj"), "1000\n").unwrap();
@@ -2633,27 +2651,25 @@ fn linux_rapl_discovery_subzones_multi_socket_and_hwmon_priority() {
         energy_path: s0.join("energy_uj"),
         max_range_path: s0.join("max_energy_range_uj"),
         max_range_uj: Some(10_000_000_000),
-        prev: Some((
-            0,
-            Instant::now() - Duration::from_secs(1),
-            SystemTime::now() - Duration::from_secs(1),
-        )),
+        prev: Some((0, now_mono - Duration::from_secs(1), Some(100.0))),
     }];
-    assert_eq!(sample_rapl_watts(&mut single).watts, None);
+    assert_eq!(
+        sample_rapl_watts_with_clock(&mut single, now_mono, Some(101.0)).watts,
+        None
+    );
 
-    // 5. Suspend/resume wall-clock jump invalidates baseline instead of returning bogus watts.
+    // 5. Short S3 suspend (CLOCK_BOOTTIME jumped 3s ahead of CLOCK_MONOTONIC) invalidates baseline.
     fs::write(s0.join("energy_uj"), "50000000\n").unwrap();
     let mut suspended = vec![RaplDomainState {
         energy_path: s0.join("energy_uj"),
         max_range_path: s0.join("max_energy_range_uj"),
         max_range_uj: Some(10_000_000_000),
-        prev: Some((
-            0,
-            Instant::now() - Duration::from_secs(1),
-            SystemTime::now() - Duration::from_secs(120),
-        )),
+        prev: Some((0, now_mono - Duration::from_secs(1), Some(100.0))),
     }];
-    assert_eq!(sample_rapl_watts(&mut suspended).watts, None);
+    assert_eq!(
+        sample_rapl_watts_with_clock(&mut suspended, now_mono, Some(104.0)).watts,
+        None
+    );
 
     let _ = fs::remove_dir_all(&base);
 }

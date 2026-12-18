@@ -2,6 +2,20 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.1-beta.1] — Hardening Patch Cycle (`beta` branch)
+
+Addresses concrete security, correctness, and accuracy findings from the external `v0.6.0` audits (Gemini & Grok) plus GitHub Codespaces Linux verification.
+
+### Fixed & Hardened
+- **Trusted `ProgramFilesDir` Lookup ([src/providers/windows/vendor/loader.rs](src/providers/windows/vendor/loader.rs), [pawnio.rs](src/providers/windows/vendor/pawnio.rs), [nvml.rs](src/providers/windows/vendor/nvidia/nvml.rs))**: Replaced mutable `std::env::var("ProgramFiles")` lookups with `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\ProgramFilesDir` via `RegGetValueW` (zero extra dependencies/features), closing an env-var DLL/module hijacking vector.
+- **Bounded `PDH_MORE_DATA` Retry Loop ([src/providers/windows/pdh.rs](src/providers/windows/pdh.rs))**: Retries up to 3 times when dynamic instance lists (e.g., `\GPU Process Memory(*)`) grow between buffer probe and fetch.
+- **Linux RAPL `CLOCK_BOOTTIME` Suspend Guard & Atomic Multi-Socket Baseline ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/linux/parsers.rs](src/providers/linux/parsers.rs))**:
+  - Switched suspend detection from `SystemTime` (NTP-sensitive, misses `< 5s` S3) to `CLOCK_BOOTTIME` vs `CLOCK_MONOTONIC` via `libc::clock_gettime`.
+  - Committed multi-socket `domain.prev` baselines atomically so a stalled/failing socket cannot desynchronize healthy sockets' delta windows.
+  - Raised single-wrap power ceiling from `300 W` to `500 W` for modern EPYC/Xeon/Threadripper CPUs, and tightened unknown `max_range_uj` ceiling from `3600 s` to `120 s`.
+- **Linux `hwmon` Numeric Ordering & Label Priority ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs))**: Sorted `hwmon*` numerically (`hwmon2` before `hwmon10`) and prioritized `Tdie` (AMD `k10temp`) and `Package id` (Intel `coretemp`) labels over unlabeled `temp1_input` (`Tctl` offset).
+- **Linux Virtual GPU Detection ([src/providers/linux/gpu.rs](src/providers/linux/gpu.rs))**: Marked known virtual PCI vendors (`0x1414` Microsoft Hyper-V caught in Codespaces, `0x1234` QEMU/Bochs, `0x1AF4` virtio-gpu, `0x15AD` VMware) as `is_software: true`.
+
 ## [0.6.0] — Non-Blocking `SharedMonitor`, `#[non_exhaustive]` Snapshots & Hardened Linux RAPL (`stable` branch)
 
 Consolidates `v0.6.0-beta.1`..`v0.6.0-beta.4` cleanly into `stable` (`default = []` pure user-mode, zero kernel drivers or PawnIO active by default). Unanimously approved (`GO`, zero `CRITICAL`/`HIGH` findings) by **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** audits on `2458b7d`.

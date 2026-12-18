@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.6.0` (rama `stable`, `default = []` user-mode puro) | **Rama Beta:** `beta` | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.6.0` (rama `stable`, `default = []` user-mode puro) | **Rama Beta:** `beta` (`v0.6.1-beta.1`) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -20,7 +20,7 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
 | **Estable** | `stable` | `0.6.0` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = []`, cero drivers kernel ni PawnIO activo por defecto): `SharedMonitor::latest_snapshot()` no bloqueante con double-checked locking y métricas de fast path, snapshots y `QuickSummary` `#[non_exhaustive]` + `Default`, Linux `powercap` RAPL endurecido (multi-socket, guarda suspend, `AccessDenied`, `enabled` en raíz), prioridad `hwmon` CPU, higiene de métricas/frescura en circuit breakers y todo el hardening de `v0.5.1`. |
-| **Beta / Desarrollo** | `beta` | `0.6.0` | Rama de desarrollo sincronizada con `v0.6.0`; el próximo ciclo abrirá acá. |
+| **Beta / Desarrollo** | `beta` | `0.6.1-beta.1` | Parche de hardening tras auditorías de `v0.6.0`: `ProgramFilesDir` desde Registro (`PawnIO`/`NVML`), loop acotado `PDH_MORE_DATA`, guarda suspend `CLOCK_BOOTTIME`, baseline multi-socket atómico, techo `500 W`, orden numérico `hwmon` + etiquetas `Tdie`/`Package id`, y detección de GPUs virtuales (`0x1414` Hyper-V, etc.). |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust

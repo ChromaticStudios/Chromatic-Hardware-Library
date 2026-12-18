@@ -113,7 +113,10 @@ impl PdhQuery {
             )
         };
 
-        if status == PDH_MORE_DATA {
+        for _ in 0..3 {
+            if status != PDH_MORE_DATA {
+                break;
+            }
             if buffer_size == 0 {
                 return Ok(());
             }
