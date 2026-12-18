@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.5.1-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.6.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -105,7 +105,7 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capabilities (`v0.5.1`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capabilities (`v0.6.0`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|
@@ -128,7 +128,11 @@ You can also query individual subsystems, performance metrics, historical percen
 | Storage throughput / SMART | PDH + IOCTL + NVMe Health Log | `/proc/diskstats` + `hwmon` temp (no NVMe wear log yet) |
 | Network | IP Helper (`GetIfTable2` / `GetIfEntry2`) | `/proc/net/dev` + `/sys/class/net` |
 
-## Phase 1 Limitations (By Design)
+## Breaking Changes (`0.5.1` → `0.6.0`)
+
+Category snapshots (`CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, `NvmeHealthInfo`) and `QuickSummary` are now `#[non_exhaustive]` and implement `Default`. Replace struct literals with `Default::default()` and field assignments (secondary structs `GpuAdapterInfo`, `PhysicalDiskInfo`, `LogicalVolumeInfo`, `NetworkInterfaceInfo`, and `HardwareAlert` remain exhaustive in `v0.6.0`).
+
+## Limitations (By Design & Current Scope)
 
 CHL **never fabricates sensor values** and **never installs kernel drivers or accesses MSRs/I/O ports**. Because Windows 10/11 does not expose a universal user-mode API for motherboard/super-I/O or vendor thermal telemetry:
 
@@ -136,7 +140,11 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 - **GPU memory scope**: Global adapter VRAM/shared usage (`gpu.*.vram.used`, `gpu.*.shared.used`) comes strictly from WDDM PDH counters; DXGI `QueryVideoMemoryInfo` is current-process only and is exposed separately (`gpu.*.process.vram.used`, `gpu.*.process.shared.used`).
 - **CPU package/core temperatures** are explicitly reported as `ReadingStatus::Unsupported` in default user-mode builds (`stable` and default `beta` features). On `beta`, enabling opt-in feature `experimental-pawnio` loads an already-installed `C:\Program Files\PawnIO\PawnIOLib.dll` and a signed `IntelMSR.bin` / `AMDFamily17.bin` from `MonitorConfig::with_pawnio_intel_msr_module` / `with_pawnio_amd_module` or Admin-protected `C:\Program Files\PawnIO\modules\` to read Intel/AMD telemetry. Because `\\.\PawnIO` enforces an Administrator DACL by default, non-elevated runs report `ReadingStatus::AccessDenied` (and missing DLL/module reports `ReadingStatus::Unavailable`).
 - **GPU vendor telemetry (Phase 2)** reads already-installed `atiadlxx.dll` (AMD, hardware-verified on Radeon RX 570 8GB) or `nvml.dll` (NVIDIA, implemented and mock-tested, **not yet validated on physical NVIDIA hardware**; GeForce/RTX metric coverage also varies by model and driver). Missing vendor DLLs report `ReadingStatus::Unavailable` and never fail Phase 1 monitoring. Some GPUs (e.g., RX 570 Polaris) do not expose hotspot/memory temps or idle memory clocks via ADL and report `ReadingStatus::Unsupported` for those sensors.
-- **Validated hardware scope**: Real-hardware verification so far covers Windows 11 Pro (x86_64) with Intel Core i5-12600KF, 16 GiB DDR4, AMD Radeon RX 570 8GB, SATA/NVMe/USB drives, and ACPI `\_TZ.TZ00`. Other hardware combinations should be treated as ready for integration testing rather than universally validated.
+- **Validated hardware scope**:
+  - **Windows (physical):** Windows 11 Pro (`x86_64`), Intel Core i5-12600KF, 16 GiB DDR4, AMD Radeon RX 570 8GB, SATA/NVMe/USB drives, and ACPI `\_TZ.TZ00`.
+  - **Linux (virtualized — GitHub Codespaces):** Verified on Ubuntu 24.04.5 LTS (`6.8.0-1073-azure`, `rustc 1.100.1`, AMD EPYC 9V74 VM): `42/42` unit, `2/2` `linux_integration`, `6/6` `shared_monitor_concurrency`, and `7/7` doctests passing, with `dump_hardware` cleanly reporting `Unavailable`/`Unsupported` for absent virtual sensors. *(Minor known issue: Hyper-V DRM `0x1414:0x0006` currently reports `is_software: false`.)*
+  - **Linux `powercap` RAPL & bare-metal:** Many distros restrict `energy_uj` to `0400 root:root` (CVE-2020-8694), so unprivileged runs report `ReadingStatus::AccessDenied` unless udev rules grant read access. Physical bare-metal Linux validation of live RAPL and `hwmon` (`coretemp`/`k10temp`) is still pending.
+  - Other hardware combinations should be treated as ready for integration testing rather than universally validated.
 - **ACPI thermal zones** represent firmware/motherboard thermal zones (often absent or static stubs on desktops), never CPU package temperature, and report `ReadingStatus::Unavailable` when absent.
 - **Storage SMART probing** queries `IOCTL_STORAGE_PREDICT_FAILURE` (failure-prediction flag only, not full SMART attribute logs) independently from `StorageDeviceTemperatureProperty`; drivers/controllers may return `ReadingStatus::AccessDenied` or `ReadingStatus::HardwareNotSupported`.
 - **Rate counters** (CPU total/per-core utilization, GPU engine utilization) return `ReadingStatus::Unavailable` on the very first sample before a delta exists (`HardwareMonitor::new()` primes baseline CPU/GPU samples automatically; allow a short interval before `read_all()`).
@@ -162,7 +170,8 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 2. **Phase 2 (`v0.2.0`, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
 3. **Phase 3 (`v0.3.0` / `v0.3.1`, Closed)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot`, NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
 4. **Phase 4 (`stable` v0.4.0, Closed)**: Native Linux providers, `GetIfEntry2` + ADL2/GPU PDH latency optimizations, History Engine export, SemVer `#[non_exhaustive]` & multiplatform CI (`windows-latest` + `ubuntu-latest`), published on crates.io.
-5. **Phase 5 (`stable` v0.5.0, Current)**: `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `QuickSummary`, 1-liner accessors, `to_prometheus()` zero-dep export, `prelude`, no-lies snapshot status (`is_ok()`, `is_degraded()`, `Option` memory helpers), typed `ReadingStatus::IoFault`, `AlertThresholds`, per-provider circuit breaker, hardened PawnIO module resolution, zero-clone `Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, lazy PDH init + `trim_memory()` + `low_memory_profile()`, `Exact2` thermal averaging, extended GPU specs, `[package.metadata.docs.rs]` Windows+Linux docs, organized `docs/` + `README.es.md`, and `examples/{dump_hardware,endurance_stress}.rs`.
+5. **Phase 5 (`stable` v0.5.0 / v0.5.1, Closed)**: `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `QuickSummary`, 1-liner accessors, `to_prometheus()` zero-dep export, `prelude`, no-lies snapshot status (`is_ok()`, `is_degraded()`, `providers_ok()`, `has_sensor_errors()`, `ReadingStatus::is_error()`, `Option` memory helpers), typed `ReadingStatus::IoFault`, `AlertThresholds::validate()`, per-provider circuit breaker persistence, `EmptyWorkingSet` decoupled from `MonitorState`, CPU/GPU init isolation on Windows, `try_with_providers()`, hardened PawnIO module resolution, zero-clone `Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, lazy PDH init + `trim_memory()` + `low_memory_profile()`, `Exact2` thermal averaging, extended GPU specs, `[package.metadata.docs.rs]` Windows+Linux docs, organized `docs/` + `README.es.md`, and `examples/{dump_hardware,endurance_stress}.rs`.
+6. **Phase 6 (`stable` v0.6.0, Current)**: Non-blocking `SharedMonitor::latest_snapshot()` with strict `inner` → `latest_snapshot` lock ordering, double-checked locking, exact `cache_misses` partial-poll publication guard (`smart_defaults()` / `BreakerOpen`), `fast_path_hits` merged into `metrics()`, `PollOutcome::BreakerOpen` hygiene, `InitializationFailed` sensor mapping, `#[non_exhaustive]` + `Default` on category snapshots & `QuickSummary`, hardened Linux `powercap` RAPL (multi-socket, suspend guard, `AccessDenied`, root `enabled` check) + prioritized `hwmon`, and verified on Linux in GitHub Codespaces (`Ubuntu 24.04.5 LTS`, `6.8.0-1073-azure`).
 
 ## License
 
