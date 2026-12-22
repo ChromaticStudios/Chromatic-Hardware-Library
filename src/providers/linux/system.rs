@@ -58,10 +58,10 @@ impl Default for LinuxSystemProvider {
 
 impl SystemProvider for LinuxSystemProvider {
     fn read(&mut self, include_processes: bool) -> Result<SystemSnapshot, ChlError> {
-        let uptime_seconds = fs::read_to_string("/proc/uptime")
+        let uptime_opt = fs::read_to_string("/proc/uptime")
             .ok()
-            .and_then(|s| parse_proc_uptime(&s))
-            .unwrap_or(0);
+            .and_then(|s| parse_proc_uptime(&s));
+        let uptime_seconds = uptime_opt.unwrap_or(0);
         let battery = read_linux_battery();
 
         let processes = if include_processes {
@@ -74,14 +74,24 @@ impl SystemProvider for LinuxSystemProvider {
             .map(|p| p.len() as u32)
             .or_else(count_proc_pids);
 
-        let mut sensors = vec![SensorReading::ok(
-            sys_sensors::ID_UPTIME,
-            "System Uptime",
-            HardwareCategory::System,
-            SensorValue::Unsigned(uptime_seconds),
-            SensorUnit::Seconds,
-            DataSource::ProcFs,
-        )];
+        let mut sensors = vec![if let Some(secs) = uptime_opt {
+            SensorReading::ok(
+                sys_sensors::ID_UPTIME,
+                "System Uptime",
+                HardwareCategory::System,
+                SensorValue::Unsigned(secs),
+                SensorUnit::Seconds,
+                DataSource::ProcFs,
+            )
+        } else {
+            SensorReading::unavailable(
+                sys_sensors::ID_UPTIME,
+                "System Uptime",
+                HardwareCategory::System,
+                SensorUnit::Seconds,
+                DataSource::ProcFs,
+            )
+        }];
         if let Some(count) = process_count {
             sensors.push(SensorReading::ok(
                 sys_sensors::ID_PROCESS_COUNT,
@@ -169,13 +179,18 @@ fn parse_proc_pid_status(status_path: &Path) -> (u32, u32, Option<u64>) {
 }
 
 fn read_linux_battery() -> BatteryInfo {
-    let Ok(entries) = fs::read_dir("/sys/class/power_supply") else {
+    read_linux_battery_in(Path::new("/sys/class/power_supply"))
+}
+
+pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
+    let Ok(entries) = fs::read_dir(root) else {
         return parse_battery_info(false, None, None, None);
     };
     let mut has_battery = false;
     let mut ac_online = None;
-    let mut capacity = None;
-    let mut status = None;
+    let mut capacity_sum: u32 = 0;
+    let mut capacity_count: u32 = 0;
+    let mut any_charging = false;
 
     for entry in entries.flatten() {
         let dir = entry.path();
@@ -184,12 +199,23 @@ fn read_linux_battery() -> BatteryInfo {
         };
         if kind.eq_ignore_ascii_case("Mains") {
             ac_online = read_trimmed(&dir.join("online")).map(|v| v == "1");
-        } else if kind.eq_ignore_ascii_case("Battery") && !has_battery {
+        } else if kind.eq_ignore_ascii_case("Battery") {
             has_battery = true;
-            capacity = read_trimmed(&dir.join("capacity")).and_then(|v| v.parse::<u8>().ok());
-            status = read_trimmed(&dir.join("status"));
+            if let Some(cap) =
+                read_trimmed(&dir.join("capacity")).and_then(|v| v.parse::<u8>().ok())
+            {
+                capacity_sum = capacity_sum.saturating_add(u32::from(cap.min(100)));
+                capacity_count = capacity_count.saturating_add(1);
+            }
+            if read_trimmed(&dir.join("status"))
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("Charging"))
+            {
+                any_charging = true;
+            }
         }
     }
 
-    parse_battery_info(has_battery, ac_online, capacity, status.as_deref())
+    let capacity = (capacity_count > 0).then(|| (capacity_sum / capacity_count) as u8);
+    let status = any_charging.then_some("Charging");
+    parse_battery_info(has_battery, ac_online, capacity, status)
 }

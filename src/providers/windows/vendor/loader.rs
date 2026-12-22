@@ -32,7 +32,11 @@ pub(crate) fn trusted_program_files_dir() -> PathBuf {
         let len = ((size_bytes as usize) / 2).min(buf.len());
         let end = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
         let path = PathBuf::from(String::from_utf16_lossy(&buf[..end]));
-        if path.is_absolute() {
+        if path.is_absolute()
+            && !path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return path;
         }
     }

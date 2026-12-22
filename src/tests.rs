@@ -2732,3 +2732,58 @@ fn breaker_open_does_not_inflate_latency_and_preserves_initialization_failed() {
     assert_eq!(m_no_ttl.metrics().cpu.cache_misses, 3);
     assert_eq!(m_no_ttl.metrics().cpu.errors, 3);
 }
+
+#[test]
+fn linux_dual_battery_and_missing_uptime_never_fabricates_zero() {
+    use std::fs;
+    use std::time::SystemTime;
+
+    use crate::providers::linux::system::{LinuxSystemProvider, read_linux_battery_in};
+
+    let base = std::env::temp_dir().join(format!(
+        "chl_sys_test_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let ac = base.join("AC");
+    let bat0 = base.join("BAT0");
+    let bat1 = base.join("BAT1");
+    fs::create_dir_all(&ac).unwrap();
+    fs::create_dir_all(&bat0).unwrap();
+    fs::create_dir_all(&bat1).unwrap();
+
+    fs::write(ac.join("type"), "Mains\n").unwrap();
+    fs::write(ac.join("online"), "1\n").unwrap();
+    fs::write(bat0.join("type"), "Battery\n").unwrap();
+    fs::write(bat0.join("capacity"), "80\n").unwrap();
+    fs::write(bat0.join("status"), "Discharging\n").unwrap();
+    fs::write(bat1.join("type"), "Battery\n").unwrap();
+    fs::write(bat1.join("capacity"), "40\n").unwrap();
+    fs::write(bat1.join("status"), "Charging\n").unwrap();
+
+    let info = read_linux_battery_in(&base);
+    assert!(info.has_battery);
+    assert_eq!(info.ac_online, Some(true));
+    assert_eq!(info.charge_percent, Some(60));
+    assert!(info.is_charging);
+
+    let _ = fs::remove_dir_all(&base);
+
+    // On Windows `/proc/uptime` does not exist, so the uptime sensor must be Unavailable, not Ok(0).
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut sys = LinuxSystemProvider::new();
+        let snap = sys.read(false).expect("linux system read");
+        let uptime_sensor = snap
+            .sensors
+            .iter()
+            .find(|s| s.id.as_str() == crate::sensors::system::ID_UPTIME)
+            .expect("uptime sensor present");
+        assert_eq!(uptime_sensor.status, ReadingStatus::Unavailable);
+        assert!(uptime_sensor.value.is_none());
+    }
+}

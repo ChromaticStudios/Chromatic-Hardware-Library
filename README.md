@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.6.0` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.6.1-beta.1`) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.6.0` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.6.1-beta.2`) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.6.0` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): non-blocking `SharedMonitor::latest_snapshot()` with double-checked locking & atomic fast-path metrics, `#[non_exhaustive]` + `Default` snapshots & `QuickSummary`, hardened Linux `powercap` RAPL (multi-socket, suspend guard, `AccessDenied`, root-enable check), prioritized `hwmon` CPU temp, circuit-breaker metric/freshness hygiene, plus all `v0.5.1` hardening. |
-| **Beta / Development** | `beta` | `0.6.1-beta.1` | Hardening patch cycle from `v0.6.0` audits: registry-backed `ProgramFilesDir` (`PawnIO`/`NVML`), bounded `PDH_MORE_DATA` retry loop, Linux RAPL `CLOCK_BOOTTIME` suspend guard, atomic multi-socket baselines, `500 W` wrap ceiling, `hwmon` numeric sort + `Tdie`/`Package id` labels, and virtual PCI GPU detection (`0x1414` Hyper-V, etc.). |
+| **Beta / Development** | `beta` | `0.6.1-beta.2` | Hardening patch cycle from `v0.6.0` audits: explicit `PDH_NO_DATA`/`PDH_CSTATUS_NO_INSTANCE` error handling, Linux `Unavailable` uptime & dual-battery aggregation, ADL2 `// SAFETY:` & refresh-allocation test, `hwmon` 64-sensor scan, `ProgramFilesDir` parent-dir rejection, plus all `v0.6.1-beta.1` fixes. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App

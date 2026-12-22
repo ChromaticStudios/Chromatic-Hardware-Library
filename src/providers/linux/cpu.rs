@@ -354,7 +354,7 @@ pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
 /// over unlabeled `temp1_input` (`Tctl` can carry +10/+20 °C offset on older Ryzen CPUs).
 fn read_labeled_cpu_temp(dir: &Path) -> Option<(f64, bool)> {
     let mut first_valid: Option<f64> = None;
-    for idx in 1..=16 {
+    for idx in 1..=64 {
         let input_path = dir.join(format!("temp{idx}_input"));
         let Some(raw) = read_trimmed(&input_path) else {
             continue;

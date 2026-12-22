@@ -2,6 +2,19 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.1-beta.2] — P0 Audit Fixes (`beta` branch)
+
+Fixes the verified P0 findings from the 11-page `v0.6.0` PDF audit and the `omni-router` review pass (zero breaking API changes).
+
+### Fixed & Hardened
+- **No More Swallowed PDH Errors ([src/providers/windows/pdh.rs](src/providers/windows/pdh.rs))**: `for_each_double_array()` now tolerates `item_count == 0` **only** when `status` is explicitly `PDH_NO_DATA` or `PDH_CSTATUS_NO_INSTANCE`, surfacing real errors (`PDH_INVALID_HANDLE`, access denied, etc.) as `Err(status)`.
+- **Linux Missing `/proc/uptime` & Dual-Battery Aggregation ([src/providers/linux/system.rs](src/providers/linux/system.rs))**:
+  - Emits `ReadingStatus::Unavailable` (instead of fabricated `SensorReading::ok(..., Unsigned(0))`) when `/proc/uptime` cannot be read.
+  - Refactored `read_linux_battery()` into `read_linux_battery_in(root)` to aggregate all `"Battery"` entries (averaged capacity capped at `100`, `is_charging` if any battery is `"Charging"`).
+- **AMD ADL2 Safety Comments & Rescan Allocation Verification ([src/providers/windows/vendor/amd/adl.rs](src/providers/windows/vendor/amd/adl.rs))**: Added explicit per-symbol `// SAFETY:` comments on every `core::mem::transmute` and added `adl_repeated_adapter_refresh_has_no_allocation_growth` verifying 0 new `adl_malloc` allocations across 20 consecutive `refresh_adapters()` rescans on Radeon RX 570 (and 0 pending allocations on drop).
+- **Minor Hardening ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/windows/vendor/loader.rs](src/providers/windows/vendor/loader.rs))**: Raised `read_labeled_cpu_temp()` sensor scan limit from `1..=16` to `1..=64` and rejected `Component::ParentDir` (`..`) in `trusted_program_files_dir()`.
+- **Tests ([src/tests.rs](src/tests.rs))**: Added `linux_dual_battery_and_missing_uptime_never_fabricates_zero`.
+
 ## [0.6.1-beta.1] — Hardening Patch Cycle (`beta` branch)
 
 Addresses concrete security, correctness, and accuracy findings from the external `v0.6.0` audits (Gemini & Grok) plus GitHub Codespaces Linux verification.

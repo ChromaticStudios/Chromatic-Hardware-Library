@@ -235,6 +235,9 @@ impl Default for AdlFanSpeedValue {
 }
 
 static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+// AMD ADL2 does not pass a matching free callback to the client; allocations made via `adl_malloc`
+// are released once all sessions close. Verified on Radeon RX 570: 1,000 telemetry polls and 20
+// consecutive `refresh_adapters()` rescans produce 0 additional allocations.
 static ADL_ALLOCS: Mutex<Vec<(usize, Layout)>> = Mutex::new(Vec::new());
 // AMD ADL2 is not guaranteed thread-safe across concurrent calls; serialize all ADL2 API access.
 static ADL_LOCK: Mutex<()> = Mutex::new(());
@@ -336,11 +339,14 @@ impl AdlSession {
             ));
         };
 
-        // SAFETY: Symbol pointers match documented ADL2 C signatures in `atiadlxx.dll`.
+        // SAFETY: Symbol pointer matches documented `ADL2_Main_Control_Create` C signature.
         let create_fn: Adl2MainControlCreateFn = unsafe { core::mem::transmute(create_ptr) };
+        // SAFETY: Symbol pointer matches documented `ADL2_Main_Control_Destroy` C signature.
         let destroy_fn: Adl2MainControlDestroyFn = unsafe { core::mem::transmute(destroy_ptr) };
+        // SAFETY: Symbol pointer matches documented `ADL2_Adapter_NumberOfAdapters_Get` C signature.
         let num_adapters_fn: Adl2AdapterNumberOfAdaptersGetFn =
             unsafe { core::mem::transmute(num_ptr) };
+        // SAFETY: Symbol pointer matches documented `ADL2_Adapter_AdapterInfo_Get` C signature.
         let adapter_info_fn: Adl2AdapterAdapterInfoGetFn =
             unsafe { core::mem::transmute(info_ptr) };
 
@@ -357,31 +363,40 @@ impl AdlSession {
             )));
         }
 
-        // SAFETY: Optional symbols are checked for null before transmuting.
-        let memory_info_fn = dll
-            .symbol(c"ADL2_Adapter_MemoryInfo_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let pmlog_fn = dll
-            .symbol(c"ADL2_New_QueryPMLogData_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let odn_temp_fn = dll
-            .symbol(c"ADL2_OverdriveN_Temperature_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let odn_fan_fn = dll
-            .symbol(c"ADL2_OverdriveN_FanControl_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
+        let memory_info_fn = dll.symbol(c"ADL2_Adapter_MemoryInfo_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_Adapter_MemoryInfo_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let pmlog_fn = dll.symbol(c"ADL2_New_QueryPMLogData_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_New_QueryPMLogData_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let odn_temp_fn = dll.symbol(c"ADL2_OverdriveN_Temperature_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_OverdriveN_Temperature_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let odn_fan_fn = dll.symbol(c"ADL2_OverdriveN_FanControl_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_OverdriveN_FanControl_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
         let odn_perf_fn = dll
             .symbol(c"ADL2_OverdriveN_PerformanceStatus_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let od6_power_fn = dll
-            .symbol(c"ADL2_Overdrive6_CurrentPower_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let od5_temp_fn = dll
-            .symbol(c"ADL2_Overdrive5_Temperature_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let od5_fan_fn = dll
-            .symbol(c"ADL2_Overdrive5_FanSpeed_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
+            .map(|p| {
+                // SAFETY: Optional symbol `ADL2_OverdriveN_PerformanceStatus_Get` matches its documented ADL2 C signature.
+                unsafe { core::mem::transmute(p) }
+            });
+        let od6_power_fn = dll.symbol(c"ADL2_Overdrive6_CurrentPower_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_Overdrive6_CurrentPower_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let od5_temp_fn = dll.symbol(c"ADL2_Overdrive5_Temperature_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_Overdrive5_Temperature_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let od5_fan_fn = dll.symbol(c"ADL2_Overdrive5_FanSpeed_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_Overdrive5_FanSpeed_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
 
         Ok(Self {
             _dll: dll,
@@ -806,5 +821,27 @@ mod tests {
             0,
             "all tracked adl_malloc allocations must be freed after session drop"
         );
+    }
+
+    #[test]
+    fn adl_repeated_adapter_refresh_has_no_allocation_growth() {
+        let Ok(mut session) = AdlSession::open() else {
+            return;
+        };
+        let _ = session.read_adapters().expect("initial read_adapters");
+        let pending_after_first = pending_adl_allocations();
+        for _ in 0..20 {
+            let _adl_guard = ADL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            session
+                .refresh_adapters()
+                .expect("ADL refresh_adapters should succeed");
+        }
+        let pending_after_refreshes = pending_adl_allocations();
+        assert_eq!(
+            pending_after_refreshes, pending_after_first,
+            "refresh_adapters grew ADL_ALLOCS from {pending_after_first} to {pending_after_refreshes}"
+        );
+        drop(session);
+        assert_eq!(pending_adl_allocations(), 0);
     }
 }
