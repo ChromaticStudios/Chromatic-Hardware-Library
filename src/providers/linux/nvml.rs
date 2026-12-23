@@ -330,25 +330,8 @@ impl LinuxNvmlSession {
                 .and_then(|f| {
                     let mut bits: u64 = 0;
                     // SAFETY: `bits` is a valid writable `u64`.
-                    (unsafe { f(dev, &mut bits) } == NVML_SUCCESS && bits != 0).then(|| {
-                        let mut out = Vec::new();
-                        if bits & 0x01 != 0 {
-                            out.push(crate::types::ThrottleReason::Idle);
-                        }
-                        if bits & 0x04 != 0 {
-                            out.push(crate::types::ThrottleReason::SoftwarePowerCap);
-                        }
-                        if bits & 0x08 != 0 {
-                            out.push(crate::types::ThrottleReason::PowerCap);
-                        }
-                        if bits & (0x20 | 0x40) != 0 {
-                            out.push(crate::types::ThrottleReason::Thermal);
-                        }
-                        if bits & 0x80 != 0 {
-                            out.push(crate::types::ThrottleReason::CurrentLimit);
-                        }
-                        out
-                    })
+                    (unsafe { f(dev, &mut bits) } == NVML_SUCCESS && bits != 0)
+                        .then(|| crate::types::hardware::enums::decode_nvml_throttle_reasons(bits))
                 })
                 .unwrap_or_default();
 

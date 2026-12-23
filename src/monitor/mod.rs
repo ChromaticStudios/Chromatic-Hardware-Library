@@ -1057,7 +1057,9 @@ fn flatten_category_sensors(
         + storage.sensors.len()
         + network.sensors.len()
         + system.sensors.len()
-        + thermal.sensors.len();
+        + thermal.sensors.len()
+        + thermal.fans.len()
+        + thermal.voltages.len();
     let mut list = Vec::with_capacity(total_sensors);
     list.extend(cpu.sensors.iter().cloned());
     list.extend(memory.sensors.iter().cloned());
@@ -1066,6 +1068,8 @@ fn flatten_category_sensors(
     list.extend(network.sensors.iter().cloned());
     list.extend(system.sensors.iter().cloned());
     list.extend(thermal.sensors.iter().cloned());
+    list.extend(thermal.fans.iter().cloned());
+    list.extend(thermal.voltages.iter().cloned());
     list
 }
 

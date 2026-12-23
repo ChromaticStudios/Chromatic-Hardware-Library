@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.8.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.9.0-beta.4` split + pre-1.0 features) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.8.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.9.0-beta.5` hardening + cgroups/NVML fixes) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.8.0` | **Pure user-mode Windows 10/11 + native Linux parity** (`default = ["prometheus"]`, zero drivers or PawnIO active by default): `libnvidia-ml.so.1` NVML (RAII `DlHandle` & BDF `func`), full `amdgpu` hwmon + deduplicated `/proc/<pid>/fdinfo`, Snap `/dev/loop` filtering, USB-C PD `ac_online` OR, disk latency/bus types, virtual NIC classification, multicore CPU caches/efficiency classes, `file-nr`/`loadavg`, cached thermal topology, and Linux `clear_caches()`. |
-| **Beta / Development** | `beta` | `0.9.0-beta.4` | Micro-fixes (`ID_PAGEFILE_*` removed, Linux `topology_available`), 4 monolith splits (`hardware/`, `monitor/`, `storage/`, `tests/`), `MonitorLoop`/`MonitorSubscription` + `on_alert`, extended battery telemetry (W/V/cycles/health), CPU/GPU throttling + alerts (`ThrottleReason`), cgroups v1/v2 `ContainerLimits`, Linux `hwmon` chassis fans & voltages, and cache-clearing poison recovery. |
+| **Beta / Development** | `beta` | `0.9.0-beta.5` | `MonitorLoop` hardening (`Result`, reentrancy-safe `catch_unwind` callbacks, `on_error`/`poll_error_count`), `SharedMonitor` published-cache poison clear, `thermal.{fans,voltages}` in `sensor()`/`has_sensor_errors()`, unified NVML throttle decode (`HardwareSlowdown`), real `/proc/self/cgroup` v1/v2 limits, single-pass Linux battery health (µWh/µAh separated), and cached `thermal_throttle` probing. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App

@@ -1,15 +1,19 @@
-//! Managed background polling loop with bounded subscriptions and alert callbacks.
+//! Managed background polling loop with bounded subscriptions and alert/error callbacks.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvError, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::error::ChlError;
 use crate::types::{HardwareAlert, HardwareSnapshot};
 
 use super::SharedMonitor;
 
-type AlertCallback = Box<dyn Fn(&HardwareAlert) + Send + Sync + 'static>;
+type AlertCallback = Arc<dyn Fn(&HardwareAlert) + Send + Sync + 'static>;
+type ErrorCallback = Arc<dyn Fn(&ChlError) + Send + Sync + 'static>;
 
 /// Receiving end of a bounded snapshot subscription from a [`MonitorLoop`].
 ///
@@ -42,6 +46,8 @@ impl MonitorSubscription {
 struct LoopShared {
     subscribers: Mutex<Vec<SyncSender<Arc<HardwareSnapshot>>>>,
     alert_callbacks: Mutex<Vec<AlertCallback>>,
+    error_callbacks: Mutex<Vec<ErrorCallback>>,
+    poll_errors: AtomicU64,
     stop_state: (Mutex<bool>, Condvar),
 }
 
@@ -55,11 +61,15 @@ pub struct MonitorLoop {
 
 impl MonitorLoop {
     /// Spawns a background polling loop that calls `monitor.read_all()` every `interval`.
-    #[must_use]
-    pub fn spawn(monitor: Arc<SharedMonitor>, interval: Duration) -> Self {
+    ///
+    /// Returns [`ChlError::InitializationFailed`] if the OS refuses to create the worker thread
+    /// (preventing callers from blocking forever on a dead [`MonitorSubscription`]).
+    pub fn spawn(monitor: Arc<SharedMonitor>, interval: Duration) -> Result<Self, ChlError> {
         let shared = Arc::new(LoopShared {
             subscribers: Mutex::new(Vec::new()),
             alert_callbacks: Mutex::new(Vec::new()),
+            error_callbacks: Mutex::new(Vec::new()),
+            poll_errors: AtomicU64::new(0),
             stop_state: (Mutex::new(false), Condvar::new()),
         });
         let worker_shared = Arc::clone(&shared);
@@ -82,22 +92,43 @@ impl MonitorLoop {
                         break;
                     }
 
-                    if let Ok(snap) = monitor.read_all() {
-                        // Broadcast to bounded subscribers, pruning disconnected receivers.
-                        if let Ok(mut subs) = worker_shared.subscribers.lock() {
-                            subs.retain(|tx| match tx.try_send(Arc::clone(&snap)) {
-                                Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
-                                Err(mpsc::TrySendError::Disconnected(_)) => false,
-                            });
-                        }
+                    match monitor.read_all() {
+                        Ok(snap) => {
+                            {
+                                let mut subs = worker_shared
+                                    .subscribers
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                subs.retain(|tx| match tx.try_send(Arc::clone(&snap)) {
+                                    Ok(()) | Err(mpsc::TrySendError::Full(_)) => true,
+                                    Err(mpsc::TrySendError::Disconnected(_)) => false,
+                                });
+                            }
 
-                        if !snap.alerts.is_empty()
-                            && let Ok(callbacks) = worker_shared.alert_callbacks.lock()
-                        {
-                            for alert in &snap.alerts {
-                                for cb in callbacks.iter() {
-                                    cb(alert);
+                            if !snap.alerts.is_empty() {
+                                // Clone callbacks and drop the mutex before invoking them so
+                                // reentrant `on_alert` / `stop` calls cannot deadlock.
+                                let callbacks: Vec<AlertCallback> = worker_shared
+                                    .alert_callbacks
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .clone();
+                                for alert in &snap.alerts {
+                                    for cb in &callbacks {
+                                        let _ = catch_unwind(AssertUnwindSafe(|| cb(alert)));
+                                    }
                                 }
+                            }
+                        }
+                        Err(err) => {
+                            worker_shared.poll_errors.fetch_add(1, Ordering::Relaxed);
+                            let callbacks: Vec<ErrorCallback> = worker_shared
+                                .error_callbacks
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone();
+                            for cb in &callbacks {
+                                let _ = catch_unwind(AssertUnwindSafe(|| cb(&err)));
                             }
                         }
                     }
@@ -114,12 +145,15 @@ impl MonitorLoop {
                         break;
                     }
                 }
-            });
+            })
+            .map_err(|e| {
+                ChlError::InitializationFailed(format!("failed to spawn monitor loop thread: {e}"))
+            })?;
 
-        Self {
+        Ok(Self {
             shared,
-            handle: Mutex::new(handle.ok()),
-        }
+            handle: Mutex::new(Some(handle)),
+        })
     }
 
     /// Creates a bounded [`MonitorSubscription`] that receives newly polled snapshots.
@@ -135,15 +169,36 @@ impl MonitorLoop {
     }
 
     /// Registers a callback invoked for each [`HardwareAlert`] emitted on a polling cycle.
+    ///
+    /// Callbacks run outside internal locks (safe for reentrant registration or [`Self::stop`]).
+    /// Panics inside user callbacks are caught and isolated so subsequent alerts keep firing.
     pub fn on_alert(&self, callback: impl Fn(&HardwareAlert) + Send + Sync + 'static) {
         self.shared
             .alert_callbacks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(Box::new(callback));
+            .push(Arc::new(callback));
     }
 
-    /// Signals the background thread to stop immediately and joins it.
+    /// Registers a callback invoked whenever `monitor.read_all()` returns an error.
+    ///
+    /// Callbacks run outside internal locks, and panics inside them are caught and isolated.
+    pub fn on_error(&self, callback: impl Fn(&ChlError) + Send + Sync + 'static) {
+        self.shared
+            .error_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::new(callback));
+    }
+
+    /// Returns the total number of failed `monitor.read_all()` calls observed by this loop.
+    #[must_use]
+    pub fn poll_error_count(&self) -> u64 {
+        self.shared.poll_errors.load(Ordering::Relaxed)
+    }
+
+    /// Signals the background thread to stop immediately and joins it (skipping self-join if
+    /// invoked from inside a callback running on the worker thread).
     pub fn stop(&self) {
         let (lock, cvar) = &self.shared.stop_state;
         {
@@ -151,7 +206,9 @@ impl MonitorLoop {
             *stopped = true;
             cvar.notify_all();
         }
-        if let Some(handle) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(handle) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take()
+            && handle.thread().id() != thread::current().id()
+        {
             let _ = handle.join();
         }
     }

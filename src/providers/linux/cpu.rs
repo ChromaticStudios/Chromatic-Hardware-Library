@@ -47,6 +47,8 @@ pub struct LinuxCpuProvider {
     cpuinfo_fallback_mhz: Vec<u32>,
     cached_temp_path: Option<PathBuf>,
     temp_path_probed: bool,
+    core_package_ids: Vec<Option<u32>>,
+    thermal_throttle_supported: Option<bool>,
     rapl_domains: Vec<RaplDomainState>,
 }
 
@@ -80,6 +82,7 @@ impl LinuxCpuProvider {
         let rapl_domains = discover_rapl_domains();
         let caches = read_linux_cpu_caches(parsed.logical_processors as usize);
         let efficiency_classes = read_linux_efficiency_classes(parsed.logical_processors as usize);
+        let core_package_ids = read_linux_core_package_ids(parsed.logical_processors as usize);
 
         Self {
             info: CpuInfo {
@@ -100,6 +103,8 @@ impl LinuxCpuProvider {
             cpuinfo_fallback_mhz: parsed.per_core_mhz,
             cached_temp_path: None,
             temp_path_probed: false,
+            core_package_ids,
+            thermal_throttle_supported: None,
             rapl_domains,
         }
     }
@@ -120,6 +125,7 @@ impl CpuProvider for LinuxCpuProvider {
         self.last_per_core_util.clear();
         self.cached_temp_path = None;
         self.temp_path_probed = false;
+        self.thermal_throttle_supported = None;
         self.rapl_domains = discover_rapl_domains();
     }
 
@@ -293,7 +299,15 @@ impl CpuProvider for LinuxCpuProvider {
             ));
         }
 
-        let thermal_throttle_count = read_linux_thermal_throttle_count(core_count);
+        let thermal_throttle_count = if self.thermal_throttle_supported == Some(false) {
+            None
+        } else {
+            let count = read_linux_thermal_throttle_count(core_count, &self.core_package_ids);
+            if self.thermal_throttle_supported.is_none() {
+                self.thermal_throttle_supported = Some(count.is_some());
+            }
+            count
+        };
 
         Ok(CpuSnapshot {
             info: self.info.clone(),
@@ -310,7 +324,19 @@ impl CpuProvider for LinuxCpuProvider {
     }
 }
 
-fn read_linux_thermal_throttle_count(core_count: usize) -> Option<u64> {
+fn read_linux_core_package_ids(core_count: usize) -> Vec<Option<u32>> {
+    (0..core_count)
+        .map(|idx| {
+            let path = format!("/sys/devices/system/cpu/cpu{idx}/topology/physical_package_id");
+            read_trimmed(Path::new(&path)).and_then(|s| s.parse::<u32>().ok())
+        })
+        .collect()
+}
+
+fn read_linux_thermal_throttle_count(
+    core_count: usize,
+    core_package_ids: &[Option<u32>],
+) -> Option<u64> {
     let mut pkg_seen = std::collections::BTreeSet::new();
     let mut pkg_sum: u64 = 0;
     let mut any_pkg = false;
@@ -321,8 +347,10 @@ fn read_linux_thermal_throttle_count(core_count: usize) -> Option<u64> {
         let base = format!("/sys/devices/system/cpu/cpu{idx}");
         let pkg_path = format!("{base}/thermal_throttle/package_throttle_count");
         if let Some(cnt) = read_trimmed(Path::new(&pkg_path)).and_then(|s| s.parse::<u64>().ok()) {
-            let pkg_id = read_trimmed(Path::new(&format!("{base}/topology/physical_package_id")))
-                .and_then(|s| s.parse::<u32>().ok())
+            let pkg_id = core_package_ids
+                .get(idx)
+                .copied()
+                .flatten()
                 .unwrap_or(idx as u32);
             if pkg_seen.insert(pkg_id) {
                 pkg_sum = pkg_sum.saturating_add(cnt);

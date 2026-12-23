@@ -73,27 +73,6 @@ impl VendorGpuTelemetry {
     }
 }
 
-/// Decodes standard NVML `nvmlDeviceGetCurrentClocksThrottleReasons` bitmask flags.
-pub(crate) fn decode_nvml_throttle_reasons(bits: u64) -> Vec<ThrottleReason> {
-    let mut out = Vec::new();
-    if bits & 0x01 != 0 {
-        out.push(ThrottleReason::Idle);
-    }
-    if bits & 0x04 != 0 {
-        out.push(ThrottleReason::SoftwarePowerCap);
-    }
-    if bits & 0x08 != 0 {
-        out.push(ThrottleReason::PowerCap);
-    }
-    if bits & (0x20 | 0x40) != 0 {
-        out.push(ThrottleReason::Thermal);
-    }
-    if bits & 0x80 != 0 {
-        out.push(ThrottleReason::CurrentLimit);
-    }
-    out
-}
-
 /// Trait implemented by read-only vendor GPU telemetry backends.
 pub(crate) trait VendorGpuBackend: Send {
     fn read_adapters(&mut self) -> Result<Vec<VendorGpuTelemetry>, ReadingStatus>;

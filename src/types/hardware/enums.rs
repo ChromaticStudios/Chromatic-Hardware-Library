@@ -235,6 +235,8 @@ pub enum AlertEvidence {
 pub enum ThrottleReason {
     /// Thermal throttling (software or hardware temperature limit).
     Thermal,
+    /// Generic hardware slowdown (`nvmlClocksThrottleReasonHwSlowdown`, may accompany thermal or power brake).
+    HardwareSlowdown,
     /// Hardware power cap or slowdown.
     PowerCap,
     /// Current / power brake limit.
@@ -252,6 +254,7 @@ impl fmt::Display for ThrottleReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let label = match self {
             Self::Thermal => "Thermal",
+            Self::HardwareSlowdown => "Hardware Slowdown",
             Self::PowerCap => "Power Cap",
             Self::CurrentLimit => "Current Limit",
             Self::SoftwarePowerCap => "Software Power Cap",
@@ -260,4 +263,31 @@ impl fmt::Display for ThrottleReason {
         };
         f.write_str(label)
     }
+}
+
+/// Shared NVML `nvmlDeviceGetCurrentClocksThrottleReasons` bitmask decoder for Windows and Linux.
+#[cfg_attr(not(any(windows, target_os = "linux", test)), allow(dead_code))]
+pub(crate) fn decode_nvml_throttle_reasons(bits: u64) -> Vec<ThrottleReason> {
+    let mut out = Vec::new();
+    if bits & 0x01 != 0 {
+        out.push(ThrottleReason::Idle);
+    }
+    if bits & 0x04 != 0 {
+        out.push(ThrottleReason::SoftwarePowerCap);
+    }
+    if bits & 0x08 != 0 {
+        // `nvmlClocksThrottleReasonHwSlowdown` is a generic hardware slowdown flag that fires
+        // alongside `HwThermalSlowdown` (0x40) or `HwPowerBrakeSlowdown` (0x80), NOT `PowerCap`.
+        out.push(ThrottleReason::HardwareSlowdown);
+    }
+    if bits & (0x20 | 0x40) != 0 {
+        out.push(ThrottleReason::Thermal);
+    }
+    if bits & 0x80 != 0 {
+        out.push(ThrottleReason::CurrentLimit);
+    }
+    if bits != 0 && out.is_empty() {
+        out.push(ThrottleReason::Unknown);
+    }
+    out
 }

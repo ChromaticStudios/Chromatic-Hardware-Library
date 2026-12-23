@@ -846,6 +846,8 @@ impl HardwareSnapshot {
             self.network.sensors.as_slice(),
             self.system.sensors.as_slice(),
             self.thermal.sensors.as_slice(),
+            self.thermal.fans.as_slice(),
+            self.thermal.voltages.as_slice(),
         ]
         .into_iter()
         .flatten()
@@ -876,6 +878,8 @@ impl HardwareSnapshot {
             || any_err(&self.network.sensors)
             || any_err(&self.system.sensors)
             || any_err(&self.thermal.sensors)
+            || any_err(&self.thermal.fans)
+            || any_err(&self.thermal.voltages)
     }
 
     /// Returns `true` if any hardware provider failed OR any individual sensor recorded an error.

@@ -392,7 +392,7 @@ impl NvmlSession {
                 // SAFETY: `reasons` is a valid writable `u64`.
                 if unsafe { f(dev, &mut reasons) } == NVML_SUCCESS && reasons != 0 {
                     entry.throttle_reasons =
-                        crate::providers::windows::vendor::decode_nvml_throttle_reasons(reasons);
+                        crate::types::hardware::enums::decode_nvml_throttle_reasons(reasons);
                 }
             }
 

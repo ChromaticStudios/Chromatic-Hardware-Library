@@ -567,7 +567,54 @@ pub(crate) fn parse_cache_size_bytes(raw: &str) -> Option<u64> {
     s.parse::<u64>().ok()
 }
 
+/// Parses `/proc/self/cgroup` into relative `(v2_path, v1_memory_path, v1_cpu_path)` paths
+/// with leading `/` stripped.
+#[must_use]
+pub(crate) fn parse_proc_self_cgroup(
+    content: &str,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let mut v2 = None;
+    let mut v1_mem = None;
+    let mut v1_cpu = None;
+    for line in content.lines() {
+        let mut parts = line.splitn(3, ':');
+        let (Some(hier), Some(controllers), Some(path)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let rel = path.trim().trim_start_matches('/').to_owned();
+        if hier == "0" && controllers.is_empty() {
+            v2 = Some(rel);
+        } else {
+            for ctrl in controllers.split(',') {
+                if ctrl == "memory" {
+                    v1_mem = Some(rel.clone());
+                } else if ctrl == "cpu" || ctrl == "cpuacct" {
+                    v1_cpu = Some(rel.clone());
+                }
+            }
+        }
+    }
+    (v2, v1_mem, v1_cpu)
+}
+
+/// Parses cgroup v1 (`cpu.cfs_quota_us`, `cpu.cfs_period_us`) into effective CPU quota in cores.
+#[must_use]
+pub(crate) fn parse_cgroup_v1_cpu_quota(
+    quota_us: Option<&str>,
+    period_us: Option<&str>,
+) -> Option<f64> {
+    let quota = quota_us?.trim().parse::<f64>().ok()?;
+    let period = period_us?.trim().parse::<f64>().ok()?;
+    (quota.is_finite() && period.is_finite() && quota > 0.0 && period > 0.0)
+        .then_some(quota / period)
+}
+
 /// Parses cgroup v2 (`memory.max`, `memory.current`, `cpu.max`) into [`crate::types::ContainerLimits`].
+///
+/// Returns `None` unless at least one **actual resource limit** (`memory_limit_bytes` or
+/// `cpu_quota_cores`) is configured, preventing false positives on bare-metal hosts without limits.
 #[must_use]
 pub(crate) fn parse_cgroup_v2_limits(
     memory_max: Option<&str>,
@@ -596,7 +643,7 @@ pub(crate) fn parse_cgroup_v2_limits(
             .then_some(quota / period)
     });
 
-    if memory_limit_bytes.is_none() && memory_current_bytes.is_none() && cpu_quota_cores.is_none() {
+    if memory_limit_bytes.is_none() && cpu_quota_cores.is_none() {
         None
     } else {
         Some(crate::types::ContainerLimits {

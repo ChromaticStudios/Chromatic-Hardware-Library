@@ -121,10 +121,12 @@ impl SharedMonitor {
         match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => {
-                // Recover from a panicking thread by resetting caches so stale/partial state
-                // cannot leak into subsequent polls.
+                // Recover from a panicking thread by resetting both internal and published caches
+                // so stale/partial state cannot leak into subsequent polls or fast-path readers.
                 let mut guard = poisoned.into_inner();
                 guard.clear_caches();
+                let old = self.clear_published_caches();
+                drop(old);
                 guard
             }
         }
@@ -445,8 +447,7 @@ impl SharedMonitor {
 
 impl SharedMonitor {
     /// Spawns a managed background polling loop driving this `SharedMonitor`.
-    #[must_use]
-    pub fn spawn_loop(self: &Arc<Self>, interval: Duration) -> MonitorLoop {
+    pub fn spawn_loop(self: &Arc<Self>, interval: Duration) -> Result<MonitorLoop, ChlError> {
         MonitorLoop::spawn(Arc::clone(self), interval)
     }
 }

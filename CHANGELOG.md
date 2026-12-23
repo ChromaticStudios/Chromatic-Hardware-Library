@@ -2,6 +2,30 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.9.0-beta.5] — `MonitorLoop` Hardening, Thermal Contract, Cgroups & NVML Unification (`beta` branch)
+
+Fixes every blocking issue and Linux efficiency item surfaced by the `v0.9.0-beta.4` external audits, with zero new dependencies. (`stable` remains at `v0.8.0`.)
+
+### Breaking Changes (`0.9.0-beta.4` → `0.9.0-beta.5`)
+- **`MonitorLoop::spawn` / `SharedMonitor::spawn_loop`**: Now return `Result<MonitorLoop, ChlError>` instead of silently swallowing thread-spawn failures.
+- **`ThrottleReason::HardwareSlowdown`**: Added explicit variant for `nvmlClocksThrottleReasonHwSlowdown` (`0x08`), which is no longer misreported as `ThrottleReason::PowerCap` (`ThrottleReason` is `#[non_exhaustive]`).
+
+### Fixed & Improved
+- **`MonitorLoop` hardening (`monitor/loop_runner.rs`)**:
+  - Clones `Arc<dyn Fn(...) + Send + Sync>` callbacks and releases the mutex before invoking them, preventing reentrant deadlocks when callbacks call `on_alert()` or `stop()`.
+  - Isolates panics inside user callbacks with `catch_unwind(AssertUnwindSafe(...))` so one panicking callback never kills subsequent alerts or the worker thread.
+  - Added `on_error(...)` and `poll_error_count()` so `monitor.read_all()` failures are observable instead of silently dropped.
+  - `stop()` skips self-`join()` if called from inside a callback running on the worker thread.
+  - All internal locks recover via `.unwrap_or_else(|e| e.into_inner())`.
+- **`SharedMonitor` poison recovery (`monitor/shared.rs`)**: On mutex poison recovery, clears both internal provider caches and published snapshot/summary caches (`clear_published_caches()`).
+- **`ThermalSnapshot::{fans, voltages}` contract (`monitor/mod.rs`, `types/hardware/mod.rs`)**: `flatten_category_sensors()`, `HardwareSnapshot::sensor()`, and `HardwareSnapshot::has_sensor_errors()` now include `thermal.fans` and `thermal.voltages`.
+- **Unified NVML throttle decoding (`types/hardware/enums.rs`, `windows/vendor/nvidia/nvml.rs`, `linux/nvml.rs`)**: Removed duplicated `decode_nvml_throttle_reasons` from `windows/vendor/mod.rs`; both Windows and Linux share a single decoder mapping `0x08` → `HardwareSlowdown`, `0x20 | 0x40` → `Thermal`, `0x80` → `CurrentLimit`, and unmapped non-zero bits → `Unknown`.
+- **Linux cgroups, battery & `thermal_throttle` caching (`linux/parsers.rs`, `linux/system.rs`, `linux/cpu.rs`)**:
+  - `parse_cgroup_v2_limits()` now returns `None` when neither `memory.max` nor `cpu.max` imposes a real limit (no false positive on bare-metal hosts).
+  - Resolves actual `/proc/self/cgroup` paths for cgroup v2 and falls back to cgroup v1 `memory` + `cpu`/`cpu,cpuacct` (`cpu.cfs_quota_us` / `cpu.cfs_period_us`).
+  - Merged extended battery stats into a single sorted `fs::read_dir` pass, separated µWh (`energy_full`) from µAh (`charge_full`) health math, and treated `cycle_count == 0` as `None`.
+  - Cached per-core `physical_package_id` in `LinuxCpuProvider::new()` and gated `thermal_throttle` sysfs probing with `thermal_throttle_supported: Option<bool>` (reset on `clear_caches()`).
+
 ## [0.9.0-beta.4] — Micro-fixes, Monolith Split & Pre-1.0 Features (`beta` branch)
 
 Completes the pre-1.0 feature set and splits all four monolith files into cohesive submodules with zero new dependencies. (`stable` remains at `v0.8.0`.)

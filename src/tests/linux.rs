@@ -3,7 +3,9 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::providers::linux::parsers::{parse_cgroup_v2_limits, parse_proc_cpuinfo};
+use crate::providers::linux::parsers::{
+    parse_cgroup_v1_cpu_quota, parse_cgroup_v2_limits, parse_proc_cpuinfo, parse_proc_self_cgroup,
+};
 use crate::providers::linux::system::read_linux_battery_in;
 use crate::providers::linux::thermal::read_hwmon_fans_and_voltages_in;
 use crate::types::SensorUnit;
@@ -93,4 +95,56 @@ fn v090_beta4_linux_hwmon_chassis_fans_and_voltages() {
         .and_then(|val| val.as_f64())
         .expect("voltage float");
     assert!((v - 1.248).abs() < 1e-6);
+}
+
+#[test]
+fn v090_beta5_cgroup_v2_no_limit_is_none_and_v1_parsers() {
+    // Bare-metal host: memory.current exists, but both memory.max and cpu.max are "max".
+    assert_eq!(
+        parse_cgroup_v2_limits(Some("max"), Some("123456"), Some("max 100000")),
+        None
+    );
+
+    let (v2, v1_mem, v1_cpu) = parse_proc_self_cgroup(
+        "12:memory:/docker/abc123\n5:cpu,cpuacct:/kubepods/pod1\n0::/user.slice\n",
+    );
+    assert_eq!(v2.as_deref(), Some("user.slice"));
+    assert_eq!(v1_mem.as_deref(), Some("docker/abc123"));
+    assert_eq!(v1_cpu.as_deref(), Some("kubepods/pod1"));
+
+    assert_eq!(parse_cgroup_v1_cpu_quota(Some("-1"), Some("100000")), None);
+    assert_eq!(
+        parse_cgroup_v1_cpu_quota(Some("150000\n"), Some("100000\n")),
+        Some(1.5)
+    );
+}
+
+#[test]
+fn v090_beta5_linux_dual_battery_separates_energy_and_charge_units_and_zero_cycles() {
+    let root = make_temp_dir("chl_bat_mixed");
+    let bat0 = root.join("BAT0");
+    let bat1 = root.join("BAT1");
+    fs::create_dir_all(&bat0).expect("create BAT0");
+    fs::create_dir_all(&bat1).expect("create BAT1");
+
+    // BAT0 reports energy (µWh): 40 / 50 = 80%
+    fs::write(bat0.join("type"), "Battery\n").expect("write type");
+    fs::write(bat0.join("energy_full"), "40000000\n").expect("write energy_full");
+    fs::write(bat0.join("energy_full_design"), "50000000\n").expect("write energy_full_design");
+    fs::write(bat0.join("cycle_count"), "0\n").expect("write cycle_count");
+
+    // BAT1 reports charge (µAh): 3000 / 5000 = 60% (must NOT be summed with µWh!)
+    fs::write(bat1.join("type"), "Battery\n").expect("write type");
+    fs::write(bat1.join("charge_full"), "3000000\n").expect("write charge_full");
+    fs::write(bat1.join("charge_full_design"), "5000000\n").expect("write charge_full_design");
+    fs::write(bat1.join("cycle_count"), "0\n").expect("write cycle_count");
+
+    let info = read_linux_battery_in(&root);
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(info.has_battery, Some(true));
+    assert_eq!(info.cycle_count, None);
+    let health = info.health_percent.expect("health percent");
+    // Equal-unit separation averages 80% and 60% -> 70.0% (summing raw µWh+µAh would be ~78.2%).
+    assert!((health - 70.0).abs() < 1e-6, "got {health}");
 }
