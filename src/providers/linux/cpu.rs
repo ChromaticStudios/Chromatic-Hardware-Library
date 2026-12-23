@@ -70,7 +70,7 @@ impl LinuxCpuProvider {
             .unwrap_or((None, Vec::new()));
 
         let rapl_domains = discover_rapl_domains();
-        let caches = read_linux_cpu_caches();
+        let caches = read_linux_cpu_caches(parsed.logical_processors as usize);
         let efficiency_classes = read_linux_efficiency_classes(parsed.logical_processors as usize);
 
         Self {
@@ -365,45 +365,70 @@ impl LinuxCpuProvider {
     }
 }
 
-fn read_linux_cpu_caches() -> Vec<CacheInfo> {
-    let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir("/sys/devices/system/cpu/cpu0/cache") else {
-        return out;
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with("index"))
-        })
-        .map(|e| e.path())
-        .collect();
-    dirs.sort();
-    for dir in dirs {
-        let Some(level) = read_trimmed(&dir.join("level")).and_then(|s| s.parse::<u8>().ok())
-        else {
+fn read_linux_cpu_caches(logical_processors: usize) -> Vec<CacheInfo> {
+    type CacheKey = (u8, u8, u64);
+    type CacheGroup = (CacheType, std::collections::BTreeSet<String>, u32);
+    let mut grouped: std::collections::BTreeMap<CacheKey, CacheGroup> =
+        std::collections::BTreeMap::new();
+
+    for cpu_idx in 0..logical_processors.clamp(1, 1024) {
+        let cache_root = format!("/sys/devices/system/cpu/cpu{cpu_idx}/cache");
+        let Ok(entries) = fs::read_dir(&cache_root) else {
             continue;
         };
-        let Some(size_bytes) =
-            read_trimmed(&dir.join("size")).and_then(|s| parse_cache_size_bytes(&s))
-        else {
-            continue;
-        };
-        let cache_type = match read_trimmed(&dir.join("type")).as_deref() {
-            Some("Unified") => CacheType::Unified,
-            Some("Instruction") => CacheType::Instruction,
-            Some("Data") => CacheType::Data,
-            _ => CacheType::Unknown,
-        };
-        out.push(CacheInfo {
-            level,
-            size_bytes,
-            cache_type,
-            count: 1,
-        });
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("index"))
+            })
+            .map(|e| e.path())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let Some(level) = read_trimmed(&dir.join("level")).and_then(|s| s.parse::<u8>().ok())
+            else {
+                continue;
+            };
+            let Some(size_bytes) =
+                read_trimmed(&dir.join("size")).and_then(|s| parse_cache_size_bytes(&s))
+            else {
+                continue;
+            };
+            let (type_key, cache_type) = match read_trimmed(&dir.join("type")).as_deref() {
+                Some("Unified") => (0u8, CacheType::Unified),
+                Some("Instruction") => (1u8, CacheType::Instruction),
+                Some("Data") => (2u8, CacheType::Data),
+                _ => (255u8, CacheType::Unknown),
+            };
+            let entry = grouped
+                .entry((level, type_key, size_bytes))
+                .or_insert_with(|| (cache_type, std::collections::BTreeSet::new(), 0));
+            if let Some(shared) = read_trimmed(&dir.join("shared_cpu_list")) {
+                entry.1.insert(shared);
+            } else {
+                entry.2 = entry.2.saturating_add(1);
+            }
+        }
     }
-    out
+
+    grouped
+        .into_iter()
+        .map(|((level, _, size_bytes), (cache_type, shared, fallback))| {
+            let count = if !shared.is_empty() {
+                shared.len() as u32
+            } else {
+                fallback.max(1)
+            };
+            CacheInfo {
+                level,
+                size_bytes,
+                cache_type,
+                count,
+            }
+        })
+        .collect()
 }
 
 fn read_linux_efficiency_classes(logical_processors: usize) -> Vec<u8> {
@@ -417,6 +442,7 @@ fn read_linux_efficiency_classes(logical_processors: usize) -> Vec<u8> {
     (0..caps.len().min(255) as u8).collect()
 }
 
+#[cfg(test)]
 pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
     discover_cpu_package_temp_path(root).map(|(_, temp)| temp)
 }

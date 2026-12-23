@@ -3032,11 +3032,26 @@ fn linux_v080_amdgpu_hwmon_bdf_and_fdinfo_parsers() {
 
     let bdf = parse_pci_bdf_luid("../../../0000:03:00.0").expect("bdf");
     assert_eq!(bdf, 0x0003_0000);
-    let fdinfo = "pos:\t0\ndrm-pdev:\t0000:03:00.0\ndrm-memory-vram:\t512 MiB\n";
-    assert_eq!(
-        parse_drm_fdinfo_vram(fdinfo),
-        Some((0x0003_0000, 512 * 1024 * 1024))
-    );
+    let bdf_fn1 = parse_pci_bdf_luid("0000:01:00.1").expect("bdf func 1");
+    assert_eq!(bdf_fn1, 0x0001_0001);
+
+    let fdinfo =
+        "pos:\t0\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t42\ndrm-memory-vram:\t512 MiB\n";
+    let parsed = parse_drm_fdinfo_vram(fdinfo).expect("fdinfo");
+    assert_eq!(parsed, (0x0003_0000, Some(42), 512 * 1024 * 1024));
+
+    // Two dup()'ed FDs sharing client 42 must NOT double-count; client 43 adds separately.
+    let aggregated = crate::providers::linux::gpu::aggregate_drm_fdinfo_vram([
+        (100, 0x0003_0000, Some(42), 512),
+        (100, 0x0003_0000, Some(42), 512),
+        (100, 0x0003_0000, Some(43), 256),
+        (200, 0x0003_0000, Some(7), 1024),
+    ]);
+    assert_eq!(aggregated.len(), 2);
+    assert_eq!(aggregated[0].pid, 200);
+    assert_eq!(aggregated[0].dedicated_vram_bytes, 1024);
+    assert_eq!(aggregated[1].pid, 100);
+    assert_eq!(aggregated[1].dedicated_vram_bytes, 768);
 }
 
 #[test]

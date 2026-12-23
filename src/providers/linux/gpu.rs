@@ -296,7 +296,7 @@ impl GpuProvider for LinuxGpuProvider {
     }
 
     fn read_gpu_processes(&mut self) -> Vec<GpuProcessMemory> {
-        let mut by_key: HashMap<(u32, u64), u64> = HashMap::new();
+        let mut samples = Vec::new();
         let Ok(proc_entries) = fs::read_dir("/proc") else {
             return Vec::new();
         };
@@ -308,32 +308,28 @@ impl GpuProvider for LinuxGpuProvider {
             let Ok(pid) = pid_str.parse::<u32>() else {
                 continue;
             };
-            let Ok(fdinfo_entries) = fs::read_dir(proc_entry.path().join("fdinfo")) else {
+            let proc_dir = proc_entry.path();
+            let Ok(fd_entries) = fs::read_dir(proc_dir.join("fd")) else {
                 continue;
             };
-            for fd in fdinfo_entries.flatten() {
-                if let Ok(content) = fs::read_to_string(fd.path())
-                    && let Some((luid, bytes)) = parse_drm_fdinfo_vram(&content)
+            for fd in fd_entries.flatten() {
+                let target = match fs::read_link(fd.path()) {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                };
+                if !target.starts_with("/dev/dri") {
+                    continue;
+                }
+                let fdinfo_path = proc_dir.join("fdinfo").join(fd.file_name());
+                if let Ok(content) = fs::read_to_string(fdinfo_path)
+                    && let Some((luid, client_id, bytes)) = parse_drm_fdinfo_vram(&content)
                     && bytes > 0
                 {
-                    *by_key.entry((pid, luid)).or_insert(0) += bytes;
+                    samples.push((pid, luid, client_id, bytes));
                 }
             }
         }
-        let mut list: Vec<GpuProcessMemory> = by_key
-            .into_iter()
-            .map(|((pid, luid), dedicated_vram_bytes)| GpuProcessMemory {
-                pid,
-                luid,
-                dedicated_vram_bytes,
-            })
-            .collect();
-        list.sort_by(|a, b| {
-            b.dedicated_vram_bytes
-                .cmp(&a.dedicated_vram_bytes)
-                .then_with(|| a.pid.cmp(&b.pid))
-        });
-        list
+        aggregate_drm_fdinfo_vram(samples)
     }
 }
 
@@ -493,13 +489,16 @@ pub(crate) fn parse_pci_bdf_luid(text: &str) -> Option<u64> {
     Some((domain << 32) | (bus << 16) | (dev << 8) | func)
 }
 
-/// Parses `drm-pdev` and `drm-memory-vram` from `/proc/<pid>/fdinfo/<fd>`.
-pub(crate) fn parse_drm_fdinfo_vram(content: &str) -> Option<(u64, u64)> {
+/// Parses `drm-pdev`, optional `drm-client-id`, and `drm-memory-vram` from `/proc/<pid>/fdinfo/<fd>`.
+pub(crate) fn parse_drm_fdinfo_vram(content: &str) -> Option<(u64, Option<u64>, u64)> {
     let mut luid = None;
+    let mut client_id = None;
     let mut bytes = None;
     for line in content.lines() {
         if let Some(rest) = line.strip_prefix("drm-pdev:") {
             luid = parse_pci_bdf_luid(rest);
+        } else if let Some(rest) = line.strip_prefix("drm-client-id:") {
+            client_id = rest.trim().parse::<u64>().ok();
         } else if let Some(rest) = line.strip_prefix("drm-memory-vram:") {
             let mut parts = rest.split_whitespace();
             let val = parts.next()?.parse::<u64>().ok()?;
@@ -512,7 +511,54 @@ pub(crate) fn parse_drm_fdinfo_vram(content: &str) -> Option<(u64, u64)> {
             bytes = Some(val.saturating_mul(mult));
         }
     }
-    Some((luid?, bytes?))
+    Some((luid?, client_id, bytes?))
+}
+
+/// Deduplicates DRM fdinfo VRAM samples by `(pid, luid, client_id)` (preventing 2x–4x double
+/// counting across `dup()`ed FDs) before summing per `(pid, luid)` and sorting descending.
+pub(crate) fn aggregate_drm_fdinfo_vram(
+    samples: impl IntoIterator<Item = (u32, u64, Option<u64>, u64)>,
+) -> Vec<GpuProcessMemory> {
+    let mut by_client: HashMap<(u32, u64, u64), u64> = HashMap::new();
+    let mut unkeyed: Vec<(u32, u64, u64)> = Vec::new();
+    for (pid, luid, client_id, bytes) in samples {
+        if bytes == 0 {
+            continue;
+        }
+        if let Some(cid) = client_id {
+            let slot = by_client.entry((pid, luid, cid)).or_insert(0);
+            if bytes > *slot {
+                *slot = bytes;
+            }
+        } else {
+            unkeyed.push((pid, luid, bytes));
+        }
+    }
+
+    let mut by_proc: HashMap<(u32, u64), u64> = HashMap::new();
+    for ((pid, luid, _), bytes) in by_client {
+        let slot = by_proc.entry((pid, luid)).or_insert(0);
+        *slot = slot.saturating_add(bytes);
+    }
+    for (pid, luid, bytes) in unkeyed {
+        let slot = by_proc.entry((pid, luid)).or_insert(0);
+        *slot = slot.saturating_add(bytes);
+    }
+
+    let mut list: Vec<GpuProcessMemory> = by_proc
+        .into_iter()
+        .map(|((pid, luid), dedicated_vram_bytes)| GpuProcessMemory {
+            pid,
+            luid,
+            dedicated_vram_bytes,
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.dedicated_vram_bytes
+            .cmp(&a.dedicated_vram_bytes)
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
+    list
 }
 
 /// Reads full `amdgpu` / DRM `hwmon` sensors from a device `hwmon` root directory.

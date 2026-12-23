@@ -81,9 +81,25 @@ pub(crate) struct LinuxNvmlGpu {
     pub power_watts: Option<f64>,
 }
 
+/// RAII guard for a `dlopen` handle ensuring `dlclose` runs on every exit path.
+struct DlHandle(*mut c_void);
+
+// SAFETY: Only passed to `dlsym` during construction and `dlclose` on drop under `&mut self` ownership.
+unsafe impl Send for DlHandle {}
+
+impl Drop for DlHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: Handle was returned by `libc::dlopen` and is closed exactly once here.
+            unsafe { libc::dlclose(self.0) };
+        }
+    }
+}
+
 /// Active Linux NVML session dynamically loaded from `libnvidia-ml.so.1`.
 pub(crate) struct LinuxNvmlSession {
-    handle: *mut c_void,
+    // Field order matters: `Drop::drop` runs `nvmlShutdown` before `_handle` drops and calls `dlclose`.
+    _handle: DlHandle,
     shutdown_fn: NvmlShutdownFn,
     get_count_fn: NvmlDeviceGetCountV2Fn,
     get_handle_fn: NvmlDeviceGetHandleByIndexV2Fn,
@@ -97,12 +113,9 @@ pub(crate) struct LinuxNvmlSession {
     get_util_fn: Option<NvmlDeviceGetUtilizationRatesFn>,
 }
 
-// SAFETY: All calls go through `&mut self` inside `LinuxNvmlSession`.
-unsafe impl Send for LinuxNvmlSession {}
-
-fn load_sym(handle: *mut c_void, name: &CStr) -> Option<*mut c_void> {
-    // SAFETY: `handle` is a valid `dlopen` handle and `name` is NUL-terminated.
-    let ptr = unsafe { libc::dlsym(handle, name.as_ptr()) };
+fn load_sym(handle: &DlHandle, name: &CStr) -> Option<*mut c_void> {
+    // SAFETY: `handle.0` is a valid `dlopen` handle and `name` is NUL-terminated.
+    let ptr = unsafe { libc::dlsym(handle.0, name.as_ptr()) };
     (!ptr.is_null()).then_some(ptr)
 }
 
@@ -110,59 +123,54 @@ impl LinuxNvmlSession {
     pub(crate) fn open() -> Option<Self> {
         let soname = c"libnvidia-ml.so.1";
         // SAFETY: `soname` is a static NUL-terminated C string.
-        let handle = unsafe { libc::dlopen(soname.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
-        if handle.is_null() {
+        let raw = unsafe { libc::dlopen(soname.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+        if raw.is_null() {
             return None;
         }
+        let handle = DlHandle(raw);
 
-        let init_ptr = load_sym(handle, c"nvmlInit_v2")?;
-        let shutdown_ptr = load_sym(handle, c"nvmlShutdown")?;
-        let count_ptr = load_sym(handle, c"nvmlDeviceGetCount_v2")?;
-        let get_handle_ptr = load_sym(handle, c"nvmlDeviceGetHandleByIndex_v2")?;
+        let init_ptr = load_sym(&handle, c"nvmlInit_v2")?;
+        let shutdown_ptr = load_sym(&handle, c"nvmlShutdown")?;
+        let count_ptr = load_sym(&handle, c"nvmlDeviceGetCount_v2")?;
+        let get_handle_ptr = load_sym(&handle, c"nvmlDeviceGetHandleByIndex_v2")?;
 
         // SAFETY: All symbol pointers match NVML's documented C ABI signatures.
-        let (init_fn, shutdown_fn, get_count_fn, get_handle_fn): (
-            NvmlInitV2Fn,
-            NvmlShutdownFn,
-            NvmlDeviceGetCountV2Fn,
-            NvmlDeviceGetHandleByIndexV2Fn,
-        ) = unsafe {
+        let (init_fn, shutdown_fn, get_count_fn, get_handle_fn) = unsafe {
             (
-                core::mem::transmute(init_ptr),
-                core::mem::transmute(shutdown_ptr),
-                core::mem::transmute(count_ptr),
-                core::mem::transmute(get_handle_ptr),
+                core::mem::transmute::<*mut c_void, NvmlInitV2Fn>(init_ptr),
+                core::mem::transmute::<*mut c_void, NvmlShutdownFn>(shutdown_ptr),
+                core::mem::transmute::<*mut c_void, NvmlDeviceGetCountV2Fn>(count_ptr),
+                core::mem::transmute::<*mut c_void, NvmlDeviceGetHandleByIndexV2Fn>(get_handle_ptr),
             )
         };
 
         // SAFETY: Calling `nvmlInit_v2` initializes the library before any queries.
         if unsafe { init_fn() } != NVML_SUCCESS {
-            // SAFETY: Close the loaded handle on init failure.
-            unsafe { libc::dlclose(handle) };
             return None;
         }
 
         // SAFETY: Optional symbols match their documented NVML C ABI signatures.
-        let get_name_fn =
-            load_sym(handle, c"nvmlDeviceGetName").map(|p| unsafe { core::mem::transmute(p) });
-        let get_pci_fn = load_sym(handle, c"nvmlDeviceGetPciInfo_v3")
-            .or_else(|| load_sym(handle, c"nvmlDeviceGetPciInfo"))
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_memory_fn = load_sym(handle, c"nvmlDeviceGetMemoryInfo")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_temp_fn = load_sym(handle, c"nvmlDeviceGetTemperature")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_fan_fn =
-            load_sym(handle, c"nvmlDeviceGetFanSpeed").map(|p| unsafe { core::mem::transmute(p) });
-        let get_clock_fn =
-            load_sym(handle, c"nvmlDeviceGetClockInfo").map(|p| unsafe { core::mem::transmute(p) });
-        let get_power_fn = load_sym(handle, c"nvmlDeviceGetPowerUsage")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_util_fn = load_sym(handle, c"nvmlDeviceGetUtilizationRates")
-            .map(|p| unsafe { core::mem::transmute(p) });
+        let get_name_fn = load_sym(&handle, c"nvmlDeviceGetName")
+            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetNameFn>(p) });
+        let get_pci_fn = load_sym(&handle, c"nvmlDeviceGetPciInfo_v3")
+            .or_else(|| load_sym(&handle, c"nvmlDeviceGetPciInfo"))
+            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPciInfoFn>(p) });
+        let get_memory_fn = load_sym(&handle, c"nvmlDeviceGetMemoryInfo")
+            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetMemoryInfoFn>(p) });
+        let get_temp_fn = load_sym(&handle, c"nvmlDeviceGetTemperature")
+            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetTemperatureFn>(p) });
+        let get_fan_fn = load_sym(&handle, c"nvmlDeviceGetFanSpeed")
+            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetFanSpeedFn>(p) });
+        let get_clock_fn = load_sym(&handle, c"nvmlDeviceGetClockInfo")
+            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetClockInfoFn>(p) });
+        let get_power_fn = load_sym(&handle, c"nvmlDeviceGetPowerUsage")
+            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPowerUsageFn>(p) });
+        let get_util_fn = load_sym(&handle, c"nvmlDeviceGetUtilizationRates").map(|p| unsafe {
+            core::mem::transmute::<*mut c_void, NvmlDeviceGetUtilizationRatesFn>(p)
+        });
 
         Some(Self {
-            handle,
+            _handle: handle,
             shutdown_fn,
             get_count_fn,
             get_handle_fn,
@@ -219,9 +227,19 @@ impl LinuxNvmlSession {
                     (unsafe { f(dev, &mut pci) } == NVML_SUCCESS).then(|| {
                         let vid = pci.pci_device_id & 0xFFFF;
                         let did = (pci.pci_device_id >> 16) & 0xFFFF;
-                        let bdf = ((u64::from(pci.domain)) << 32)
-                            | ((u64::from(pci.bus)) << 16)
-                            | ((u64::from(pci.device)) << 8);
+                        let bdf = pci
+                            .bus_id
+                            .contains(&0)
+                            .then(|| {
+                                // SAFETY: Verified NUL byte in `pci.bus_id`.
+                                unsafe { CStr::from_ptr(pci.bus_id.as_ptr()) }.to_string_lossy()
+                            })
+                            .and_then(|s| crate::providers::linux::gpu::parse_pci_bdf_luid(&s))
+                            .unwrap_or_else(|| {
+                                (u64::from(pci.domain) << 32)
+                                    | (u64::from(pci.bus) << 16)
+                                    | (u64::from(pci.device) << 8)
+                            });
                         (vid, did, Some(bdf))
                     })
                 })
@@ -299,11 +317,7 @@ impl LinuxNvmlSession {
 
 impl Drop for LinuxNvmlSession {
     fn drop(&mut self) {
-        // SAFETY: NVML was initialized in `open()`.
+        // SAFETY: NVML was initialized in `open()`; `_handle` drops afterwards and calls `dlclose`.
         let _ = unsafe { (self.shutdown_fn)() };
-        if !self.handle.is_null() {
-            // SAFETY: Close the `dlopen` handle opened in `open()`.
-            unsafe { libc::dlclose(self.handle) };
-        }
     }
 }

@@ -2,6 +2,20 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.8.0-beta.2] — Linux CI, RAII `dlopen` & `fdinfo` Dedup Fixes (`beta` branch)
+
+Fixes the 5 Linux `clippy -D warnings` errors, `dlopen` handle leak, DRM `fdinfo` double-counting/overhead, SR-IOV BDF `func != 0` matching, and multicore cache instance counts reported on `v0.8.0-beta.1` (`ca9bf53`). (`stable` remains at `v0.7.1`.)
+
+### Fixed
+- **Linux `clippy -D warnings` CI gate (`linux/cpu.rs`, `linux/nvml.rs`)**: Gated test-only `read_cpu_package_temp_hwmon_in` under `#[cfg(test)]` and added explicit turbofish type annotations on all `core::mem::transmute::<*mut c_void, ...>()` calls in `linux/nvml.rs`.
+- **RAII `dlopen` handle guard (`linux/nvml.rs`)**: Wrapped the `libnvidia-ml.so.1` handle in `DlHandle` with `Drop` calling `libc::dlclose` so missing symbols or `nvmlInit_v2` failure never leak the handle; `nvmlShutdown()` still runs before `dlclose`.
+- **DRM `fdinfo` deduplication & fast filtering (`linux/gpu.rs`)**: Checked `fs::read_link(/proc/<pid>/fd/<fd>)` starts with `/dev/dri` before reading `fdinfo`; parsed `drm-client-id:` and deduplicated via `aggregate_drm_fdinfo_vram()` so `dup()`ed FDs never double-count VRAM.
+- **PCI BDF `func != 0` matching (`linux/nvml.rs`)**: Parsed `pci.bus_id` via `parse_pci_bdf_luid()` so SR-IOV/VF GPUs with `func != 0` match accurately (bitshift fallback only if `bus_id` is empty).
+- **Multicore CPU cache counts (`linux/cpu.rs`)**: Grouped `/sys/devices/system/cpu/cpu*/cache/index*` across logical CPUs by distinct `shared_cpu_list` entries instead of hardcoding `count: 1`.
+
+### Tests
+- Extended `linux_v080_amdgpu_hwmon_bdf_and_fdinfo_parsers` to verify PCI BDF `func != 0`, `drm-client-id:` parsing, and `aggregate_drm_fdinfo_vram()` deduplication.
+
 ## [0.8.0-beta.1] — Linux Parity & Production Fixes (`beta` branch)
 
 Closes the P0 Linux production bugs and P1 Linux parity gaps identified after `v0.7.1` (`stable` remains at `v0.7.1`). Zero breaking public API changes.

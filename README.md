@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.7.1` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.8.0-beta.1` Linux parity) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.7.1` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.8.0-beta.2` Linux parity) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.7.1` | **Pure user-mode Windows 10/11 + native Linux** (`default = ["prometheus"]`, zero drivers or PawnIO active by default): consolidates `v0.7.0` API & SemVer freeze plus all non-breaking `v0.7.1` audit bugfixes (`storage`, `gpu`, `network`, `cpu`, `thermal`, `SharedMonitor::quick_summary()`, Prometheus `queried_mask`, manual `PartialEq`, `/proc/mounts` unescaping, error surfacing, `clear_caches()` propagation). |
-| **Beta / Development** | `beta` | `0.8.0-beta.1` | Linux parity & P0/P1 production fixes (`libnvidia-ml.so.1` NVML, full `amdgpu` hwmon + `/proc/<pid>/fdinfo`, Snap `/dev/loop` filtering, USB-C PD `ac_online` OR, disk latency/bus types, virtual NIC classification, CPU caches/efficiency classes, `file-nr`/`loadavg`, cached thermal topology, Linux `clear_caches()`). |
+| **Beta / Development** | `beta` | `0.8.0-beta.2` | Linux parity & P0/P1 production fixes (`libnvidia-ml.so.1` NVML with RAII `DlHandle` & BDF `func`, full `amdgpu` hwmon + deduplicated `/proc/<pid>/fdinfo`, Snap `/dev/loop` filtering, USB-C PD `ac_online` OR, disk latency/bus types, virtual NIC classification, multicore CPU caches/efficiency classes, `file-nr`/`loadavg`, cached thermal topology, Linux `clear_caches()`). |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
