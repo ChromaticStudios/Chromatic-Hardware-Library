@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use super::sensor::{DataFreshness, HardwareCategory, ReadingStatus, SensorReading};
 
+mod display;
 pub mod enums;
 #[cfg(feature = "prometheus")]
 mod prometheus;

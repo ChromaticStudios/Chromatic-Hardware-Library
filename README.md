@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v1.0.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (aligned at `v1.0.0`) | **PawnIO branch:** `CHL-PIO` (aligned at `v1.0.0`)  
+> **Current release:** `v1.0.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v1.0.1-beta.1`) | **PawnIO branch:** `CHL-PIO` (aligned at `v1.0.0`)  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `1.0.0` | **Pure-Rust, zero-driver hardware monitoring for Windows 10/11 & Linux** (`default = ["prometheus"]`): 1-line API (`quick()`, `snapshot()`, `watch()` with lock-free fast path), `SharedMonitor` & hardened `MonitorLoop`, strong `#[non_exhaustive]` enums & `AdapterId`, typed SMBIOS Type 17/27/39 (`MemoryType`, `CoolingDeviceType`, `PowerSupplyInfo`), Linux `hwmon` temps/fans/voltages/power (`corsair-psu`), cgroups v1/v2 ancestor walk, multi-socket RAPL, and unified Win/Linux NVML throttle decode. |
-| **Beta / Development** | `beta` | `1.0.0` | Aligned with `stable` at `v1.0.0`. |
+| **Beta / Development** | `beta` | `1.0.1-beta.1` | 1-line category functions (`cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, `thermal()`) + human-readable `Display` formatting on all snapshot types + docs cleanup. |
 | **PawnIO Experimental** | `CHL-PIO` | `1.0.0` | Dedicated branch for opt-in `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`), aligned with `v1.0.0`. |
 
 ### User-Mode Scope & Platform Limits
@@ -59,11 +59,13 @@ let mut monitor = HardwareMonitor::with_config(config)?;
 
 ## Quick Start (1-Line, 3-Line & Full Examples)
 
-Getting hardware metrics is literally one line:
+Getting all info for any category is literally one line (no sensor IDs needed):
 
 ```rust
+println!("{}", chromatic_hardware::cpu()?);
+println!("{}", chromatic_hardware::gpu()?);
 let q = chromatic_hardware::quick()?;
-println!("GPU: {:?} W | {:?} °C | RAM: {:?}%", q.gpu_power_watts, q.gpu_temp_celsius, q.memory_usage_percent);
+println!("{q}");
 ```
 
 Need Watts, temperature, or usage with an explicit monitor instance? CHL gives you 1-liner shortcuts on both `HardwareMonitor` / `SharedMonitor` and `HardwareSnapshot`:
@@ -140,10 +142,6 @@ You can also query individual subsystems, performance metrics, historical percen
 | Storage throughput / SMART | PDH + IOCTL + NVMe Health Log | `/proc/diskstats` + `hwmon` temp (no NVMe wear log yet) |
 | Network | IP Helper (`GetIfTable2` / `GetIfEntry2`) | `/proc/net/dev` + `/sys/class/net` |
 
-## Breaking Changes (`0.5.1` → `0.6.0`)
-
-Category snapshots (`CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `DiskHealthInfo`, `NvmeHealthInfo`) and `QuickSummary` are now `#[non_exhaustive]` and implement `Default`. Replace struct literals with `Default::default()` and field assignments (secondary structs `GpuAdapterInfo`, `PhysicalDiskInfo`, `LogicalVolumeInfo`, `NetworkInterfaceInfo`, and `HardwareAlert` remain exhaustive in `v0.6.0`).
-
 ## Limitations (By Design & Current Scope)
 
 CHL **never fabricates sensor values** and **never installs kernel drivers or accesses MSRs/I/O ports**. Because Windows 10/11 does not expose a universal user-mode API for motherboard/super-I/O or vendor thermal telemetry:
@@ -174,6 +172,7 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 - [Phase 2 Compatibility Research](docs/PHASE2_COMPATIBILITY.md)
 - [Phase 2 Implementation Notes](docs/PHASE2_IMPLEMENTATION.md)
 - [Benchmark & Comparison (CHL vs CHL-BETA vs LHM)](docs/BENCHMARK_AND_COMPARISON.md)
+- [Launch & Marketing Kit](docs/LAUNCH_AND_MARKETING.md)
 - [Benchmark (`v0.4.0-beta.6` vs `v0.4.0-beta.1`)](docs/BENCHMARK_BETA6_VS_BETA1.md)
 
 ## Roadmap
@@ -181,9 +180,12 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 1. **Phase 1 (`v0.1.0`, Closed)**: Windows 10/11 native documented user-mode APIs.
 2. **Phase 2 (`v0.2.0`, Closed)**: Read-only GPU vendor telemetry via already-installed driver DLLs (AMD ADL2/ADLX, NVIDIA NVML) with safe DLL loading.
 3. **Phase 3 (`v0.3.0` / `v0.3.1`, Closed)**: Performance Engine (`DataFreshness`, `MonitorMetrics`, `p50`/`p95`/`p99`), native `NetworkSnapshot`, NVMe Health Log & disk IOPS/latency/queue depth, evidence-graded `HardwareAlert`s, RAMMap kernel pool diagnostics, battery, and `RingBuffer`/`MetricHistory`.
-4. **Phase 4 (`stable` v0.4.0, Closed)**: Native Linux providers, `GetIfEntry2` + ADL2/GPU PDH latency optimizations, History Engine export, SemVer `#[non_exhaustive]` & multiplatform CI (`windows-latest` + `ubuntu-latest`), published on crates.io.
-5. **Phase 5 (`stable` v0.5.0 / v0.5.1, Closed)**: `MonitorState::{Inactive, Waiting, Active}` lifecycle modes, `QuickSummary`, 1-liner accessors, `to_prometheus()` zero-dep export, `prelude`, no-lies snapshot status (`is_ok()`, `is_degraded()`, `providers_ok()`, `has_sensor_errors()`, `ReadingStatus::is_error()`, `Option` memory helpers), typed `ReadingStatus::IoFault`, `AlertThresholds::validate()`, per-provider circuit breaker persistence, `EmptyWorkingSet` decoupled from `MonitorState`, CPU/GPU init isolation on Windows, `try_with_providers()`, hardened PawnIO module resolution, zero-clone `Arc<HardwareSnapshot>`, `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, lazy PDH init + `trim_memory()` + `low_memory_profile()`, `Exact2` thermal averaging, extended GPU specs, `[package.metadata.docs.rs]` Windows+Linux docs, organized `docs/` + `README.es.md`, and `examples/{dump_hardware,endurance_stress}.rs`.
-6. **Phase 6 (`stable` v0.6.0, Current)**: Non-blocking `SharedMonitor::latest_snapshot()` with strict `inner` → `latest_snapshot` lock ordering, double-checked locking, exact `cache_misses` partial-poll publication guard (`smart_defaults()` / `BreakerOpen`), `fast_path_hits` merged into `metrics()`, `PollOutcome::BreakerOpen` hygiene, `InitializationFailed` sensor mapping, `#[non_exhaustive]` + `Default` on category snapshots & `QuickSummary`, hardened Linux `powercap` RAPL (multi-socket, suspend guard, `AccessDenied`, root `enabled` check) + prioritized `hwmon`, and verified on Linux in GitHub Codespaces (`Ubuntu 24.04.5 LTS`, `6.8.0-1073-azure`).
+4. **Phase 4 (`v0.4.0`, Closed)**: Native Linux providers, latency optimizations, History Engine export, SemVer `#[non_exhaustive]`, and multiplatform CI (`windows-latest` + `ubuntu-latest`), published on crates.io.
+5. **Phase 5 (`v0.5.0` / `v0.5.1`, Closed)**: Lifecycle modes, `QuickSummary`, `to_prometheus()`, `prelude`, honest snapshot status (`is_ok()`, `is_degraded()`, `providers_ok()`, `has_sensor_errors()`), `SharedMonitor`, `CategoryCacheTtls`, `read_selected`, and `examples/{dump_hardware,endurance_stress}.rs`.
+6. **Phase 6 (`v0.6.0`–`v0.8.0`, Closed)**: Non-blocking `SharedMonitor::latest_snapshot()` fast path, hardened multi-socket Linux RAPL, full `#[non_exhaustive]` + `Default` freeze, `libnvidia-ml.so.1` NVML, `amdgpu` `hwmon`/`fdinfo`, Snap `/dev/loop` filter, USB-C PD `ac_online` OR, and Linux `clear_caches()`.
+7. **Phase 7 (`v0.9.0`, Closed)**: Pre-1.0 API freeze (`AdapterId`, `BusType`, `DriveType`, `NetworkInterfaceType`, `BatteryChargeState`, `ThrottleReason`, `ProviderSet::builder()`), `MonitorLoop`/`MonitorSubscription` hardening (`catch_unwind`, `on_error`, `stop()` unblocks `recv()`), cgroups v1/v2 ancestor walk, Linux `hwmon` fans & voltages, and poison cache clear.
+8. **v1.0.0 (`stable`, Current)**: 1-line `easy` API (`quick()`, `snapshot()`, `watch()` lock-free fast path), typed SMBIOS Type 17/27/39 (`MemoryType`, `CoolingDeviceType`, `PowerSupplyInfo`), Linux `hwmon` `power_sensors`, and launch kit (`docs/LAUNCH_AND_MARKETING.md`). Published on crates.io and GitHub.
+9. **v1.0.1 (`beta`, In Progress)**: 1-line category functions (`cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, `thermal()`) + human-readable `Display` on all snapshot types.
 
 ## License
 
