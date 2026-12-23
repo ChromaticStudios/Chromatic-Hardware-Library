@@ -36,7 +36,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ## Branches & Versions
 
 - **`stable` (`v0.7.1`)**: Pure user-mode Windows 10/11 & native Linux monitoring (`default = ["prometheus"]`, zero drivers or PawnIO active by default) — API & SemVer freeze (`v0.7.0`) plus all non-breaking `v0.7.1` audit bugfixes (`storage`, `gpu`, `network`, `cpu`, `thermal`, `SharedMonitor::quick_summary()`, Prometheus `queried_mask`, manual `PartialEq`, `/proc/mounts` unescaping, error surfacing, and `clear_caches()` propagation).
-- **`beta` (`v0.7.1`)**: Synced with `v0.7.1`; staging branch for `v0.8.0` Linux parity.
+- **`beta` (`v0.8.0-beta.1`)**: Linux parity & P0/P1 production fixes (`libnvidia-ml.so.1` NVML, full `amdgpu` hwmon + `/proc/<pid>/fdinfo`, Snap `/dev/loop` filtering, USB-C PD `ac_online` OR, disk latency/bus types, virtual NIC classification, CPU caches/efficiency classes, `file-nr`/`loadavg`, cached thermal topology, and Linux `clear_caches()`).
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---

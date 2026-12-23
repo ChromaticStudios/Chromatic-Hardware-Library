@@ -113,9 +113,10 @@ impl SystemProvider for LinuxSystemProvider {
     }
 
     fn read_processes(&mut self) -> Result<Vec<ProcessInfo>, ChlError> {
-        let Ok(entries) = fs::read_dir("/proc") else {
-            return Ok(Vec::new());
-        };
+        let entries = fs::read_dir("/proc").map_err(|e| ChlError::ProviderFailed {
+            provider: "system",
+            message: format!("failed to read /proc: {e}"),
+        })?;
         let mut list = Vec::new();
         for entry in entries.flatten() {
             let fname = entry.file_name();
@@ -209,7 +210,9 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
             continue;
         };
         if kind.eq_ignore_ascii_case("Mains") {
-            ac_online = read_trimmed(&dir.join("online")).map(|v| v == "1");
+            if let Some(online) = read_trimmed(&dir.join("online")).map(|v| v == "1") {
+                ac_online = Some(ac_online.unwrap_or(false) || online);
+            }
         } else if kind.eq_ignore_ascii_case("Battery") {
             // Skip peripheral batteries (mice, headsets, gamepads) that report `scope = Device`.
             if read_trimmed(&dir.join("scope"))

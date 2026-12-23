@@ -2,6 +2,29 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.8.0-beta.1] — Linux Parity & Production Fixes (`beta` branch)
+
+Closes the P0 Linux production bugs and P1 Linux parity gaps identified after `v0.7.1` (`stable` remains at `v0.7.1`). Zero breaking public API changes.
+
+### Added & Fixed (P0 — Linux Production)
+- **Snap `/dev/loop*` & bind-mount filtering (`linux/storage.rs`)**: Added `filter_proc_mount_entries()` to exclude `/dev/loop*`, `squashfs`, and duplicate bind-mounts of the same block device.
+- **USB-C PD `ac_online` OR-accumulation (`linux/system.rs`)**: Multiple `Mains` entries (`AC` + `ucsi-source-psy-USBC*`) now accumulate with logical OR so an unplugged USB-C port never overwrites an active charger.
+- **`LinuxStorageProvider` hot-plug pruning & 50 ms rate window (`linux/storage.rs`)**: Added `poll_seq`-based `prev_stats.retain(...)` and a 50 ms minimum sampling window matching CPU/Network.
+- **Proprietary NVIDIA NVML on Linux (`linux/nvml.rs`, `linux/gpu.rs`)**: Added pure-Rust `libc::dlopen("libnvidia-ml.so.1")` loader querying name, PCI vendor/device/BDF, VRAM total/used, temperature, fan %, clocks, power (W), and utilization %.
+- **Error propagation (`linux/cpu.rs`, `linux/system.rs`)**: Propagated `/proc/stat` and `/proc` directory read failures as `ChlError::ProviderFailed` instead of returning empty `Ok(...)` snapshots.
+
+### Added & Fixed (P1 — Linux Parity vs Windows)
+- **Full `amdgpu` hwmon, natural sort, PCI BDF `luid` & GPU processes (`linux/gpu.rs`)**: Added `temp2_input` (hotspot), `temp3_input` (memory), `pwm1`/`pwm1_max` (`fan_speed_percent`), `freq1_input` (`core_clock_mhz`), `freq2_input` (`memory_clock_mhz`); natural numeric sort of `card<N>`; packed PCI BDF `luid`; and `read_gpu_processes()` scanning `/proc/<pid>/fdinfo/*` for `drm-memory-vram` / `drm-pdev`.
+- **Storage bus types, `health.status`, latency & natural sort (`linux/storage.rs`, `linux/parsers.rs`)**: Detected `NVMe`, `MMC`, `VirtIO`, `SATA`, `SAS`, `USB`; set `health.status = Ok` when temperature is available; parsed `ms_reading`/`ms_writing` from `/proc/diskstats` for `avg_latency_ms`; natural-sorted block names (`nvme2n1` before `nvme10n1`).
+- **Virtual network interface classification (`linux/network.rs`)**: Classified `Wi-Fi`, `Bridge`, `Bond`, `Tunnel` (`tun_flags` / ARP `65534`), `Virtual`, and `Ethernet`.
+- **CPU caches, `efficiency_classes`, live fallback freq & cached `hwmon` path (`linux/cpu.rs`)**: Populated `info.caches` and `info.efficiency_classes` from sysfs; re-read live `/proc/cpuinfo` `"cpu MHz"` when `cpufreq` is absent; cached discovered CPU package temp `hwmon` path.
+- **Linux `handle_count` & `thread_count` (`linux/memory.rs`, `linux/parsers.rs`)**: Parsed `/proc/sys/fs/file-nr` and `/proc/loadavg`.
+- **Thermal cached topology & natural sort (`linux/thermal.rs`)**: Cached discovered sensor descriptors and naturally sorted `hwmon<N>` / `thermal_zone<N>`.
+- **Linux `clear_caches(&mut self)`**: Implemented on `LinuxCpuProvider`, `LinuxGpuProvider`, `LinuxStorageProvider`, `LinuxNetworkProvider`, and `LinuxThermalProvider`.
+
+### Tests
+- Added 4 cross-platform unit test groups covering Snap/loop filtering + latency + bus sort, dual `Mains` USB-C PD, full `amdgpu` hwmon + PCI BDF + `fdinfo`, and `file-nr`/`loadavg`/cache/interface classifiers. Updated `linux_providers_graceful_fallback_without_proc_sys` for explicit `/proc/stat` and `/proc` error propagation.
+
 ## [0.7.1] — Audit Bugfix & Reliability Release (`stable` branch)
 
 Consolidates `v0.7.1-beta.1` and `v0.7.1-beta.2` into `stable`. Zero breaking public API changes; verified on Windows and Linux.

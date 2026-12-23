@@ -1,6 +1,6 @@
 //! Linux storage provider using `/sys/block`, `/proc/diskstats`, `hwmon`, and `/proc/mounts`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -8,7 +8,8 @@ use std::time::Instant;
 use crate::error::ChlError;
 use crate::providers::StorageProvider;
 use crate::providers::linux::parsers::{
-    DiskStatEntry, compute_rate_delta, parse_hwmon_millidegrees, parse_proc_diskstats,
+    DiskStatEntry, compute_avg_latency_ms, compute_rate_delta, natural_cmp,
+    parse_hwmon_millidegrees, parse_proc_diskstats,
 };
 use crate::providers::linux::read_trimmed;
 use crate::sensors::storage as storage_sensors;
@@ -17,14 +18,23 @@ use crate::types::{
     ReadingStatus, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
 };
 
+const MIN_RATE_SAMPLE_SECS: f64 = 0.05;
+
 struct PrevDiskStat {
     entry: DiskStatEntry,
     at: Instant,
+    seq: u64,
+    last_rbps: Option<u64>,
+    last_wbps: Option<u64>,
+    last_riops: Option<f64>,
+    last_wiops: Option<f64>,
+    last_latency_ms: Option<f64>,
 }
 
 /// Native Linux physical block device, IOPS/throughput, and mounted volume provider.
 pub struct LinuxStorageProvider {
     enable_smart_probe: bool,
+    poll_seq: u64,
     prev_stats: HashMap<String, PrevDiskStat>,
 }
 
@@ -33,14 +43,22 @@ impl LinuxStorageProvider {
     pub fn new(enable_smart_probe: bool) -> Self {
         Self {
             enable_smart_probe,
+            poll_seq: 0,
             prev_stats: HashMap::new(),
         }
     }
 }
 
 impl StorageProvider for LinuxStorageProvider {
+    fn clear_caches(&mut self) {
+        self.prev_stats.clear();
+    }
+
     fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
         let now = Instant::now();
+        self.poll_seq = self.poll_seq.wrapping_add(1);
+        let seq = self.poll_seq;
+
         let diskstats: HashMap<String, DiskStatEntry> = fs::read_to_string("/proc/diskstats")
             .map(|s| {
                 parse_proc_diskstats(&s)
@@ -63,7 +81,7 @@ impl StorageProvider for LinuxStorageProvider {
                     && !n.starts_with("zram")
             })
             .collect();
-        block_names.sort();
+        block_names.sort_by(|a, b| natural_cmp(a, b));
 
         let mut physical_disks = Vec::with_capacity(block_names.len());
         let mut sensors = Vec::new();
@@ -77,20 +95,34 @@ impl StorageProvider for LinuxStorageProvider {
             let vendor = read_trimmed(&dev_dir.join("vendor"));
             let serial = read_trimmed(&dev_dir.join("serial"));
             let firmware = read_trimmed(&dev_dir.join("firmware_rev"));
-            let bus_type = if name.starts_with("nvme") {
-                "NVMe".to_owned()
-            } else {
-                "Block".to_owned()
-            };
+            let bus_type = detect_linux_bus_type(name, &dev_dir);
 
             let capacity_bytes = read_trimmed(&block_dir.join("size"))
                 .and_then(|s| s.parse::<u64>().ok())
                 .map(|sectors| sectors.saturating_mul(512));
 
-            let (read_bytes_per_sec, write_bytes_per_sec, read_iops, write_iops, queue_length) =
-                if let Some(curr) = diskstats.get(name) {
-                    let rates = if let Some(prev) = self.prev_stats.get(name) {
-                        let elapsed = now.duration_since(prev.at).as_secs_f64();
+            let (
+                read_bytes_per_sec,
+                write_bytes_per_sec,
+                read_iops,
+                write_iops,
+                avg_latency_ms,
+                queue_length,
+            ) = if let Some(curr) = diskstats.get(name) {
+                let qlen = Some(curr.io_in_progress as f64);
+                if let Some(prev) = self.prev_stats.get_mut(name) {
+                    let elapsed = now.duration_since(prev.at).as_secs_f64();
+                    if elapsed < MIN_RATE_SAMPLE_SECS {
+                        prev.seq = seq;
+                        (
+                            prev.last_rbps,
+                            prev.last_wbps,
+                            prev.last_riops,
+                            prev.last_wiops,
+                            prev.last_latency_ms,
+                            qlen,
+                        )
+                    } else {
                         let rbps = compute_rate_delta(
                             prev.entry.sectors_read.saturating_mul(512),
                             curr.sectors_read.saturating_mul(512),
@@ -113,21 +145,36 @@ impl StorageProvider for LinuxStorageProvider {
                             elapsed,
                         )
                         .map(|v| v as f64);
-                        (rbps, wbps, riops, wiops, Some(curr.io_in_progress as f64))
-                    } else {
-                        (None, None, None, None, Some(curr.io_in_progress as f64))
-                    };
+                        let lat = compute_avg_latency_ms(&prev.entry, curr);
+                        prev.entry = curr.clone();
+                        prev.at = now;
+                        prev.seq = seq;
+                        prev.last_rbps = rbps;
+                        prev.last_wbps = wbps;
+                        prev.last_riops = riops;
+                        prev.last_wiops = wiops;
+                        prev.last_latency_ms = lat;
+                        (rbps, wbps, riops, wiops, lat, qlen)
+                    }
+                } else {
                     self.prev_stats.insert(
                         name.clone(),
                         PrevDiskStat {
                             entry: curr.clone(),
                             at: now,
+                            seq,
+                            last_rbps: None,
+                            last_wbps: None,
+                            last_riops: None,
+                            last_wiops: None,
+                            last_latency_ms: None,
                         },
                     );
-                    rates
-                } else {
-                    (None, None, None, None, None)
-                };
+                    (None, None, None, None, None, qlen)
+                }
+            } else {
+                (None, None, None, None, None, None)
+            };
 
             let temp_c = if self.enable_smart_probe {
                 read_block_hwmon_temp(&dev_dir.join("hwmon"))
@@ -140,6 +187,11 @@ impl StorageProvider for LinuxStorageProvider {
                 ReadingStatus::Ok
             } else {
                 ReadingStatus::Unavailable
+            };
+            let health_status = if temp_c.is_some() {
+                ReadingStatus::Ok
+            } else {
+                ReadingStatus::Unsupported
             };
 
             if let Some(cap) = capacity_bytes {
@@ -196,7 +248,7 @@ impl StorageProvider for LinuxStorageProvider {
                 write_bytes_per_sec,
                 read_iops,
                 write_iops,
-                avg_latency_ms: None,
+                avg_latency_ms,
                 queue_length,
                 health: DiskHealthInfo {
                     predict_failure: None,
@@ -204,10 +256,13 @@ impl StorageProvider for LinuxStorageProvider {
                     nvme_health: None,
                     predict_failure_status: ReadingStatus::Unsupported,
                     temperature_status: temp_status,
-                    status: ReadingStatus::Unsupported,
+                    status: health_status,
                 },
             });
         }
+
+        // Prevent unbounded map growth when USB/NVMe hot-plug devices disappear.
+        self.prev_stats.retain(|_, entry| entry.seq == seq);
 
         let volumes = enumerate_mounted_volumes();
 
@@ -217,6 +272,58 @@ impl StorageProvider for LinuxStorageProvider {
             sensors,
         })
     }
+}
+
+pub(crate) fn classify_linux_bus_type(
+    block_name: &str,
+    transport_hint: Option<&str>,
+    link_hint: Option<&str>,
+) -> &'static str {
+    if block_name.starts_with("nvme") {
+        return "NVMe";
+    }
+    if block_name.starts_with("mmcblk") {
+        return "MMC";
+    }
+    if block_name.starts_with("vd") {
+        return "VirtIO";
+    }
+    if let Some(t) = transport_hint {
+        let lower = t.to_ascii_lowercase();
+        if lower.contains("nvme") {
+            return "NVMe";
+        }
+        if lower.contains("sas") {
+            return "SAS";
+        }
+        if lower.contains("sata") || lower.contains("ata") {
+            return "SATA";
+        }
+        if lower.contains("usb") {
+            return "USB";
+        }
+    }
+    if let Some(link) = link_hint {
+        let lower = link.to_ascii_lowercase();
+        if lower.contains("/usb") {
+            return "USB";
+        }
+        if lower.contains("sas") {
+            return "SAS";
+        }
+        if lower.contains("ata") || lower.contains("sata") {
+            return "SATA";
+        }
+    }
+    "Block"
+}
+
+fn detect_linux_bus_type(name: &str, dev_dir: &Path) -> String {
+    let transport = read_trimmed(&dev_dir.join("transport"));
+    let link = fs::read_link(dev_dir)
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
+    classify_linux_bus_type(name, transport.as_deref(), link.as_deref()).to_owned()
 }
 
 fn read_block_hwmon_temp(hwmon_root: &Path) -> Option<f64> {
@@ -255,22 +362,39 @@ pub(crate) fn unescape_proc_mount_path(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
-    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
-        return Vec::new();
-    };
-    let mut volumes = Vec::new();
-    for line in mounts.lines() {
+/// Filters `/proc/mounts` entries to real local block filesystems, excluding Snap `/dev/loop*`
+/// squashfs mounts and duplicate bind-mounts of the same block device.
+pub(crate) fn filter_proc_mount_entries(content: &str) -> Vec<(String, String, String)> {
+    let mut seen_sources: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for line in content.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() < 3 {
             continue;
         }
         let source = parts[0];
-        let mount_point = unescape_proc_mount_path(parts[1]);
         let filesystem = parts[2];
-        if !source.starts_with("/dev/") {
+        if !source.starts_with("/dev/")
+            || source.starts_with("/dev/loop")
+            || filesystem.eq_ignore_ascii_case("squashfs")
+        {
             continue;
         }
+        if !seen_sources.insert(source.to_owned()) {
+            continue;
+        }
+        let mount_point = unescape_proc_mount_path(parts[1]);
+        out.push((source.to_owned(), mount_point, filesystem.to_owned()));
+    }
+    out
+}
+
+fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
+    let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
+        return Vec::new();
+    };
+    let mut volumes = Vec::new();
+    for (_source, mount_point, filesystem) in filter_proc_mount_entries(&mounts) {
         let Some((total_bytes, free_bytes)) = query_statvfs(&mount_point) else {
             continue;
         };
@@ -284,7 +408,7 @@ fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
         volumes.push(LogicalVolumeInfo {
             mount_point,
             label: String::new(),
-            filesystem: filesystem.to_owned(),
+            filesystem,
             drive_type: "Fixed".to_owned(),
             total_bytes,
             free_bytes,
@@ -300,6 +424,7 @@ fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
 fn query_statvfs(mount_point: &str) -> Option<(u64, u64)> {
     use std::ffi::CString;
     let c_path = CString::new(mount_point).ok()?;
+    // SAFETY: `libc::statvfs` is a plain C struct initialized before passing to `statvfs(3)`.
     let mut stat: libc::statvfs = unsafe { core::mem::zeroed() };
     // SAFETY: `c_path` is a valid NUL-terminated C string and `stat` is a zeroed out-struct.
     if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {

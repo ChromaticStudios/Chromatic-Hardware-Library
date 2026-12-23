@@ -298,8 +298,10 @@ pub(crate) struct DiskStatEntry {
     pub name: String,
     pub reads_completed: u64,
     pub sectors_read: u64,
+    pub ms_reading: u64,
     pub writes_completed: u64,
     pub sectors_written: u64,
+    pub ms_writing: u64,
     pub io_in_progress: u64,
     pub weighted_io_ms: u64,
 }
@@ -319,12 +321,14 @@ pub(crate) fn parse_proc_diskstats(content: &str) -> Vec<DiskStatEntry> {
         let Ok(sectors_read) = parts[5].parse::<u64>() else {
             continue;
         };
+        let ms_reading = parts[6].parse::<u64>().unwrap_or(0);
         let Ok(writes_completed) = parts[7].parse::<u64>() else {
             continue;
         };
         let Ok(sectors_written) = parts[9].parse::<u64>() else {
             continue;
         };
+        let ms_writing = parts[10].parse::<u64>().unwrap_or(0);
         let Ok(io_in_progress) = parts[11].parse::<u64>() else {
             continue;
         };
@@ -335,13 +339,30 @@ pub(crate) fn parse_proc_diskstats(content: &str) -> Vec<DiskStatEntry> {
             name,
             reads_completed,
             sectors_read,
+            ms_reading,
             writes_completed,
             sectors_written,
+            ms_writing,
             io_in_progress,
             weighted_io_ms,
         });
     }
     entries
+}
+
+/// Computes average I/O latency in milliseconds from two `/proc/diskstats` snapshots.
+#[must_use]
+pub(crate) fn compute_avg_latency_ms(prev: &DiskStatEntry, curr: &DiskStatEntry) -> Option<f64> {
+    let d_reads = curr.reads_completed.checked_sub(prev.reads_completed)?;
+    let d_writes = curr.writes_completed.checked_sub(prev.writes_completed)?;
+    let d_ios = d_reads.saturating_add(d_writes);
+    if d_ios == 0 {
+        return None;
+    }
+    let d_ms_r = curr.ms_reading.saturating_sub(prev.ms_reading);
+    let d_ms_w = curr.ms_writing.saturating_sub(prev.ms_writing);
+    let avg = (d_ms_r.saturating_add(d_ms_w) as f64) / (d_ios as f64);
+    avg.is_finite().then_some(avg)
 }
 
 /// Parsed per-interface cumulative counters from `/proc/net/dev`.
@@ -494,4 +515,77 @@ pub(crate) fn parse_battery_info(
         is_charging,
         remaining_seconds: None,
     }
+}
+
+/// Parses allocated kernel file descriptors from `/proc/sys/fs/file-nr` (field 0).
+#[must_use]
+pub(crate) fn parse_proc_file_nr(content: &str) -> Option<u32> {
+    content.split_whitespace().next()?.parse::<u32>().ok()
+}
+
+/// Parses total OS threads/tasks from `/proc/loadavg` (4th field `running/total`).
+#[must_use]
+pub(crate) fn parse_proc_loadavg_threads(content: &str) -> Option<u32> {
+    let field = content.split_whitespace().nth(3)?;
+    let (_, total) = field.split_once('/')?;
+    total.parse::<u32>().ok()
+}
+
+/// Parses Linux sysfs cache size strings like `"32K"`, `"512K"`, `"18M"`, `"1G"` into bytes.
+#[must_use]
+pub(crate) fn parse_cache_size_bytes(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if let Some(n) = s.strip_suffix('K').or_else(|| s.strip_suffix('k')) {
+        return n.trim().parse::<u64>().ok()?.checked_mul(1024);
+    }
+    if let Some(n) = s.strip_suffix('M').or_else(|| s.strip_suffix('m')) {
+        return n.trim().parse::<u64>().ok()?.checked_mul(1024 * 1024);
+    }
+    if let Some(n) = s.strip_suffix('G').or_else(|| s.strip_suffix('g')) {
+        return n
+            .trim()
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024 * 1024 * 1024);
+    }
+    s.parse::<u64>().ok()
+}
+
+/// Natural sort comparison for sysfs names (`nvme2n1` < `nvme10n1`, `hwmon2` < `hwmon10`).
+#[must_use]
+pub(crate) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ai = a.as_bytes().iter().peekable();
+    let mut bi = b.as_bytes().iter().peekable();
+    while let (Some(&ac), Some(&bc)) = (ai.peek(), bi.peek()) {
+        if ac.is_ascii_digit() && bc.is_ascii_digit() {
+            let mut an: u64 = 0;
+            let mut bn: u64 = 0;
+            while let Some(&&d) = ai.peek() {
+                if !d.is_ascii_digit() {
+                    break;
+                }
+                an = an.saturating_mul(10).saturating_add(u64::from(d - b'0'));
+                ai.next();
+            }
+            while let Some(&&d) = bi.peek() {
+                if !d.is_ascii_digit() {
+                    break;
+                }
+                bn = bn.saturating_mul(10).saturating_add(u64::from(d - b'0'));
+                bi.next();
+            }
+            match an.cmp(&bn) {
+                std::cmp::Ordering::Equal => continue,
+                ord => return ord,
+            }
+        }
+        match ac.cmp(bc) {
+            std::cmp::Ordering::Equal => {
+                ai.next();
+                bi.next();
+            }
+            ord => return ord,
+        }
+    }
+    a.len().cmp(&b.len())
 }

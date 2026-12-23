@@ -4,7 +4,9 @@ use std::fs;
 
 use crate::error::ChlError;
 use crate::providers::MemoryProvider;
-use crate::providers::linux::parsers::parse_proc_meminfo;
+use crate::providers::linux::parsers::{
+    parse_proc_file_nr, parse_proc_loadavg_threads, parse_proc_meminfo,
+};
 use crate::sensors::memory as mem_sensors;
 use crate::types::{
     DataSource, HardwareCategory, MemorySnapshot, SensorReading, SensorUnit, SensorValue,
@@ -151,6 +153,13 @@ impl MemoryProvider for LinuxMemoryProvider {
             ));
         }
 
+        let handle_count = fs::read_to_string("/proc/sys/fs/file-nr")
+            .ok()
+            .and_then(|s| parse_proc_file_nr(&s));
+        let thread_count = fs::read_to_string("/proc/loadavg")
+            .ok()
+            .and_then(|s| parse_proc_loadavg_threads(&s));
+
         Ok(MemorySnapshot {
             total_physical_bytes,
             available_physical_bytes,
@@ -166,8 +175,8 @@ impl MemoryProvider for LinuxMemoryProvider {
             kernel_nonpaged_bytes,
             kernel_total_bytes,
             system_cache_bytes,
-            handle_count: None,
-            thread_count: None,
+            handle_count,
+            thread_count,
             sensors,
         })
     }

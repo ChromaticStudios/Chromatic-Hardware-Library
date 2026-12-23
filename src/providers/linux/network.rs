@@ -46,6 +46,10 @@ impl LinuxNetworkProvider {
 }
 
 impl NetworkProvider for LinuxNetworkProvider {
+    fn clear_caches(&mut self) {
+        self.prev.clear();
+    }
+
     fn read(&mut self) -> Result<NetworkSnapshot, ChlError> {
         if !self.enabled {
             return Ok(NetworkSnapshot::default());
@@ -88,7 +92,19 @@ impl NetworkProvider for LinuxNetworkProvider {
                 .filter(|&mbps| mbps > 0)
                 .map(|mbps| (mbps as u64).saturating_mul(1_000_000));
             let is_wifi = sys_dir.join("wireless").exists();
-            let interface_type = if is_wifi { "Wi-Fi" } else { "Ethernet" }.to_owned();
+            let is_bridge = sys_dir.join("bridge").exists();
+            let is_bond = sys_dir.join("bonding").exists();
+            let has_tun_flags = sys_dir.join("tun_flags").exists();
+            let arp_type = read_trimmed(&sys_dir.join("type")).and_then(|s| s.parse::<u32>().ok());
+            let interface_type = classify_linux_interface_type(
+                is_wifi,
+                is_bridge,
+                is_bond,
+                has_tun_flags,
+                arp_type,
+                is_physical,
+            )
+            .to_owned();
 
             let (dl_bps, ul_bps) = if is_up {
                 if is_physical {
@@ -237,5 +253,28 @@ impl NetworkProvider for LinuxNetworkProvider {
             total_upload_bytes_per_sec,
             sensors,
         })
+    }
+}
+
+pub(crate) const fn classify_linux_interface_type(
+    is_wifi: bool,
+    is_bridge: bool,
+    is_bond: bool,
+    has_tun_flags: bool,
+    arp_type: Option<u32>,
+    is_physical: bool,
+) -> &'static str {
+    if is_wifi {
+        "Wi-Fi"
+    } else if is_bridge {
+        "Bridge"
+    } else if is_bond {
+        "Bond"
+    } else if has_tun_flags || matches!(arp_type, Some(65534)) {
+        "Tunnel"
+    } else if !is_physical {
+        "Virtual"
+    } else {
+        "Ethernet"
     }
 }

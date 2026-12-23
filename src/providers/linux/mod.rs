@@ -4,6 +4,8 @@ pub mod cpu;
 pub mod gpu;
 pub mod memory;
 pub mod network;
+#[cfg(target_os = "linux")]
+pub(crate) mod nvml;
 pub(crate) mod parsers;
 pub mod storage;
 pub mod system;

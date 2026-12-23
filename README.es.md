@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.7.1` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.7.1`, próximo: `v0.8.0` paridad Linux) | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.7.1` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.8.0-beta.1` paridad Linux) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -20,7 +20,7 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
 | **Estable** | `stable` | `0.7.1` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = ["prometheus"]`, cero drivers kernel ni PawnIO activo por defecto): consolida el freeze de API/SemVer de `v0.7.0` y todas las correcciones de auditoría `v0.7.1` (`storage`, `gpu`, `network`, `cpu`, `thermal`, caché de `SharedMonitor::quick_summary()`, `queried_mask` en Prometheus, `PartialEq` manual, unescape de `/proc/mounts`, propagación de errores y `clear_caches()`). |
-| **Beta / Desarrollo** | `beta` | `0.7.1` | Sincronizada con `v0.7.1`; rama de desarrollo para `v0.8.0` paridad Linux. |
+| **Beta / Desarrollo** | `beta` | `0.8.0-beta.1` | Paridad Linux y fixes P0/P1 (NVML `libnvidia-ml.so.1`, `amdgpu` hwmon completo + `/proc/<pid>/fdinfo`, filtro `/dev/loop` de Snap, OR lógico USB-C PD `ac_online`, latencia/bus de discos, clasificación de NICs virtuales, caches/efficiency classes CPU, `file-nr`/`loadavg`, caché térmica y `clear_caches()` en Linux). |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust
