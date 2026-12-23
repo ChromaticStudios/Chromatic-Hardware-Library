@@ -188,11 +188,7 @@ impl StorageProvider for LinuxStorageProvider {
             } else {
                 ReadingStatus::Unavailable
             };
-            let health_status = if temp_c.is_some() {
-                ReadingStatus::Ok
-            } else {
-                ReadingStatus::Unsupported
-            };
+            let health_status = ReadingStatus::Unsupported;
 
             if let Some(cap) = capacity_bytes {
                 sensors.push(SensorReading::ok(
@@ -278,44 +274,44 @@ pub(crate) fn classify_linux_bus_type(
     block_name: &str,
     transport_hint: Option<&str>,
     link_hint: Option<&str>,
-) -> &'static str {
+) -> BusType {
     if block_name.starts_with("nvme") {
-        return "NVMe";
+        return BusType::Nvme;
     }
     if block_name.starts_with("mmcblk") {
-        return "MMC";
+        return BusType::Mmc;
     }
     if block_name.starts_with("vd") {
-        return "VirtIO";
+        return BusType::Virtio;
     }
     if let Some(t) = transport_hint {
         let lower = t.to_ascii_lowercase();
         if lower.contains("nvme") {
-            return "NVMe";
+            return BusType::Nvme;
         }
         if lower.contains("sas") {
-            return "SAS";
+            return BusType::Sas;
         }
         if lower.contains("sata") || lower.contains("ata") {
-            return "SATA";
+            return BusType::Sata;
         }
         if lower.contains("usb") {
-            return "USB";
+            return BusType::Usb;
         }
     }
     if let Some(link) = link_hint {
         let lower = link.to_ascii_lowercase();
         if lower.contains("/usb") {
-            return "USB";
+            return BusType::Usb;
         }
         if lower.contains("sas") {
-            return "SAS";
+            return BusType::Sas;
         }
         if lower.contains("ata") || lower.contains("sata") {
-            return "SATA";
+            return BusType::Sata;
         }
     }
-    "Block"
+    BusType::Unknown
 }
 
 fn detect_linux_bus_type(name: &str, dev_dir: &Path) -> BusType {
@@ -323,11 +319,7 @@ fn detect_linux_bus_type(name: &str, dev_dir: &Path) -> BusType {
     let link = fs::read_link(dev_dir)
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
-    BusType::from_label(classify_linux_bus_type(
-        name,
-        transport.as_deref(),
-        link.as_deref(),
-    ))
+    classify_linux_bus_type(name, transport.as_deref(), link.as_deref())
 }
 
 fn read_block_hwmon_temp(hwmon_root: &Path) -> Option<f64> {
@@ -393,12 +385,34 @@ pub(crate) fn filter_proc_mount_entries(content: &str) -> Vec<(String, String, S
     out
 }
 
+fn classify_linux_drive_type(source: &str) -> DriveType {
+    let Some(dev_name) = source.strip_prefix("/dev/") else {
+        return DriveType::Unknown;
+    };
+    if dev_name.contains('/') {
+        return DriveType::Unknown;
+    }
+    let base_name = if dev_name.starts_with("nvme") || dev_name.starts_with("mmcblk") {
+        dev_name.split('p').next().unwrap_or(dev_name)
+    } else {
+        dev_name.trim_end_matches(|c: char| c.is_ascii_digit())
+    };
+    if base_name.is_empty() {
+        return DriveType::Unknown;
+    }
+    match read_trimmed(&Path::new("/sys/block").join(base_name).join("removable")).as_deref() {
+        Some("1") => DriveType::Removable,
+        Some("0") => DriveType::Fixed,
+        _ => DriveType::Unknown,
+    }
+}
+
 fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
     let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
         return Vec::new();
     };
     let mut volumes = Vec::new();
-    for (_source, mount_point, filesystem) in filter_proc_mount_entries(&mounts) {
+    for (source, mount_point, filesystem) in filter_proc_mount_entries(&mounts) {
         let Some((total_bytes, free_bytes)) = query_statvfs(&mount_point) else {
             continue;
         };
@@ -413,7 +427,7 @@ fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
             mount_point,
             label: String::new(),
             filesystem,
-            drive_type: DriveType::Fixed,
+            drive_type: classify_linux_drive_type(&source),
             total_bytes,
             free_bytes,
             used_bytes,

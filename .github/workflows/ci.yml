@@ -68,9 +68,13 @@ jobs:
         run: cargo check --all-targets --all-features
 
   semver:
-    name: SemVer check
-    runs-on: ubuntu-latest
+    name: SemVer check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5

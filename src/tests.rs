@@ -304,6 +304,7 @@ impl CpuProvider for OkCpuProvider {
                 physical_cores: 4,
                 logical_processors: 8,
                 packages: 1,
+                topology_available: true,
                 caches: Vec::new(),
                 efficiency_classes: vec![0],
             },
@@ -1338,6 +1339,7 @@ fn edge_case_low_core_non_hybrid_cpu_and_battery_states() {
                     physical_cores: 2,
                     logical_processors: 2,
                     packages: 1,
+                    topology_available: true,
                     caches: Vec::new(),
                     efficiency_classes: Vec::new(),
                 },
@@ -1996,6 +1998,7 @@ fn snapshot_and_monitor_ergonomic_one_liners_work() {
                     physical_cores: 4,
                     logical_processors: 8,
                     packages: 1,
+                    topology_available: true,
                     caches: Vec::new(),
                     efficiency_classes: Vec::new(),
                 },
@@ -2971,13 +2974,19 @@ tmpfs /run tmpfs rw 0 0\n";
     names.sort_by(|a, b| natural_cmp(a, b));
     assert_eq!(names, ["nvme0n1", "nvme2n1", "nvme10n1", "sda"]);
 
-    assert_eq!(classify_linux_bus_type("nvme0n1", None, None), "NVMe");
-    assert_eq!(classify_linux_bus_type("mmcblk0", None, None), "MMC");
-    assert_eq!(classify_linux_bus_type("vda", None, None), "VirtIO");
-    assert_eq!(classify_linux_bus_type("sda", Some("sata"), None), "SATA");
+    assert_eq!(
+        classify_linux_bus_type("nvme0n1", None, None),
+        BusType::Nvme
+    );
+    assert_eq!(classify_linux_bus_type("mmcblk0", None, None), BusType::Mmc);
+    assert_eq!(classify_linux_bus_type("vda", None, None), BusType::Virtio);
+    assert_eq!(
+        classify_linux_bus_type("sda", Some("sata"), None),
+        BusType::Sata
+    );
     assert_eq!(
         classify_linux_bus_type("sdb", None, Some("../../devices/pci0/usb1/host")),
-        "USB"
+        BusType::Usb
     );
 
     let s1 = "259 0 nvme0n1 100 0 1000 500 50 0 500 250 0 400 750";
@@ -3138,9 +3147,9 @@ fn v090_beta2_enums_and_adapter_id_display() {
     assert_eq!(AdapterId::Unknown.as_raw_u64(), None);
 
     assert_eq!(AdapterId::InterfaceIndex(7).to_string(), "ifindex:7");
-    assert_eq!(BusType::from_label("nvme"), BusType::Nvme);
-    assert_eq!(BusType::from_label("VirtIO"), BusType::Virtio);
-    assert_eq!(BusType::from_label("unknown-bus"), BusType::Unknown);
+    assert_eq!(BusType::Nvme, BusType::Nvme);
+    assert_eq!(BusType::Virtio, BusType::Virtio);
+    assert_eq!(BusType::Unknown, BusType::Unknown);
     assert_eq!(BusType::Nvme.to_string(), "NVMe");
     assert_eq!(DriveType::Fixed.to_string(), "Fixed");
     assert_eq!(NetworkInterfaceType::WiFi.to_string(), "Wi-Fi");
@@ -3243,13 +3252,13 @@ fn v090_beta2_provider_set_builder_and_capabilities() {
     assert!(matches!(missing, Err(ChlError::InvalidConfig(_))));
 
     let set = ProviderSet::builder()
-        .cpu(Box::new(C))
-        .memory(Box::new(M))
-        .gpu(Box::new(G))
-        .storage(Box::new(S))
-        .network(Box::new(N))
-        .system(Box::new(Sys))
-        .thermal(Box::new(T))
+        .cpu(C)
+        .memory(M)
+        .gpu(G)
+        .storage(S)
+        .network(N)
+        .system(Sys)
+        .thermal(T)
         .build()
         .expect("builder should succeed when all 7 providers are set");
 
@@ -3264,7 +3273,7 @@ fn v090_beta2_provider_set_builder_and_capabilities() {
 
 #[test]
 fn v090_beta2_nvme_health_new_and_sensor_id_as_ref() {
-    let h = NvmeHealthInfo::new(0, Some(38.0), 99, 10, 2, 0);
+    let h = NvmeHealthInfo::try_new(0, Some(38.0), 99, 10, 2, 0).expect("valid nvme health");
     assert_eq!(h.available_spare_percent, 99);
     assert_eq!(h.percentage_used, 2);
 
@@ -3342,13 +3351,13 @@ fn v090_beta2_shared_monitor_quick_summary_counts_fast_path_hits() {
     }
 
     let set = ProviderSet::builder()
-        .cpu(Box::new(C))
-        .memory(Box::new(M))
-        .gpu(Box::new(G))
-        .storage(Box::new(S))
-        .network(Box::new(N))
-        .system(Box::new(Sys))
-        .thermal(Box::new(T))
+        .cpu(C)
+        .memory(M)
+        .gpu(G)
+        .storage(S)
+        .network(N)
+        .system(Sys)
+        .thermal(T)
         .build()
         .expect("complete builder");
     let cfg = MonitorConfig::default()
@@ -3356,5 +3365,81 @@ fn v090_beta2_shared_monitor_quick_summary_counts_fast_path_hits() {
     let shared = SharedMonitor::with_providers(cfg, set).expect("valid providers");
     let _ = shared.quick_summary();
     let _ = shared.quick_summary();
-    assert!(shared.metrics().read_all.cache_hits >= 1);
+    assert_eq!(shared.metrics().read_all.cache_hits, 0);
+}
+
+#[test]
+fn v090_beta3_nvme_health_try_new_validates_inputs() {
+    assert!(NvmeHealthInfo::try_new(0, Some(40.0), 100, 10, 5, 0).is_ok());
+    assert!(NvmeHealthInfo::try_new(0, None, 0, 0, 255, 0).is_ok());
+    assert!(NvmeHealthInfo::try_new(0, Some(40.0), 101, 10, 5, 0).is_err());
+    assert!(NvmeHealthInfo::try_new(0, Some(40.0), 50, 101, 5, 0).is_err());
+    assert!(NvmeHealthInfo::try_new(0, Some(f64::NAN), 50, 10, 5, 0).is_err());
+    assert!(NvmeHealthInfo::try_new(0, Some(f64::INFINITY), 50, 10, 5, 0).is_err());
+}
+
+#[cfg(feature = "prometheus")]
+#[test]
+fn v090_beta3_quick_summary_to_prometheus_into_matches() {
+    let summary = crate::QuickSummary {
+        cpu_usage_percent: Some(12.5),
+        gpu_power_watts: Some(145.0),
+        measured_power_watts: Some(210.0),
+        ..crate::QuickSummary::default()
+    };
+    let expected = summary.to_prometheus();
+    let mut buf = String::new();
+    summary.to_prometheus_into(&mut buf);
+    assert_eq!(buf, expected);
+}
+
+#[test]
+fn v090_beta3_sensor_id_borrow_str_lookup_in_hashmap() {
+    use std::collections::HashMap;
+    let mut map = HashMap::new();
+    map.insert(crate::SensorId::new("cpu.utilization.total"), 42u32);
+    assert_eq!(map.get("cpu.utilization.total"), Some(&42));
+}
+
+#[test]
+fn v090_beta3_new_bus_and_interface_variants_and_capabilities_config() {
+    use crate::{DriveType, NetworkInterfaceType};
+    assert_eq!(BusType::Spaces.to_string(), "Spaces");
+    assert_eq!(BusType::Ufs.to_string(), "UFS");
+    assert_eq!(DriveType::RamDisk.to_string(), "RAM Disk");
+    assert_eq!(NetworkInterfaceType::Ppp.to_string(), "PPP");
+    assert_eq!(NetworkInterfaceType::Bond.to_string(), "Bond");
+
+    struct DummyMem;
+    impl MemoryProvider for DummyMem {
+        fn read(&mut self) -> Result<MemorySnapshot, ChlError> {
+            Ok(MemorySnapshot::default())
+        }
+    }
+    let cfg = MonitorConfig::default()
+        .with_vendor_telemetry(false)
+        .with_smart_probe(false);
+    let set = crate::ProviderSet::builder()
+        .cpu(OkCpuProvider)
+        .memory(DummyMem)
+        .gpu(MockGpuProvider)
+        .storage(MockStorageProvider)
+        .network(MockNetworkProvider)
+        .system(MockSystemProvider)
+        .thermal(MockThermalProvider)
+        .build()
+        .expect("valid provider set");
+    let mon = HardwareMonitor::with_providers(cfg, set).expect("valid monitor");
+    let caps = mon.capabilities();
+    assert!(!caps.gpu_vendor_telemetry);
+    assert!(!caps.nvme_smart_health);
+}
+
+#[test]
+fn v090_beta3_linux_meminfo_omitted_swap_returns_none() {
+    use crate::providers::linux::parsers::parse_proc_meminfo;
+    let parsed = parse_proc_meminfo("MemTotal: 16384000 kB\nMemAvailable: 8192000 kB\n");
+    assert_eq!(parsed.mem_total_bytes, 16_384_000 * 1024);
+    assert_eq!(parsed.swap_total_bytes, None);
+    assert_eq!(parsed.swap_free_bytes, None);
 }

@@ -100,9 +100,12 @@ pub(crate) fn compute_throughput_delta(prev: u64, curr: u64, elapsed_secs: f64) 
 fn format_interface_type(if_type: u32) -> NetworkInterfaceType {
     match if_type {
         6 => NetworkInterfaceType::Ethernet,
-        23 | 131 => NetworkInterfaceType::Tunnel,
+        23 => NetworkInterfaceType::Ppp,
         24 => NetworkInterfaceType::Loopback,
         71 => NetworkInterfaceType::WiFi,
+        131 => NetworkInterfaceType::Tunnel,
+        209 => NetworkInterfaceType::Bridge,
+        243 | 244 => NetworkInterfaceType::Cellular,
         _ => NetworkInterfaceType::Unknown,
     }
 }

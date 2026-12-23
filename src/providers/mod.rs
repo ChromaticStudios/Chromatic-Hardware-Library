@@ -104,28 +104,6 @@ impl ProviderSet {
     pub fn builder() -> ProviderSetBuilder {
         ProviderSetBuilder::default()
     }
-
-    /// Constructs a [`ProviderSet`] from all seven domain providers.
-    #[must_use]
-    pub fn new(
-        cpu: Box<dyn CpuProvider>,
-        memory: Box<dyn MemoryProvider>,
-        gpu: Box<dyn GpuProvider>,
-        storage: Box<dyn StorageProvider>,
-        network: Box<dyn NetworkProvider>,
-        system: Box<dyn SystemProvider>,
-        thermal: Box<dyn ThermalProvider>,
-    ) -> Self {
-        Self {
-            cpu,
-            memory,
-            gpu,
-            storage,
-            network,
-            system,
-            thermal,
-        }
-    }
 }
 
 /// Fluent builder for constructing a [`ProviderSet`].
@@ -143,50 +121,50 @@ pub struct ProviderSetBuilder {
 impl ProviderSetBuilder {
     /// Sets the CPU provider.
     #[must_use]
-    pub fn cpu(mut self, provider: Box<dyn CpuProvider>) -> Self {
-        self.cpu = Some(provider);
+    pub fn cpu(mut self, provider: impl CpuProvider + 'static) -> Self {
+        self.cpu = Some(Box::new(provider));
         self
     }
 
     /// Sets the memory provider.
     #[must_use]
-    pub fn memory(mut self, provider: Box<dyn MemoryProvider>) -> Self {
-        self.memory = Some(provider);
+    pub fn memory(mut self, provider: impl MemoryProvider + 'static) -> Self {
+        self.memory = Some(Box::new(provider));
         self
     }
 
     /// Sets the GPU provider.
     #[must_use]
-    pub fn gpu(mut self, provider: Box<dyn GpuProvider>) -> Self {
-        self.gpu = Some(provider);
+    pub fn gpu(mut self, provider: impl GpuProvider + 'static) -> Self {
+        self.gpu = Some(Box::new(provider));
         self
     }
 
     /// Sets the storage provider.
     #[must_use]
-    pub fn storage(mut self, provider: Box<dyn StorageProvider>) -> Self {
-        self.storage = Some(provider);
+    pub fn storage(mut self, provider: impl StorageProvider + 'static) -> Self {
+        self.storage = Some(Box::new(provider));
         self
     }
 
     /// Sets the network provider.
     #[must_use]
-    pub fn network(mut self, provider: Box<dyn NetworkProvider>) -> Self {
-        self.network = Some(provider);
+    pub fn network(mut self, provider: impl NetworkProvider + 'static) -> Self {
+        self.network = Some(Box::new(provider));
         self
     }
 
     /// Sets the system provider.
     #[must_use]
-    pub fn system(mut self, provider: Box<dyn SystemProvider>) -> Self {
-        self.system = Some(provider);
+    pub fn system(mut self, provider: impl SystemProvider + 'static) -> Self {
+        self.system = Some(Box::new(provider));
         self
     }
 
     /// Sets the thermal provider.
     #[must_use]
-    pub fn thermal(mut self, provider: Box<dyn ThermalProvider>) -> Self {
-        self.thermal = Some(provider);
+    pub fn thermal(mut self, provider: impl ThermalProvider + 'static) -> Self {
+        self.thermal = Some(Box::new(provider));
         self
     }
 

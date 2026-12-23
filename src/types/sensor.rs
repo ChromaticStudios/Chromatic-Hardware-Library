@@ -29,6 +29,12 @@ impl AsRef<str> for SensorId {
     }
 }
 
+impl std::borrow::Borrow<str> for SensorId {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl fmt::Display for SensorId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

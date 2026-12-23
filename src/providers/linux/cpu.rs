@@ -54,16 +54,20 @@ impl LinuxCpuProvider {
     /// Initializes static CPU metadata and primes baseline `/proc/stat` counters.
     #[must_use]
     pub fn new() -> Self {
-        let parsed = fs::read_to_string("/proc/cpuinfo")
-            .map(|s| parse_proc_cpuinfo(&s))
-            .unwrap_or(LinuxCpuInfo {
-                name: "Linux CPU".to_owned(),
-                vendor: "Unknown".to_owned(),
-                physical_cores: 1,
-                logical_processors: 1,
-                packages: 1,
-                per_core_mhz: Vec::new(),
-            });
+        let (parsed, topology_available) = match fs::read_to_string("/proc/cpuinfo") {
+            Ok(s) => (parse_proc_cpuinfo(&s), true),
+            Err(_) => (
+                LinuxCpuInfo {
+                    name: "Unknown CPU".to_owned(),
+                    vendor: "Unknown".to_owned(),
+                    physical_cores: 0,
+                    logical_processors: 0,
+                    packages: 0,
+                    per_core_mhz: Vec::new(),
+                },
+                false,
+            ),
+        };
 
         let (prev_total, prev_cores) = fs::read_to_string("/proc/stat")
             .map(|s| parse_proc_stat(&s))
@@ -80,6 +84,7 @@ impl LinuxCpuProvider {
                 physical_cores: parsed.physical_cores,
                 logical_processors: parsed.logical_processors,
                 packages: parsed.packages,
+                topology_available,
                 caches,
                 efficiency_classes,
             },
@@ -336,12 +341,11 @@ fn read_linux_frequencies(
         per_core.extend(fallback_mhz.iter().map(|&v| (v > 0).then_some(v)));
     }
 
-    let valid: Vec<u64> = per_core.iter().flatten().map(|&v| u64::from(v)).collect();
-    let avg_cur = if valid.is_empty() {
-        None
-    } else {
-        Some((valid.iter().sum::<u64>() / valid.len() as u64) as u32)
-    };
+    let (sum, count) = per_core
+        .iter()
+        .flatten()
+        .fold((0u64, 0u64), |(s, c), &v| (s + u64::from(v), c + 1));
+    let avg_cur = (count > 0).then(|| (sum / count) as u32);
 
     (avg_cur, max_mhz, per_core)
 }

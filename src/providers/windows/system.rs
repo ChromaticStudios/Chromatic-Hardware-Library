@@ -409,7 +409,7 @@ fn query_battery_info() -> BatteryInfo {
 
     let has_battery = match sps.BatteryFlag {
         255 => None,
-        128 => Some(false),
+        f if (f & 128) != 0 => Some(false),
         _ => Some(true),
     };
     let present = has_battery == Some(true);

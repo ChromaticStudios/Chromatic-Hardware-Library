@@ -218,8 +218,8 @@ pub(crate) struct LinuxMemInfo {
     pub slab_bytes: Option<u64>,
     pub s_reclaimable_bytes: Option<u64>,
     pub s_unreclaim_bytes: Option<u64>,
-    pub swap_total_bytes: u64,
-    pub swap_free_bytes: u64,
+    pub swap_total_bytes: Option<u64>,
+    pub swap_free_bytes: Option<u64>,
     pub commit_limit_bytes: Option<u64>,
     pub committed_as_bytes: Option<u64>,
 }
@@ -247,8 +247,8 @@ pub(crate) fn parse_proc_meminfo(content: &str) -> LinuxMemInfo {
             "Slab" => out.slab_bytes = Some(bytes),
             "SReclaimable" => out.s_reclaimable_bytes = Some(bytes),
             "SUnreclaim" => out.s_unreclaim_bytes = Some(bytes),
-            "SwapTotal" => out.swap_total_bytes = bytes,
-            "SwapFree" => out.swap_free_bytes = bytes,
+            "SwapTotal" => out.swap_total_bytes = Some(bytes),
+            "SwapFree" => out.swap_free_bytes = Some(bytes),
             "CommitLimit" => out.commit_limit_bytes = Some(bytes),
             "Committed_AS" => out.committed_as_bytes = Some(bytes),
             _ => {}

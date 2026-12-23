@@ -2,6 +2,36 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.9.0-beta.3] — MSRV 1.88 Windows Fix & Semantic Contract Hardening (`beta` branch)
+
+Fixes the Rust 1.88 Windows MSRV build failure from CI run #51 and resolves every semantic, sensor-alignment, and builder ergonomics issue surfaced by the two `v0.9.0-beta.2` audits. (`stable` remains at `v0.8.0`.)
+
+### Breaking Changes (`0.9.0-beta.2` → `0.9.0-beta.3`)
+- **`ProviderSet`**: Removed 7-argument positional `ProviderSet::new(...)`; `ProviderSetBuilder` setters now take `impl <Trait> + 'static` (boxing internally).
+- **`CpuInfo::topology_available: bool`**: Added explicit availability flag; Windows and Linux no longer fabricate `1`-core topologies when OS queries fail (`0` + `topology_available: false`).
+- **`NvmeHealthInfo::try_new(...)`**: Replaced `NvmeHealthInfo::new(...)` with validated `Result<Self, ChlError>` checking `available_spare_percent <= 100`, `available_spare_threshold_percent <= 100`, and `temperature_celsius.is_none_or(f64::is_finite)`.
+- **Removed `BusType::from_label`** (internal): `classify_linux_bus_type` returns `BusType` directly (`BusType::Unknown` instead of `"Block"`).
+
+### Fixed & Added
+- **MSRV 1.88 Windows (`windows/cpu.rs`)**: Wrapped all three `__cpuid` calls in `#[allow(unused_unsafe)] unsafe { ... }` so Rust 1.88 compiles cleanly without `unused_unsafe` warnings on newer toolchains.
+- **Bus & interface enums (`types/hardware.rs`, `windows/storage.rs`, `windows/network.rs`, `linux/network.rs`)**:
+  - Added `BusType::Spaces` (Windows code `16`, previously misclassified as `RAID`) and `BusType::Ufs` (code `19`).
+  - Added `NetworkInterfaceType::Ppp` (Windows code `23`, previously misclassified as `Tunnel`) and `NetworkInterfaceType::Bond` (Linux).
+  - Mapped Windows `IF_TYPE_BRIDGE` (`209`) → `Bridge` and `243 | 244` → `Cellular`.
+  - Restored `DriveType::RamDisk` display string `"RAM Disk"`.
+- **Memory & sensor alignment (`sensors/memory.rs`, `linux/memory.rs`, `linux/parsers.rs`, `windows/memory.rs`)**:
+  - Added `ID_SWAP_TOTAL` / `ID_SWAP_AVAILABLE`; Linux emits swap sensors only when `Some(...)` and no longer emits `ID_VIRTUAL_*` or `ID_PAGEFILE_*`. `LinuxMemInfo::{swap_total_bytes, swap_free_bytes}` changed to `Option<u64>`.
+  - Windows computes `commit_limit_bytes` fallback before emitting `ID_COMMIT_LIMIT` and stops emitting misleading `ID_PAGEFILE_*` sensors.
+- **Linux network & storage (`linux/network.rs`, `linux/storage.rs`)**:
+  - Missing/zero `ifindex` now maps to `AdapterId::Unknown` with a non-colliding FNV-1a sensor key; emits `Unavailable` download/upload on first sample and emits `iface_errors_id`.
+  - `enumerate_mounted_volumes()` derives `DriveType` from `/sys/block/<dev>/removable` instead of hardcoding `DriveType::Fixed`.
+  - `DiskHealthInfo::status` now matches `predict_failure_status` (`ReadingStatus::Unsupported`) on Linux.
+- **`SharedMonitor` & alerts (`monitor.rs`)**:
+  - `quick_summary()` cache hits no longer inflate `metrics.read_all`.
+  - `capabilities()` reflects `MonitorConfig` (`enable_vendor_telemetry`, `enable_smart_probe`) and is precomputed immutably on `SharedMonitor` (lock-free).
+  - Neutralized `kernel_nonpaged_bytes` alert wording for Windows + Linux.
+- **Zero-alloc & polish**: Added `QuickSummary::to_prometheus_into(&mut String)`, `impl Borrow<str> for SensorId`, `fold`-based CPU frequency averaging without temporary `Vec`, `saturating_add` in Windows `read_gpu_processes`, bitmask check on Windows `BatteryFlag`, clarified `AdapterId` stability docs, added `Cargo.toml` `exclude` for internal audit docs, and expanded `cargo-semver-checks` CI matrix to `ubuntu-latest` + `windows-latest`.
+
 ## [0.9.0-beta.2] — Pre-1.0 SemVer Freeze, Cross-Platform Types & Critical Bug Fixes (`beta` branch)
 
 Resolves all pre-1.0 API/SemVer traps, cross-platform semantic ambiguities, sentinel `0`/`false` fields, and concrete Windows/Linux bugs identified in external audits and Omni Router review. (`stable` remains at `v0.8.0`.)

@@ -886,14 +886,16 @@ fn format_bus_type(bus: STORAGE_BUS_TYPE) -> BusType {
         1 => BusType::Scsi,
         2 | 3 => BusType::Ata,
         7 => BusType::Usb,
-        8 | 16 => BusType::Raid,
+        8 => BusType::Raid,
         10 => BusType::Sas,
         11 => BusType::Sata,
         12 => BusType::Sd,
         13 => BusType::Mmc,
         14 => BusType::Virtual,
         15 => BusType::FileBackedVirtual,
+        16 => BusType::Spaces,
         17 => BusType::Nvme,
+        19 => BusType::Ufs,
         _ => BusType::Unknown,
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "chromatic-hardware"
-version = "0.9.0-beta.2"
+version = "0.9.0-beta.3"
 edition = "2024"
 rust-version = "1.88"
 authors = ["Chromatic Studios"]
@@ -11,6 +11,12 @@ documentation = "https://docs.rs/chromatic-hardware"
 keywords = ["hardware", "monitoring", "sensors", "windows", "linux"]
 categories = ["os::windows-apis", "os::linux-apis", "hardware-support"]
 readme = "README.md"
+exclude = [
+    "docs/OVERNIGHT_AUDIT_V040.md",
+    "docs/PHASE1_*",
+    "docs/PHASE2_*",
+    "docs/BENCHMARK_BETA6_VS_BETA1.md",
+]
 
 [features]
 default = ["prometheus"]

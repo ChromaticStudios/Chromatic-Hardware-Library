@@ -134,7 +134,7 @@ impl HardwareMonitor {
         ))
     }
 
-    /// Returns static platform and build-time telemetry capabilities for this monitor.
+    /// Returns platform, build-time, and config-gated telemetry capabilities for this monitor.
     #[must_use]
     pub fn capabilities(&self) -> HardwareCapabilities {
         let is_win = cfg!(windows);
@@ -145,9 +145,9 @@ impl HardwareMonitor {
             arch: std::env::consts::ARCH.to_owned(),
             cpu_temperature: is_linux || (is_win && pawnio),
             cpu_power_watts: is_linux || (is_win && pawnio),
-            gpu_vendor_telemetry: is_win || is_linux,
+            gpu_vendor_telemetry: (is_win || is_linux) && self.config.enable_vendor_telemetry,
             gpu_process_memory: is_win || is_linux,
-            nvme_smart_health: is_win,
+            nvme_smart_health: is_win && self.config.enable_smart_probe,
             battery_telemetry: is_win || is_linux,
             pawnio_compiled: pawnio,
             prometheus_enabled: cfg!(feature = "prometheus"),
@@ -1068,17 +1068,20 @@ pub struct SharedMonitor {
     latest_snapshot: RwLock<Option<PublishedSnapshot>>,
     latest_summary: RwLock<Option<(Instant, QuickSummary)>>,
     min_refresh_interval: Option<Duration>,
+    capabilities: HardwareCapabilities,
     fast_path_hits: AtomicU64,
 }
 
 impl SharedMonitor {
     fn from_monitor(monitor: HardwareMonitor) -> Self {
         let min_refresh_interval = monitor.config().min_refresh_interval;
+        let capabilities = monitor.capabilities();
         Self {
             inner: Mutex::new(monitor),
             latest_snapshot: RwLock::new(None),
             latest_summary: RwLock::new(None),
             min_refresh_interval,
+            capabilities,
             fast_path_hits: AtomicU64::new(0),
         }
     }
@@ -1112,10 +1115,10 @@ impl SharedMonitor {
         )?))
     }
 
-    /// Returns static platform and build-time telemetry capabilities for this monitor.
+    /// Returns platform, build-time, and config-gated telemetry capabilities without locking.
     #[must_use]
     pub fn capabilities(&self) -> HardwareCapabilities {
-        self.lock().capabilities()
+        self.capabilities.clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, HardwareMonitor> {
@@ -1395,7 +1398,6 @@ impl SharedMonitor {
             if let Some(pub_snap) = self.read_latest().as_ref()
                 && pub_snap.captured_at.elapsed() < interval
             {
-                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
                 return pub_snap.latest.quick_summary();
             }
             if let Some((captured_at, summary)) = self
@@ -1405,7 +1407,6 @@ impl SharedMonitor {
                 .as_ref()
                 && captured_at.elapsed() < interval
             {
-                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
                 return summary.clone();
             }
         }
@@ -1414,7 +1415,6 @@ impl SharedMonitor {
             if let Some(pub_snap) = self.read_latest().as_ref()
                 && pub_snap.captured_at.elapsed() < interval
             {
-                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
                 return pub_snap.latest.quick_summary();
             }
             if let Some((captured_at, summary)) = self
@@ -1424,7 +1424,6 @@ impl SharedMonitor {
                 .as_ref()
                 && captured_at.elapsed() < interval
             {
-                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
                 return summary.clone();
             }
         }
@@ -1608,7 +1607,7 @@ pub(crate) fn collect_hardware_alerts(
                 category: HardwareCategory::Memory,
                 source_id: "memory.kernel.nonpaged".to_owned(),
                 message: format!(
-                    "Kernel Nonpaged Pool is critically high ({:.2} GiB) — possible kernel driver memory leak",
+                    "Kernel nonpaged / unreclaimable slab memory is critically high ({:.2} GiB) — possible kernel or driver memory leak",
                     nonpaged as f64 / GIB as f64
                 ),
             });
@@ -1619,7 +1618,7 @@ pub(crate) fn collect_hardware_alerts(
                 category: HardwareCategory::Memory,
                 source_id: "memory.kernel.nonpaged".to_owned(),
                 message: format!(
-                    "Kernel Nonpaged Pool is elevated ({:.2} GiB)",
+                    "Kernel nonpaged / unreclaimable slab memory is elevated ({:.2} GiB)",
                     nonpaged as f64 / GIB as f64
                 ),
             });

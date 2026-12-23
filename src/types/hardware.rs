@@ -7,7 +7,11 @@ use std::time::SystemTime;
 
 use super::sensor::{DataFreshness, HardwareCategory, ReadingStatus, SensorReading};
 
-/// Platform-specific stable identifier for a GPU or network adapter.
+/// Platform-reported identifier for a GPU or network adapter.
+///
+/// Stability and persistence depend on the variant: [`Self::WindowsLuid`] is stable for the current
+/// boot session, [`Self::PciBdf`] reflects PCI topology, and [`Self::InterfaceIndex`] /
+/// [`Self::LocalIndex`] may change across adapter re-enumeration or reboot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -27,6 +31,10 @@ pub enum AdapterId {
 
 impl AdapterId {
     /// Returns the raw packed `u64` value if this variant carries a numeric identifier.
+    ///
+    /// Note: raw numeric values are **not** unique across distinct variants (e.g.
+    /// `InterfaceIndex(1)` and `LocalIndex(1)` both return `Some(1)`). Prefer matching
+    /// on the enum variant when identity matters.
     #[must_use]
     pub fn as_raw_u64(&self) -> Option<u64> {
         match *self {
@@ -64,31 +72,12 @@ pub enum BusType {
     Raid,
     Virtual,
     FileBackedVirtual,
+    Spaces,
+    Ufs,
     Virtio,
     Ata,
     #[default]
     Unknown,
-}
-
-impl BusType {
-    #[allow(dead_code)]
-    pub(crate) fn from_label(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "nvme" => Self::Nvme,
-            "sata" => Self::Sata,
-            "sas" => Self::Sas,
-            "scsi" => Self::Scsi,
-            "usb" => Self::Usb,
-            "sd" => Self::Sd,
-            "mmc" => Self::Mmc,
-            "raid" => Self::Raid,
-            "virtual" => Self::Virtual,
-            "filebackedvirtual" | "file-backed virtual" => Self::FileBackedVirtual,
-            "virtio" => Self::Virtio,
-            "ata" | "atapi" => Self::Ata,
-            _ => Self::Unknown,
-        }
-    }
 }
 
 impl fmt::Display for BusType {
@@ -104,6 +93,8 @@ impl fmt::Display for BusType {
             Self::Raid => "RAID",
             Self::Virtual => "Virtual",
             Self::FileBackedVirtual => "FileBackedVirtual",
+            Self::Spaces => "Spaces",
+            Self::Ufs => "UFS",
             Self::Virtio => "VirtIO",
             Self::Ata => "ATA",
             Self::Unknown => "Unknown",
@@ -133,7 +124,7 @@ impl fmt::Display for DriveType {
             Self::Removable => "Removable",
             Self::Network => "Network",
             Self::CdRom => "CD-ROM",
-            Self::RamDisk => "RAMDisk",
+            Self::RamDisk => "RAM Disk",
             Self::Unknown => "Unknown",
         };
         f.write_str(label)
@@ -150,6 +141,8 @@ pub enum NetworkInterfaceType {
     Loopback,
     Tunnel,
     Bridge,
+    Bond,
+    Ppp,
     Virtual,
     Cellular,
     Bluetooth,
@@ -165,6 +158,8 @@ impl fmt::Display for NetworkInterfaceType {
             Self::Loopback => "Loopback",
             Self::Tunnel => "Tunnel",
             Self::Bridge => "Bridge",
+            Self::Bond => "Bond",
+            Self::Ppp => "PPP",
             Self::Virtual => "Virtual",
             Self::Cellular => "Cellular",
             Self::Bluetooth => "Bluetooth",
@@ -270,6 +265,10 @@ pub struct CpuInfo {
     pub logical_processors: u32,
     /// Physical processor packages (sockets).
     pub packages: u32,
+    /// True if OS topology queries (`physical_cores`, `logical_processors`, `packages`) succeeded.
+    ///
+    /// When `false`, core/package counts could not be queried and must not be treated as measured.
+    pub topology_available: bool,
     /// Aggregated cache hierarchy information.
     pub caches: Vec<CacheInfo>,
     /// Distinct core efficiency classes (useful on hybrid architectures such as P-core/E-core CPUs).
@@ -369,7 +368,7 @@ pub struct GpuAdapterInfo {
     pub vendor_id: Option<u32>,
     /// PCI device ID, if reported (`None` on non-PCI SoC/ARM adapters).
     pub device_id: Option<u32>,
-    /// Platform-specific stable adapter identifier.
+    /// Platform-reported adapter identifier; stability and persistence depend on the variant.
     pub id: AdapterId,
     /// True if the adapter is a software/virtual renderer.
     pub is_software: bool,
@@ -496,23 +495,42 @@ pub struct NvmeHealthInfo {
 
 impl NvmeHealthInfo {
     /// Constructs a validated [`NvmeHealthInfo`] log record.
-    #[must_use]
-    pub fn new(
+    ///
+    /// Returns [`crate::error::ChlError::InvalidConfig`] if spare percentages exceed `100` or
+    /// `temperature_celsius` is non-finite (`NaN`/`inf`).
+    pub fn try_new(
         critical_warning: u8,
         temperature_celsius: Option<f64>,
         available_spare_percent: u8,
         available_spare_threshold_percent: u8,
         percentage_used: u8,
         media_errors: u128,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, crate::error::ChlError> {
+        if available_spare_percent > 100 {
+            return Err(crate::error::ChlError::InvalidConfig(format!(
+                "available_spare_percent ({available_spare_percent}) exceeds 100"
+            )));
+        }
+        if available_spare_threshold_percent > 100 {
+            return Err(crate::error::ChlError::InvalidConfig(format!(
+                "available_spare_threshold_percent ({available_spare_threshold_percent}) exceeds 100"
+            )));
+        }
+        if let Some(temp) = temperature_celsius
+            && !temp.is_finite()
+        {
+            return Err(crate::error::ChlError::InvalidConfig(
+                "NVMe temperature_celsius must be finite".to_owned(),
+            ));
+        }
+        Ok(Self {
             critical_warning,
             temperature_celsius,
             available_spare_percent,
             available_spare_threshold_percent,
             percentage_used,
             media_errors,
-        }
+        })
     }
 }
 
@@ -742,7 +760,7 @@ pub struct SystemSnapshot {
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NetworkInterfaceInfo {
-    /// Platform-specific persistent interface identifier (Windows `NET_LUID`, Linux `ifindex`).
+    /// Platform-reported interface identifier; stability and persistence depend on the variant.
     pub id: AdapterId,
     /// Friendly OS interface alias (e.g., `"Ethernet"`, `"Wi-Fi"`).
     pub alias: String,
@@ -963,6 +981,68 @@ impl QuickSummary {
             || self.measured_power_watts.is_some()
     }
 
+    /// Formats available summary metrics in Prometheus text exposition format (`0.0.4`),
+    /// appending into `out` so callers can reuse an existing buffer.
+    ///
+    /// Unavailable (`None`) metrics are omitted cleanly instead of emitting fabricated zeros.
+    #[cfg(feature = "prometheus")]
+    pub fn to_prometheus_into(&self, out: &mut String) {
+        push_prom_opt(
+            out,
+            "chl_cpu_utilization_percent",
+            "Total CPU utilization percentage.",
+            self.cpu_usage_percent,
+        );
+        push_prom_opt(
+            out,
+            "chl_cpu_temperature_celsius",
+            "CPU package temperature in Celsius.",
+            self.cpu_temp_celsius,
+        );
+        push_prom_opt(
+            out,
+            "chl_cpu_power_watts",
+            "CPU package power draw in Watts.",
+            self.cpu_power_watts,
+        );
+        push_prom_opt(
+            out,
+            "chl_memory_utilization_percent",
+            "Physical RAM utilization percentage.",
+            self.memory_usage_percent,
+        );
+        push_prom_opt(
+            out,
+            "chl_memory_used_gib",
+            "Used physical RAM in GiB.",
+            self.memory_used_gib,
+        );
+        push_prom_opt(
+            out,
+            "chl_gpu_utilization_percent",
+            "Primary physical GPU utilization percentage.",
+            self.gpu_usage_percent,
+        );
+        push_prom_opt(
+            out,
+            "chl_gpu_temperature_celsius",
+            "Primary physical GPU temperature in Celsius.",
+            self.gpu_temp_celsius,
+        );
+        push_prom_opt(
+            out,
+            "chl_gpu_power_watts",
+            "Primary physical GPU power draw in Watts.",
+            self.gpu_power_watts,
+        );
+        push_prom_opt(
+            out,
+            "chl_measured_power_watts",
+            "Combined directly measured CPU + GPU power draw in Watts.",
+            self.measured_power_watts,
+        );
+    }
+
     /// Formats available summary metrics in Prometheus text exposition format (`0.0.4`).
     ///
     /// Unavailable (`None`) metrics are omitted cleanly instead of emitting fabricated zeros.
@@ -970,60 +1050,7 @@ impl QuickSummary {
     #[must_use]
     pub fn to_prometheus(&self) -> String {
         let mut out = String::with_capacity(512);
-        push_prom_opt(
-            &mut out,
-            "chl_cpu_utilization_percent",
-            "Total CPU utilization percentage.",
-            self.cpu_usage_percent,
-        );
-        push_prom_opt(
-            &mut out,
-            "chl_cpu_temperature_celsius",
-            "CPU package temperature in Celsius.",
-            self.cpu_temp_celsius,
-        );
-        push_prom_opt(
-            &mut out,
-            "chl_cpu_power_watts",
-            "CPU package power draw in Watts.",
-            self.cpu_power_watts,
-        );
-        push_prom_opt(
-            &mut out,
-            "chl_memory_utilization_percent",
-            "Physical RAM utilization percentage.",
-            self.memory_usage_percent,
-        );
-        push_prom_opt(
-            &mut out,
-            "chl_memory_used_gib",
-            "Used physical RAM in GiB.",
-            self.memory_used_gib,
-        );
-        push_prom_opt(
-            &mut out,
-            "chl_gpu_utilization_percent",
-            "Primary physical GPU utilization percentage.",
-            self.gpu_usage_percent,
-        );
-        push_prom_opt(
-            &mut out,
-            "chl_gpu_temperature_celsius",
-            "Primary physical GPU temperature in Celsius.",
-            self.gpu_temp_celsius,
-        );
-        push_prom_opt(
-            &mut out,
-            "chl_gpu_power_watts",
-            "Primary physical GPU power draw in Watts.",
-            self.gpu_power_watts,
-        );
-        push_prom_opt(
-            &mut out,
-            "chl_measured_power_watts",
-            "Combined directly measured CPU + GPU power draw in Watts.",
-            self.measured_power_watts,
-        );
+        self.to_prometheus_into(&mut out);
         out
     }
 }

@@ -634,7 +634,8 @@ impl GpuProvider for WindowsGpuProvider {
             {
                 let bytes = value.max(0.0) as u64;
                 if bytes > 0 {
-                    *by_key.entry((pid, luid)).or_insert(0) += bytes;
+                    let slot = by_key.entry((pid, luid)).or_insert(0);
+                    *slot = slot.saturating_add(bytes);
                 }
             }
         })
