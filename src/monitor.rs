@@ -8,7 +8,7 @@ use crate::config::{AlertThresholds, MonitorConfig, MonitorState};
 use crate::error::ChlError;
 use crate::metrics::MonitorMetrics;
 use crate::providers::ProviderSet;
-use crate::types::hardware::sum_opt_watts;
+use crate::types::hardware::{ALL_CATEGORIES_MASK, sum_opt_watts};
 use crate::types::{
     AlertEvidence, AlertSeverity, CpuSnapshot, DataFreshness, DataSource, GpuProcessMemory,
     GpuSnapshot, HardwareAlert, HardwareCategory, HardwareSnapshot, MemorySnapshot,
@@ -131,6 +131,11 @@ impl HardwareMonitor {
         providers: ProviderSet,
     ) -> Result<Self, ChlError> {
         config.alert_thresholds.validate()?;
+        if config.initial_state == MonitorState::Inactive {
+            return Err(ChlError::InvalidConfig(
+                "cannot initialize a custom-provider monitor in Inactive state".to_owned(),
+            ));
+        }
         Ok(Self::with_providers(config, providers))
     }
 
@@ -272,6 +277,15 @@ impl HardwareMonitor {
         self.network_cache = None;
         self.system_cache = None;
         self.thermal_cache = None;
+        if let Some(providers) = self.providers.as_mut() {
+            providers.cpu.clear_caches();
+            providers.memory.clear_caches();
+            providers.gpu.clear_caches();
+            providers.storage.clear_caches();
+            providers.network.clear_caches();
+            providers.system.clear_caches();
+            providers.thermal.clear_caches();
+        }
     }
 
     /// Clears internal snapshot caches and manually asks Windows to trim cold pages via
@@ -363,6 +377,7 @@ impl HardwareMonitor {
             thermal,
             alerts,
             sensors,
+            queried_mask: ALL_CATEGORIES_MASK,
         });
 
         if self
@@ -453,6 +468,14 @@ impl HardwareMonitor {
             Vec::new()
         };
 
+        let queried_mask = (u8::from(want_cpu))
+            | (u8::from(want_mem) << 1)
+            | (u8::from(want_gpu) << 2)
+            | (u8::from(want_storage) << 3)
+            | (u8::from(want_net) << 4)
+            | (u8::from(want_sys) << 5)
+            | (u8::from(want_therm) << 6);
+
         Ok(HardwareSnapshot {
             timestamp: SystemTime::now(),
             freshness: if any_cached {
@@ -469,6 +492,7 @@ impl HardwareMonitor {
             thermal,
             alerts,
             sensors,
+            queried_mask,
         })
     }
 
@@ -510,7 +534,7 @@ impl HardwareMonitor {
                         HardwareCategory::Cpu,
                         &err,
                     ));
-                    (empty, true, true, true)
+                    (empty, true, true, false)
                 }
                 PollOutcome::BreakerOpen(err) => {
                     let mut empty = CpuSnapshot::default();
@@ -559,7 +583,7 @@ impl HardwareMonitor {
                         HardwareCategory::Memory,
                         &err,
                     ));
-                    (empty, true, true, true)
+                    (empty, true, true, false)
                 }
                 PollOutcome::BreakerOpen(err) => {
                     let mut empty = MemorySnapshot::default();
@@ -612,7 +636,7 @@ impl HardwareMonitor {
                     },
                     true,
                     true,
-                    true,
+                    false,
                 ),
                 PollOutcome::BreakerOpen(err) => (
                     GpuSnapshot {
@@ -672,7 +696,7 @@ impl HardwareMonitor {
                     },
                     true,
                     true,
-                    true,
+                    false,
                 ),
                 PollOutcome::BreakerOpen(err) => (
                     StorageSnapshot {
@@ -734,7 +758,7 @@ impl HardwareMonitor {
                     },
                     true,
                     true,
-                    true,
+                    false,
                 ),
                 PollOutcome::BreakerOpen(err) => (
                     NetworkSnapshot {
@@ -791,7 +815,7 @@ impl HardwareMonitor {
                     HardwareCategory::System,
                     &err,
                 ));
-                (empty, true, true, true)
+                (empty, true, true, false)
             }
             PollOutcome::BreakerOpen(err) => {
                 let mut empty = SystemSnapshot::default();
@@ -845,7 +869,7 @@ impl HardwareMonitor {
                     },
                     true,
                     true,
-                    true,
+                    false,
                 ),
                 PollOutcome::BreakerOpen(err) => (
                     ThermalSnapshot {
@@ -1029,6 +1053,7 @@ impl PublishedSnapshot {
 pub struct SharedMonitor {
     inner: Mutex<HardwareMonitor>,
     latest_snapshot: RwLock<Option<PublishedSnapshot>>,
+    latest_summary: RwLock<Option<(Instant, QuickSummary)>>,
     min_refresh_interval: Option<Duration>,
     fast_path_hits: AtomicU64,
 }
@@ -1039,6 +1064,7 @@ impl SharedMonitor {
         Self {
             inner: Mutex::new(monitor),
             latest_snapshot: RwLock::new(None),
+            latest_summary: RwLock::new(None),
             min_refresh_interval,
             fast_path_hits: AtomicU64::new(0),
         }
@@ -1120,12 +1146,14 @@ impl SharedMonitor {
     /// always returning [`DataFreshness::Cached`].
     pub fn read_all(&self) -> Result<Arc<HardwareSnapshot>, ChlError> {
         let active_interval = self.min_refresh_interval.filter(|i| !i.is_zero());
-        if let Some(interval) = active_interval
-            && let Some(pub_snap) = self.read_latest().as_ref()
-            && pub_snap.captured_at.elapsed() < interval
-        {
-            self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(pub_snap.cached_arc());
+        if let Some(interval) = active_interval {
+            let latest = self.read_latest();
+            if let Some(pub_snap) = latest.as_ref()
+                && pub_snap.captured_at.elapsed() < interval
+            {
+                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(pub_snap.cached_arc());
+            }
         }
 
         // Strict lock order: always acquire `inner` before `latest_snapshot` so concurrent
@@ -1136,12 +1164,15 @@ impl SharedMonitor {
         // Double-checked locking: coalesce burst waiters onto the snapshot just published by
         // the winning thread without entering `read_all_shared()`, cloning twice, taking
         // `write_latest()`, or degrading `latest_snapshot().freshness` from Fresh to Cached.
-        if let Some(interval) = active_interval
-            && let Some(pub_snap) = self.read_latest().as_ref()
-            && pub_snap.captured_at.elapsed() < interval
-        {
-            self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(pub_snap.cached_arc());
+        if let Some(interval) = active_interval {
+            let latest = self.read_latest();
+            if let Some(pub_snap) = latest.as_ref()
+                && pub_snap.captured_at.elapsed() < interval
+            {
+                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
+                drop(inner);
+                return Ok(pub_snap.cached_arc());
+            }
         }
 
         let misses_before = inner.metrics().read_all.cache_misses;
@@ -1238,6 +1269,10 @@ impl SharedMonitor {
         let mut inner = self.lock();
         inner.clear_caches();
         let old = self.write_latest().take();
+        *self
+            .latest_summary
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         drop(inner);
         drop(old);
     }
@@ -1254,6 +1289,10 @@ impl SharedMonitor {
         let mut inner = self.lock();
         inner.trim_memory();
         let old = self.write_latest().take();
+        *self
+            .latest_summary
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         drop(inner);
         drop(old);
     }
@@ -1269,6 +1308,10 @@ impl SharedMonitor {
         let mut inner = self.lock();
         let res = inner.set_state(state);
         let old = if res.is_ok() && matches!(state, MonitorState::Inactive) {
+            *self
+                .latest_summary
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = None;
             self.write_latest().take()
         } else {
             None
@@ -1341,13 +1384,48 @@ impl SharedMonitor {
     /// summary non-blocking from `latest_snapshot` without acquiring the polling `Mutex`.
     #[must_use]
     pub fn quick_summary(&self) -> QuickSummary {
-        if let Some(interval) = self.min_refresh_interval.filter(|i| !i.is_zero())
-            && let Some(pub_snap) = self.read_latest().as_ref()
-            && pub_snap.captured_at.elapsed() < interval
-        {
-            return pub_snap.latest.quick_summary();
+        let active_interval = self.min_refresh_interval.filter(|i| !i.is_zero());
+        if let Some(interval) = active_interval {
+            if let Some(pub_snap) = self.read_latest().as_ref()
+                && pub_snap.captured_at.elapsed() < interval
+            {
+                return pub_snap.latest.quick_summary();
+            }
+            if let Some((captured_at, summary)) = self
+                .latest_summary
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                && captured_at.elapsed() < interval
+            {
+                return summary.clone();
+            }
         }
-        self.lock().quick_summary()
+        let mut inner = self.lock();
+        if let Some(interval) = active_interval {
+            if let Some(pub_snap) = self.read_latest().as_ref()
+                && pub_snap.captured_at.elapsed() < interval
+            {
+                return pub_snap.latest.quick_summary();
+            }
+            if let Some((captured_at, summary)) = self
+                .latest_summary
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                && captured_at.elapsed() < interval
+            {
+                return summary.clone();
+            }
+        }
+        let summary = inner.quick_summary();
+        if active_interval.is_some() && summary.has_any_value() {
+            *self
+                .latest_summary
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), summary.clone()));
+        }
+        summary
     }
 }
 

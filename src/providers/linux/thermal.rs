@@ -48,7 +48,21 @@ impl ThermalProvider for LinuxThermalProvider {
                     .unwrap_or("hwmon")
                     .to_owned();
                 let chip_name = read_trimmed(&dir.join("name")).unwrap_or_else(|| chip.clone());
-                for idx in 1..=16u32 {
+                let mut temp_indices: Vec<u32> = fs::read_dir(&dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name();
+                        let s = name.to_str()?;
+                        s.strip_prefix("temp")?
+                            .strip_suffix("_input")?
+                            .parse::<u32>()
+                            .ok()
+                    })
+                    .collect();
+                temp_indices.sort_unstable();
+                for idx in temp_indices {
                     let input_path = dir.join(format!("temp{idx}_input"));
                     let Some(raw) = read_trimmed(&input_path) else {
                         continue;

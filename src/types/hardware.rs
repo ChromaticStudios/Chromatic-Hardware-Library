@@ -601,7 +601,7 @@ pub struct ThermalSnapshot {
 }
 
 /// Complete snapshot across all hardware monitoring categories.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HardwareSnapshot {
@@ -627,6 +627,28 @@ pub struct HardwareSnapshot {
     pub alerts: Vec<HardwareAlert>,
     /// Flattened list of all sensor readings across every category.
     pub sensors: Vec<SensorReading>,
+    /// Bitmask of categories actually queried (`cpu=1<<0 .. thermal=1<<6`; `0` = unspecified).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    #[cfg_attr(not(feature = "prometheus"), allow(dead_code))]
+    pub(crate) queried_mask: u8,
+}
+
+pub(crate) const ALL_CATEGORIES_MASK: u8 = 0x7F;
+
+impl PartialEq for HardwareSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.timestamp == other.timestamp
+            && self.freshness == other.freshness
+            && self.cpu == other.cpu
+            && self.memory == other.memory
+            && self.gpu == other.gpu
+            && self.storage == other.storage
+            && self.network == other.network
+            && self.system == other.system
+            && self.thermal == other.thermal
+            && self.alerts == other.alerts
+            && self.sensors == other.sensors
+    }
 }
 
 impl Default for HardwareSnapshot {
@@ -643,6 +665,7 @@ impl Default for HardwareSnapshot {
             thermal: ThermalSnapshot::default(),
             alerts: Vec::new(),
             sensors: Vec::new(),
+            queried_mask: 0,
         }
     }
 }
@@ -674,6 +697,18 @@ pub struct QuickSummary {
 }
 
 impl QuickSummary {
+    pub(crate) fn has_any_value(&self) -> bool {
+        self.cpu_usage_percent.is_some()
+            || self.cpu_temp_celsius.is_some()
+            || self.cpu_power_watts.is_some()
+            || self.memory_usage_percent.is_some()
+            || self.memory_used_gib.is_some()
+            || self.gpu_usage_percent.is_some()
+            || self.gpu_temp_celsius.is_some()
+            || self.gpu_power_watts.is_some()
+            || self.measured_power_watts.is_some()
+    }
+
     /// Formats available summary metrics in Prometheus text exposition format (`0.0.4`).
     ///
     /// Unavailable (`None`) metrics are omitted cleanly instead of emitting fabricated zeros.
@@ -960,24 +995,62 @@ impl HardwareSnapshot {
             "# HELP chl_alerts_active Number of active hardware diagnostic alerts.\n# TYPE chl_alerts_active gauge\nchl_alerts_active {}",
             self.alerts.len()
         );
-        let _ = writeln!(
-            out,
-            "# HELP chl_provider_ok Per-category provider health status (1 = ok, 0 = failed).\n# TYPE chl_provider_ok gauge"
-        );
-        for (cat, ok) in [
-            ("cpu", self.cpu.is_ok()),
-            ("memory", self.memory.is_ok()),
-            ("gpu", self.gpu.is_ok()),
-            ("storage", self.storage.is_ok()),
-            ("network", self.network.is_ok()),
-            ("system", self.system.is_ok()),
-            ("thermal", self.thermal.is_ok()),
-        ] {
-            let _ = writeln!(
-                out,
-                "chl_provider_ok{{category=\"{cat}\"}} {}",
-                u8::from(ok)
-            );
+        let mask = self.queried_mask;
+        let categories = [
+            (0u8, "cpu", self.cpu.is_ok(), !self.cpu.sensors.is_empty()),
+            (
+                1u8,
+                "memory",
+                self.memory.is_ok(),
+                !self.memory.sensors.is_empty(),
+            ),
+            (2u8, "gpu", self.gpu.is_ok(), !self.gpu.sensors.is_empty()),
+            (
+                3u8,
+                "storage",
+                self.storage.is_ok(),
+                !self.storage.sensors.is_empty(),
+            ),
+            (
+                4u8,
+                "network",
+                self.network.is_ok(),
+                !self.network.sensors.is_empty(),
+            ),
+            (
+                5u8,
+                "system",
+                self.system.is_ok(),
+                !self.system.sensors.is_empty(),
+            ),
+            (
+                6u8,
+                "thermal",
+                self.thermal.is_ok(),
+                !self.thermal.sensors.is_empty(),
+            ),
+        ];
+        let mut header_written = false;
+        for (bit, cat, ok, has_sensors) in categories {
+            let include = if mask != 0 {
+                (mask & (1 << bit)) != 0
+            } else {
+                has_sensors
+            };
+            if include {
+                if !header_written {
+                    let _ = writeln!(
+                        out,
+                        "# HELP chl_provider_ok Per-category provider health status (1 = ok, 0 = failed).\n# TYPE chl_provider_ok gauge"
+                    );
+                    header_written = true;
+                }
+                let _ = writeln!(
+                    out,
+                    "chl_provider_ok{{category=\"{cat}\"}} {}",
+                    u8::from(ok)
+                );
+            }
         }
 
         push_prom_opt(

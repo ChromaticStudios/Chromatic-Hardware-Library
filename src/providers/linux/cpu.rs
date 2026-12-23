@@ -3,7 +3,9 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const MIN_RATE_SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
 
 use crate::error::ChlError;
 use crate::providers::CpuProvider;
@@ -38,6 +40,9 @@ pub struct LinuxCpuProvider {
     info: CpuInfo,
     prev_total: Option<CpuTimes>,
     prev_cores: Vec<(usize, CpuTimes)>,
+    last_stat_at: Option<Instant>,
+    last_total_util: Option<f64>,
+    last_per_core_util: Vec<Option<f64>>,
     cpuinfo_fallback_mhz: Vec<u32>,
     rapl_domains: Vec<RaplDomainState>,
 }
@@ -73,6 +78,9 @@ impl LinuxCpuProvider {
                 caches: Vec::new(),
                 efficiency_classes: Vec::new(),
             },
+            last_stat_at: prev_total.map(|_| Instant::now()),
+            last_total_util: None,
+            last_per_core_util: Vec::new(),
             prev_total,
             prev_cores,
             cpuinfo_fallback_mhz: parsed.per_core_mhz,
@@ -89,37 +97,56 @@ impl Default for LinuxCpuProvider {
 
 impl CpuProvider for LinuxCpuProvider {
     fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
-        let (curr_total, curr_cores) = fs::read_to_string("/proc/stat")
-            .map(|s| parse_proc_stat(&s))
-            .unwrap_or((None, Vec::new()));
+        let now = Instant::now();
+        let reuse_util = self
+            .last_stat_at
+            .is_some_and(|t| now.duration_since(t) < MIN_RATE_SAMPLE_INTERVAL);
 
-        let total_utilization_percent = match (self.prev_total, curr_total) {
-            (Some(prev), Some(curr)) => compute_cpu_utilization(prev, curr),
-            _ => None,
-        };
-        if curr_total.is_some() {
-            self.prev_total = curr_total;
-        }
+        let (total_utilization_percent, per_core_utilization_percent, core_count) = if reuse_util {
+            let core_count = (self.info.logical_processors as usize)
+                .clamp(1, 4096)
+                .max(self.last_per_core_util.len());
+            let mut per_core = self.last_per_core_util.clone();
+            per_core.resize(core_count, None);
+            (self.last_total_util, per_core, core_count)
+        } else {
+            let (curr_total, curr_cores) = fs::read_to_string("/proc/stat")
+                .map(|s| parse_proc_stat(&s))
+                .unwrap_or((None, Vec::new()));
 
-        let max_seen_id = curr_cores
-            .iter()
-            .map(|(id, _)| id.saturating_add(1).min(4096))
-            .max()
-            .unwrap_or(0);
-        let core_count = (self.info.logical_processors as usize)
-            .clamp(1, 4096)
-            .max(max_seen_id);
-        let mut per_core_utilization_percent = vec![None; core_count];
-        for &(cpu_id, curr) in &curr_cores {
-            if cpu_id < core_count
-                && let Some(&(_, prev)) = self.prev_cores.iter().find(|&&(id, _)| id == cpu_id)
-            {
-                per_core_utilization_percent[cpu_id] = compute_cpu_utilization(prev, curr);
+            let total_util = match (self.prev_total, curr_total) {
+                (Some(prev), Some(curr)) => compute_cpu_utilization(prev, curr),
+                _ => None,
+            };
+            if curr_total.is_some() {
+                self.prev_total = curr_total;
+                self.last_stat_at = Some(now);
             }
-        }
-        if !curr_cores.is_empty() {
-            self.prev_cores = curr_cores;
-        }
+
+            let max_seen_id = curr_cores
+                .iter()
+                .map(|(id, _)| id.saturating_add(1).min(4096))
+                .max()
+                .unwrap_or(0);
+            let core_count = (self.info.logical_processors as usize)
+                .clamp(1, 4096)
+                .max(max_seen_id);
+            let mut per_core = vec![None; core_count];
+            for &(cpu_id, curr) in &curr_cores {
+                if cpu_id < core_count
+                    && let Some(&(_, prev)) = self.prev_cores.iter().find(|&&(id, _)| id == cpu_id)
+                {
+                    per_core[cpu_id] = compute_cpu_utilization(prev, curr);
+                }
+            }
+            if !curr_cores.is_empty() {
+                self.prev_cores = curr_cores;
+            }
+            let total_util = total_util.or(self.last_total_util);
+            self.last_total_util = total_util;
+            self.last_per_core_util.clone_from(&per_core);
+            (total_util, per_core, core_count)
+        };
 
         let (current_frequency_mhz, max_frequency_mhz, per_core_frequency_mhz) =
             read_linux_frequencies(core_count, &self.cpuinfo_fallback_mhz);

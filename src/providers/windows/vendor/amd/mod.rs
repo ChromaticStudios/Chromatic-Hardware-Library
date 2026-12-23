@@ -25,4 +25,10 @@ impl VendorGpuBackend for AmdVendorProvider {
             Err(status) => Err(status.clone()),
         }
     }
+
+    fn refresh(&mut self) {
+        if let Ok(session) = self.adl.as_mut() {
+            session.invalidate_adapter_cache();
+        }
+    }
 }

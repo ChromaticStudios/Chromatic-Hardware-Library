@@ -945,7 +945,17 @@ fn linux_providers_graceful_fallback_without_proc_sys() {
     assert!(providers.cpu.read().is_ok());
     assert!(providers.gpu.read().is_ok());
     assert!(providers.storage.read().is_ok());
-    assert!(providers.network.read().is_ok());
+    if std::path::Path::new("/proc/net/dev").exists() {
+        assert!(providers.network.read().is_ok());
+    } else {
+        assert!(matches!(
+            providers.network.read(),
+            Err(ChlError::ProviderFailed {
+                provider: "network",
+                ..
+            })
+        ));
+    }
     assert!(providers.system.read(false).is_ok());
     assert!(providers.thermal.read().is_ok());
 }
@@ -2783,4 +2793,102 @@ fn linux_dual_battery_and_missing_uptime_never_fabricates_zero() {
     assert_eq!(read_uptime_from(&uptime_file), Some(12345));
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn unescape_proc_mount_path_decodes_octal_escapes() {
+    use crate::providers::linux::storage::unescape_proc_mount_path;
+
+    assert_eq!(
+        unescape_proc_mount_path("/mnt/my\\040drive"),
+        "/mnt/my drive"
+    );
+    assert_eq!(unescape_proc_mount_path("/mnt/a\\011b"), "/mnt/a\tb");
+    assert_eq!(unescape_proc_mount_path("/mnt/a\\134b"), "/mnt/a\\b");
+    assert_eq!(unescape_proc_mount_path("/"), "/");
+    assert_eq!(unescape_proc_mount_path("/home/user"), "/home/user");
+}
+
+#[cfg(windows)]
+#[test]
+fn ambiguous_identical_physical_gpus_do_not_cross_assign_vendor_telemetry() {
+    use crate::providers::windows::vendor::{VendorGpuTelemetry, match_vendor_telemetry_batch};
+
+    let mut entry = VendorGpuTelemetry::empty(
+        0x1002,
+        Some(0x67DF),
+        "RX 570".to_owned(),
+        DataSource::AmdAdl,
+    );
+    entry.temperature_celsius = Some(62.0);
+    entry.temperature_status = ReadingStatus::Ok;
+    let mut entries = vec![entry];
+
+    // Two identical physical GPUs sharing (0x1002, 0x67DF) must NOT receive ambiguous telemetry.
+    let adapters = [
+        (0x1002, 0x67DF, "Radeon RX 570", false, true),
+        (0x1002, 0x67DF, "Radeon RX 570", false, true),
+    ];
+    let matched = match_vendor_telemetry_batch(&adapters, &mut entries);
+    assert!(matched[0].is_none());
+    assert!(matched[1].is_none());
+    assert_eq!(entries.len(), 1);
+
+    // One physical GPU (has_pdh=true) + one non-software virtual display clone (has_pdh=false)
+    // sharing the same (vendor_id, device_id): physical GPU MUST match and clone stays None.
+    let mut clone_entries = entries.clone();
+    let phys_plus_clone = [
+        (0x1002, 0x67DF, "Radeon RX 570", false, true),
+        (0x1002, 0x67DF, "Virtual Display Clone", false, false),
+    ];
+    let matched_clone = match_vendor_telemetry_batch(&phys_plus_clone, &mut clone_entries);
+    assert_eq!(
+        matched_clone[0]
+            .as_ref()
+            .and_then(|v| v.temperature_celsius),
+        Some(62.0)
+    );
+    assert!(matched_clone[1].is_none());
+
+    // Two non-PDH non-software duplicates sharing (vendor_id, device_id) stay blocked.
+    let mut dup_no_pdh_entries = entries.clone();
+    let dup_no_pdh = [
+        (0x1002, 0x67DF, "Radeon RX 570", false, false),
+        (0x1002, 0x67DF, "Radeon RX 570", false, false),
+    ];
+    let matched_dup_no_pdh = match_vendor_telemetry_batch(&dup_no_pdh, &mut dup_no_pdh_entries);
+    assert!(matched_dup_no_pdh[0].is_none());
+    assert!(matched_dup_no_pdh[1].is_none());
+
+    // One physical GPU + one software clone: physical GPU gets the telemetry.
+    let single = [
+        (0x1002, 0x67DF, "Radeon RX 570", false, true),
+        (0x1002, 0x67DF, "Virtual Adapter", true, false),
+    ];
+    let matched_single = match_vendor_telemetry_batch(&single, &mut entries);
+    assert_eq!(
+        matched_single[0]
+            .as_ref()
+            .and_then(|v| v.temperature_celsius),
+        Some(62.0)
+    );
+    assert!(matched_single[1].is_none());
+}
+
+#[test]
+fn hardware_snapshot_partial_eq_ignores_queried_mask() {
+    use crate::HardwareSnapshot;
+
+    let mut a = HardwareSnapshot {
+        freshness: DataFreshness::Fresh,
+        queried_mask: crate::types::hardware::ALL_CATEGORIES_MASK,
+        ..HardwareSnapshot::default()
+    };
+    let mut b = a.clone();
+    // Simulate `serde` round-trip resetting `#[serde(skip)] queried_mask` to 0.
+    b.queried_mask = 0;
+    assert_eq!(a, b);
+
+    a.freshness = DataFreshness::Cached;
+    assert_ne!(a, b);
 }

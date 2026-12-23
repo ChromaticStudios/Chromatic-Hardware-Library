@@ -16,12 +16,18 @@ pub(crate) mod linux;
 pub trait CpuProvider: Send {
     /// Captures a CPU telemetry snapshot.
     fn read(&mut self) -> Result<CpuSnapshot, ChlError>;
+
+    /// Clears internal provider caches without dropping OS handles.
+    fn clear_caches(&mut self) {}
 }
 
 /// Provider for physical and virtual memory metrics.
 pub trait MemoryProvider: Send {
     /// Captures a memory telemetry snapshot.
     fn read(&mut self) -> Result<MemorySnapshot, ChlError>;
+
+    /// Clears internal provider caches without dropping OS handles.
+    fn clear_caches(&mut self) {}
 }
 
 /// Provider for GPU adapter identification, memory, and engine utilization.
@@ -33,18 +39,27 @@ pub trait GpuProvider: Send {
     fn read_gpu_processes(&mut self) -> Vec<GpuProcessMemory> {
         Vec::new()
     }
+
+    /// Clears internal provider caches and refreshes adapter state.
+    fn clear_caches(&mut self) {}
 }
 
 /// Provider for physical disks, logical volumes, and SMART health probes.
 pub trait StorageProvider: Send {
     /// Captures a storage telemetry snapshot.
     fn read(&mut self) -> Result<StorageSnapshot, ChlError>;
+
+    /// Clears internal provider caches (topology, health, volume metadata).
+    fn clear_caches(&mut self) {}
 }
 
 /// Provider for network interface statistics and throughput rates.
 pub trait NetworkProvider: Send {
     /// Captures a network telemetry snapshot.
     fn read(&mut self) -> Result<NetworkSnapshot, ChlError>;
+
+    /// Clears internal provider caches (topology and interface metadata).
+    fn clear_caches(&mut self) {}
 }
 
 /// Provider for OS metadata, firmware identity, uptime, and process listings.
@@ -54,12 +69,18 @@ pub trait SystemProvider: Send {
 
     /// Enumerates active OS processes on demand.
     fn read_processes(&mut self) -> Result<Vec<ProcessInfo>, ChlError>;
+
+    /// Clears internal provider caches.
+    fn clear_caches(&mut self) {}
 }
 
 /// Provider for user-mode thermal sensors (e.g., ACPI thermal zones).
 pub trait ThermalProvider: Send {
     /// Captures a thermal telemetry snapshot.
     fn read(&mut self) -> Result<ThermalSnapshot, ChlError>;
+
+    /// Clears internal provider caches.
+    fn clear_caches(&mut self) {}
 }
 
 /// Collection of hardware providers backing a [`crate::HardwareMonitor`].

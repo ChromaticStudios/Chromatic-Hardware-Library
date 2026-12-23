@@ -15,10 +15,14 @@ use crate::types::{
     SensorValue,
 };
 
+const MIN_RATE_SAMPLE_SECS: f64 = 0.05;
+
 #[derive(Debug, Clone, Copy)]
 struct PrevNetBytes {
     rx_bytes: u64,
     tx_bytes: u64,
+    last_dl: Option<u64>,
+    last_ul: Option<u64>,
     at: Instant,
     seq: u64,
 }
@@ -47,7 +51,11 @@ impl NetworkProvider for LinuxNetworkProvider {
             return Ok(NetworkSnapshot::default());
         }
 
-        let content = fs::read_to_string("/proc/net/dev").unwrap_or_default();
+        let content =
+            fs::read_to_string("/proc/net/dev").map_err(|e| ChlError::ProviderFailed {
+                provider: "network",
+                message: format!("failed to read /proc/net/dev: {e}"),
+            })?;
         let entries = parse_proc_net_dev(&content);
         let now = Instant::now();
         self.poll_seq = self.poll_seq.wrapping_add(1);
@@ -55,9 +63,13 @@ impl NetworkProvider for LinuxNetworkProvider {
 
         let mut interfaces = Vec::with_capacity(entries.len());
         let mut sensors = Vec::new();
-        let mut total_rx_bps: u64 = 0;
-        let mut total_tx_bps: u64 = 0;
-        let mut any_delta = false;
+        let mut phys_rx_bps: u64 = 0;
+        let mut phys_tx_bps: u64 = 0;
+        let mut phys_any_delta = false;
+        let mut any_physical_up = false;
+        let mut all_rx_bps: u64 = 0;
+        let mut all_tx_bps: u64 = 0;
+        let mut all_any_delta = false;
 
         for e in entries {
             if e.name == "lo" {
@@ -79,24 +91,45 @@ impl NetworkProvider for LinuxNetworkProvider {
             let interface_type = if is_wifi { "Wi-Fi" } else { "Ethernet" }.to_owned();
 
             let (dl_bps, ul_bps) = if is_up {
+                if is_physical {
+                    any_physical_up = true;
+                }
                 if let Some(prev) = self.prev.get_mut(&e.name) {
                     let elapsed = now.duration_since(prev.at).as_secs_f64();
-                    let dl = compute_rate_delta(prev.rx_bytes, e.rx_bytes, elapsed);
-                    let ul = compute_rate_delta(prev.tx_bytes, e.tx_bytes, elapsed);
-                    if dl.is_some() || ul.is_some() {
-                        any_delta = true;
+                    if elapsed < MIN_RATE_SAMPLE_SECS {
+                        prev.seq = seq;
+                        if prev.last_dl.is_some() || prev.last_ul.is_some() {
+                            all_any_delta = true;
+                            if is_physical {
+                                phys_any_delta = true;
+                            }
+                        }
+                        (prev.last_dl, prev.last_ul)
+                    } else {
+                        let dl = compute_rate_delta(prev.rx_bytes, e.rx_bytes, elapsed);
+                        let ul = compute_rate_delta(prev.tx_bytes, e.tx_bytes, elapsed);
+                        if dl.is_some() || ul.is_some() {
+                            all_any_delta = true;
+                            if is_physical {
+                                phys_any_delta = true;
+                            }
+                        }
+                        prev.rx_bytes = e.rx_bytes;
+                        prev.tx_bytes = e.tx_bytes;
+                        prev.last_dl = dl;
+                        prev.last_ul = ul;
+                        prev.at = now;
+                        prev.seq = seq;
+                        (dl, ul)
                     }
-                    prev.rx_bytes = e.rx_bytes;
-                    prev.tx_bytes = e.tx_bytes;
-                    prev.at = now;
-                    prev.seq = seq;
-                    (dl, ul)
                 } else {
                     self.prev.insert(
                         e.name.clone(),
                         PrevNetBytes {
                             rx_bytes: e.rx_bytes,
                             tx_bytes: e.tx_bytes,
+                            last_dl: None,
+                            last_ul: None,
                             at: now,
                             seq,
                         },
@@ -110,7 +143,10 @@ impl NetworkProvider for LinuxNetworkProvider {
 
             if is_up {
                 if let Some(dl) = dl_bps {
-                    total_rx_bps = total_rx_bps.saturating_add(dl);
+                    all_rx_bps = all_rx_bps.saturating_add(dl);
+                    if is_physical {
+                        phys_rx_bps = phys_rx_bps.saturating_add(dl);
+                    }
                     sensors.push(SensorReading::ok(
                         net_sensors::iface_download_bps_id(luid),
                         format!("Network {} Download", e.name),
@@ -121,7 +157,10 @@ impl NetworkProvider for LinuxNetworkProvider {
                     ));
                 }
                 if let Some(ul) = ul_bps {
-                    total_tx_bps = total_tx_bps.saturating_add(ul);
+                    all_tx_bps = all_tx_bps.saturating_add(ul);
+                    if is_physical {
+                        phys_tx_bps = phys_tx_bps.saturating_add(ul);
+                    }
                     sensors.push(SensorReading::ok(
                         net_sensors::iface_upload_bps_id(luid),
                         format!("Network {} Upload", e.name),
@@ -165,6 +204,11 @@ impl NetworkProvider for LinuxNetworkProvider {
 
         self.prev.retain(|_, entry| entry.seq == seq);
 
+        let (total_rx_bps, total_tx_bps, any_delta) = if any_physical_up {
+            (phys_rx_bps, phys_tx_bps, phys_any_delta)
+        } else {
+            (all_rx_bps, all_tx_bps, all_any_delta)
+        };
         let (total_download_bytes_per_sec, total_upload_bytes_per_sec) = if any_delta {
             sensors.push(SensorReading::ok(
                 net_sensors::ID_TOTAL_DOWNLOAD_BPS,

@@ -7,10 +7,11 @@ use std::thread;
 use std::time::Duration;
 
 use chromatic_hardware::{
-    ChlError, CpuProvider, CpuSnapshot, DataFreshness, GpuProvider, GpuSnapshot, HardwareSnapshot,
-    MemoryProvider, MemorySnapshot, MonitorConfig, MonitorState, NetworkProvider, NetworkSnapshot,
-    ProcessInfo, ProviderSet, QuickSummary, SensorReading, SharedMonitor, StorageProvider,
-    StorageSnapshot, SystemProvider, SystemSnapshot, ThermalProvider, ThermalSnapshot,
+    ChlError, CpuProvider, CpuSnapshot, DataFreshness, GpuProvider, GpuSnapshot, HardwareMonitor,
+    HardwareSnapshot, MemoryProvider, MemorySnapshot, MonitorConfig, MonitorState, NetworkProvider,
+    NetworkSnapshot, ProcessInfo, ProviderSet, QuickSummary, SensorReading, SharedMonitor,
+    StorageProvider, StorageSnapshot, SystemProvider, SystemSnapshot, ThermalProvider,
+    ThermalSnapshot,
 };
 
 struct DefaultCpuProvider {
@@ -332,4 +333,174 @@ fn shared_monitor_open_breaker_keeps_fresh_categories_updating() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let latest = monitor.latest_snapshot().expect("latest_snapshot");
     assert!(Arc::ptr_eq(&latest, &snap2));
+}
+
+#[cfg(feature = "prometheus")]
+#[test]
+fn read_selected_to_prometheus_omits_unqueried_providers() {
+    let monitor =
+        SharedMonitor::with_providers(MonitorConfig::default(), provider_set(None, Duration::ZERO));
+    let snap = monitor
+        .read_selected(&[chromatic_hardware::HardwareCategory::Cpu])
+        .expect("read_selected cpu");
+    let prom = snap.to_prometheus();
+    assert!(prom.contains("chl_provider_ok{category=\"cpu\"} 1"));
+    assert!(!prom.contains("category=\"memory\""));
+    assert!(!prom.contains("category=\"gpu\""));
+    assert!(!prom.contains("category=\"storage\""));
+    assert!(!prom.contains("category=\"network\""));
+    assert!(!prom.contains("category=\"system\""));
+    assert!(!prom.contains("category=\"thermal\""));
+}
+
+#[test]
+fn shared_monitor_quick_summary_caches_within_interval_without_read_all() {
+    struct ValidCpuProvider {
+        calls: Arc<AtomicUsize>,
+    }
+    impl CpuProvider for ValidCpuProvider {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut snap = CpuSnapshot::default();
+            snap.total_utilization_percent = Some(42.0);
+            Ok(snap)
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let config = MonitorConfig::default()
+        .with_category_cache_ttl(None)
+        .with_min_refresh_interval(Some(Duration::from_secs(60)));
+    let monitor = SharedMonitor::with_providers(
+        config,
+        ProviderSet::new(
+            Box::new(ValidCpuProvider {
+                calls: Arc::clone(&calls),
+            }),
+            Box::new(DefaultMemoryProvider),
+            Box::new(DefaultGpuProvider),
+            Box::new(DefaultStorageProvider),
+            Box::new(DefaultNetworkProvider),
+            Box::new(DefaultSystemProvider),
+            Box::new(DefaultThermalProvider),
+        ),
+    );
+
+    let s1 = monitor.quick_summary();
+    assert_eq!(s1.cpu_usage_percent, Some(42.0));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let s2 = monitor.quick_summary();
+    assert_eq!(s2.cpu_usage_percent, Some(42.0));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    monitor.clear_caches();
+    let _ = monitor.quick_summary();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn try_with_providers_rejects_inactive_initial_state() {
+    let config = MonitorConfig::default().with_initial_state(MonitorState::Inactive);
+    let res = HardwareMonitor::try_with_providers(config, provider_set(None, Duration::ZERO));
+    assert!(matches!(res, Err(ChlError::InvalidConfig(_))));
+}
+
+#[test]
+fn failed_provider_snapshot_is_not_pinned_in_category_cache() {
+    struct FailOnceThenOkCpu {
+        calls: Arc<AtomicUsize>,
+    }
+    impl CpuProvider for FailOnceThenOkCpu {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                Err(ChlError::ProviderFailed {
+                    provider: "cpu",
+                    message: "transient error".to_owned(),
+                })
+            } else {
+                Ok(CpuSnapshot::default())
+            }
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let config = MonitorConfig::default()
+        .with_category_cache_ttl(Some(Duration::from_secs(60)))
+        .with_provider_failure_backoff(None);
+    let mut monitor = HardwareMonitor::with_providers(
+        config,
+        ProviderSet::new(
+            Box::new(FailOnceThenOkCpu {
+                calls: Arc::clone(&calls),
+            }),
+            Box::new(DefaultMemoryProvider),
+            Box::new(DefaultGpuProvider),
+            Box::new(DefaultStorageProvider),
+            Box::new(DefaultNetworkProvider),
+            Box::new(DefaultSystemProvider),
+            Box::new(DefaultThermalProvider),
+        ),
+    );
+
+    assert!(!monitor.cpu().is_ok());
+    assert!(monitor.cpu().is_ok());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn clear_caches_propagates_to_providers() {
+    struct TrackingCpuProvider {
+        clears: Arc<AtomicUsize>,
+    }
+    impl CpuProvider for TrackingCpuProvider {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            Ok(CpuSnapshot::default())
+        }
+        fn clear_caches(&mut self) {
+            self.clears.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let clears = Arc::new(AtomicUsize::new(0));
+    let monitor = SharedMonitor::with_providers(
+        MonitorConfig::default(),
+        ProviderSet::new(
+            Box::new(TrackingCpuProvider {
+                clears: Arc::clone(&clears),
+            }),
+            Box::new(DefaultMemoryProvider),
+            Box::new(DefaultGpuProvider),
+            Box::new(DefaultStorageProvider),
+            Box::new(DefaultNetworkProvider),
+            Box::new(DefaultSystemProvider),
+            Box::new(DefaultThermalProvider),
+        ),
+    );
+
+    monitor.clear_caches();
+    assert_eq!(clears.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn shared_monitor_quick_summary_does_not_cache_all_none_failure() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let config = MonitorConfig::default()
+        .with_category_cache_ttl(None)
+        .with_min_refresh_interval(Some(Duration::from_secs(60)));
+    let monitor = SharedMonitor::with_providers(
+        config,
+        provider_set(Some(Arc::clone(&calls)), Duration::ZERO),
+    );
+
+    // Default mock providers yield an all-None QuickSummary; it must NOT be cached across polls.
+    let s1 = monitor.quick_summary();
+    assert!(s1.cpu_usage_percent.is_none());
+    assert!(s1.memory_usage_percent.is_none());
+    assert!(s1.gpu_usage_percent.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let _ = monitor.quick_summary();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }

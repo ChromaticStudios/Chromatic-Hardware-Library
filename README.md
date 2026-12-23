@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.7.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.7.1-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.7.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.7.0`, next: `v0.8.0` Linux parity) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.7.1` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.7.1`, next: `v0.8.0` Linux parity) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -19,8 +19,8 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 
 | Track | Branch | Version | Scope |
 |---|---|---|---|
-| **Stable** | `stable` | `0.7.0` | **Pure user-mode Windows 10/11 + native Linux** (`default = ["prometheus"]`, zero drivers or PawnIO active by default): API & SemVer freeze ahead of `v1.0.0` — `#[non_exhaustive]` + `Default` on remaining public structs, `pub(crate)` OS provider modules, `ProviderSet::new()`, removed `MonitorState::Waiting` (replaced by `pub clear_caches()`), removed `ThermalSamplingMode`/`Exact2` and dead `DataSource::AmdAdlx`, default-on `prometheus` Cargo feature, lazy `OnceLock` cached snapshot & non-blocking `SharedMonitor::quick_summary()`, custom-provider `Inactive` guard, and CI `--no-default-features` verification. |
-| **Beta / Development** | `beta` | `0.7.0` | Synced with `v0.7.0`; staging branch for the next cycle (`v0.8.0` Linux parity). |
+| **Stable** | `stable` | `0.7.1` | **Pure user-mode Windows 10/11 + native Linux** (`default = ["prometheus"]`, zero drivers or PawnIO active by default): consolidates `v0.7.0` API & SemVer freeze plus all non-breaking `v0.7.1` audit bugfixes (`storage`, `gpu`, `network`, `cpu`, `thermal`, `SharedMonitor::quick_summary()`, Prometheus `queried_mask`, manual `PartialEq`, `/proc/mounts` unescaping, error surfacing, `clear_caches()` propagation). |
+| **Beta / Development** | `beta` | `0.7.1` | Synced with `v0.7.1`; staging branch for `v0.8.0` Linux parity. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
@@ -34,7 +34,7 @@ Or directly from a local workspace path / Git repository while developing:
 ```toml
 [dependencies]
 chromatic-hardware = { path = "../Chromatic Hardware Monitor" }
-# optional features (`prometheus` is enabled by default on `0.7.0`):
+# optional features (`prometheus` is enabled by default on `0.7.1`):
 # chromatic-hardware = { path = "../Chromatic Hardware Monitor", default-features = false }
 # chromatic-hardware = { path = "../Chromatic Hardware Monitor", features = ["serde", "experimental-pawnio"] }
 ```
@@ -106,7 +106,7 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capabilities (`v0.7.0`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capabilities (`v0.7.1`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|

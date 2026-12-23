@@ -33,6 +33,13 @@ use crate::types::{
 
 const MAX_PHYSICAL_DRIVES: u32 = 16;
 
+struct KnownInternalDisk {
+    index: u32,
+    serial: String,
+    model: String,
+    miss_count: u8,
+}
+
 /// Native Windows storage monitoring provider with configurable topology, health caching, and throughput PDH.
 pub struct WindowsStorageProvider {
     enable_smart_probe: bool,
@@ -41,7 +48,7 @@ pub struct WindowsStorageProvider {
     cached_disks: Vec<PhysicalDiskInfo>,
     disk_wide_paths: HashMap<u32, HSTRING>,
     volume_meta_cache: HashMap<String, (String, String, String)>,
-    known_internal_disks: Vec<(u32, String)>,
+    known_internal_disks: Vec<KnownInternalDisk>,
     last_topology_scan: Option<Instant>,
     last_health_scan: Option<Instant>,
     pdh_initialized: bool,
@@ -144,6 +151,15 @@ fn is_refresh_due(last: Option<Instant>, interval: Option<Duration>) -> bool {
 }
 
 impl StorageProvider for WindowsStorageProvider {
+    fn clear_caches(&mut self) {
+        self.known_internal_disks.clear();
+        self.cached_disks.clear();
+        self.disk_wide_paths.clear();
+        self.volume_meta_cache.clear();
+        self.last_topology_scan = None;
+        self.last_health_scan = None;
+    }
+
     fn read(&mut self) -> Result<StorageSnapshot, ChlError> {
         let topology_due = is_refresh_due(self.last_topology_scan, self.topology_refresh_interval);
         if topology_due {
@@ -151,17 +167,47 @@ impl StorageProvider for WindowsStorageProvider {
             self.cached_disks = disks;
             self.disk_wide_paths.clear();
             self.volume_meta_cache.clear();
+            for known in &mut self.known_internal_disks {
+                known.miss_count = known.miss_count.saturating_add(1);
+            }
             for (d, &is_removable) in self.cached_disks.iter().zip(&internal_flags) {
                 self.disk_wide_paths
                     .insert(d.index, HSTRING::from(&d.device_path));
-                if !is_removable
-                    && matches!(d.bus_type.as_str(), "SATA" | "NVMe" | "ATA")
-                    && !self
-                        .known_internal_disks
-                        .iter()
-                        .any(|(idx, _)| *idx == d.index)
-                {
-                    self.known_internal_disks.push((d.index, d.model.clone()));
+                if !is_removable && matches!(d.bus_type.as_str(), "SATA" | "NVMe" | "ATA") {
+                    let serial = d.serial.as_deref().unwrap_or("");
+                    if let Some(existing) = self.known_internal_disks.iter_mut().find(|k| {
+                        if !serial.is_empty() && !k.serial.is_empty() {
+                            k.serial == serial
+                        } else {
+                            k.index == d.index && k.model == d.model
+                        }
+                    }) {
+                        existing.index = d.index;
+                        existing.model.clone_from(&d.model);
+                        if !serial.is_empty() {
+                            existing.serial = serial.to_owned();
+                        }
+                        existing.miss_count = 0;
+                    } else if let Some(slot_owner) = (!serial.is_empty())
+                        .then(|| {
+                            self.known_internal_disks.iter_mut().find(|k| {
+                                k.index == d.index && !k.serial.is_empty() && k.serial != serial
+                            })
+                        })
+                        .flatten()
+                    {
+                        // A healthy drive with a different serial replaced the old drive in the same slot.
+                        slot_owner.serial = serial.to_owned();
+                        slot_owner.model.clone_from(&d.model);
+                        slot_owner.miss_count = 0;
+                    } else {
+                        self.known_internal_disks.push(KnownInternalDisk {
+                            index: d.index,
+                            serial: serial.to_owned(),
+                            model: d.model.clone(),
+                            miss_count: 0,
+                        });
+                    }
                 }
             }
             let now = Instant::now();
@@ -256,11 +302,11 @@ impl StorageProvider for WindowsStorageProvider {
 
         let mut sensors = Vec::new();
 
-        for (known_idx, known_model) in &self.known_internal_disks {
-            if !physical_disks.iter().any(|d| d.index == *known_idx) {
+        for known in &self.known_internal_disks {
+            if known.miss_count >= 2 {
                 sensors.push(SensorReading::query_failed(
-                    format!("storage.disk.{known_idx}.link"),
-                    format!("Disk {known_idx} ({known_model}) Link"),
+                    format!("storage.disk.{}.link", known.index),
+                    format!("Disk {} ({}) Link", known.index, known.model),
                     HardwareCategory::Storage,
                     SensorUnit::Unitless,
                     DataSource::StorageIoctl,
@@ -501,6 +547,15 @@ fn enumerate_logical_volumes(
         let mount_point = String::from_utf16_lossy(slice);
         start += rel_end + 1;
 
+        // Check drive type before querying space so disconnected mapped network drives
+        // (`DRIVE_REMOTE` == 4) and optical drives (`DRIVE_CDROM` == 5) cannot stall the mutex.
+        // SAFETY: `wide_root` is a NUL-terminated UTF-16 path like `"C:\\"`.
+        let drive_code = unsafe { GetDriveTypeW(wide_root) };
+        if drive_code == 4 || drive_code == 5 {
+            meta_cache.remove(&mount_point);
+            continue;
+        }
+
         // Skip optical/unmounted drives that fail space queries cleanly.
         let mut free_available = 0u64;
         let mut total_bytes = 0u64;
@@ -524,8 +579,6 @@ fn enumerate_logical_volumes(
         let (drive_type, label, filesystem) = if let Some(cached) = meta_cache.get(&mount_point) {
             cached.clone()
         } else {
-            // SAFETY: `wide_root` is a NUL-terminated UTF-16 path like `"C:\\"`.
-            let drive_code = unsafe { GetDriveTypeW(wide_root) };
             let drive_type = match drive_code {
                 2 => "Removable",
                 3 => "Fixed",
