@@ -7,7 +7,9 @@ use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+};
 use windows::core::{HSTRING, PCSTR, w};
 
 /// Resolves the OS `Program Files` directory from `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion`
@@ -22,7 +24,7 @@ pub(crate) fn trusted_program_files_dir() -> PathBuf {
             HKEY_LOCAL_MACHINE,
             w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion"),
             w!("ProgramFilesDir"),
-            RRF_RT_REG_SZ,
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
             None,
             Some(buf.as_mut_ptr().cast()),
             Some(&mut size_bytes),

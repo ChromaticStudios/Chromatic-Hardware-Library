@@ -58,9 +58,7 @@ impl Default for LinuxSystemProvider {
 
 impl SystemProvider for LinuxSystemProvider {
     fn read(&mut self, include_processes: bool) -> Result<SystemSnapshot, ChlError> {
-        let uptime_opt = fs::read_to_string("/proc/uptime")
-            .ok()
-            .and_then(|s| parse_proc_uptime(&s));
+        let uptime_opt = read_uptime_from(Path::new("/proc/uptime"));
         let uptime_seconds = uptime_opt.unwrap_or(0);
         let battery = read_linux_battery();
 
@@ -178,6 +176,12 @@ fn parse_proc_pid_status(status_path: &Path) -> (u32, u32, Option<u64>) {
     (ppid, threads, rss)
 }
 
+pub(crate) fn read_uptime_from(path: &Path) -> Option<u64> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| parse_proc_uptime(&s))
+}
+
 fn read_linux_battery() -> BatteryInfo {
     read_linux_battery_in(Path::new("/sys/class/power_supply"))
 }
@@ -187,9 +191,16 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
         return parse_battery_info(false, None, None, None);
     };
     let mut has_battery = false;
+    let mut battery_count: u32 = 0;
     let mut ac_online = None;
     let mut capacity_sum: u32 = 0;
     let mut capacity_count: u32 = 0;
+    let mut energy_now_sum: u128 = 0;
+    let mut energy_full_sum: u128 = 0;
+    let mut energy_count: u32 = 0;
+    let mut charge_now_sum: u128 = 0;
+    let mut charge_full_sum: u128 = 0;
+    let mut charge_count: u32 = 0;
     let mut any_charging = false;
 
     for entry in entries.flatten() {
@@ -200,7 +211,33 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
         if kind.eq_ignore_ascii_case("Mains") {
             ac_online = read_trimmed(&dir.join("online")).map(|v| v == "1");
         } else if kind.eq_ignore_ascii_case("Battery") {
+            // Skip peripheral batteries (mice, headsets, gamepads) that report `scope = Device`.
+            if read_trimmed(&dir.join("scope"))
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("Device"))
+            {
+                continue;
+            }
             has_battery = true;
+            battery_count = battery_count.saturating_add(1);
+
+            if let (Some(e_now), Some(e_full)) = (
+                read_trimmed(&dir.join("energy_now")).and_then(|v| v.parse::<u64>().ok()),
+                read_trimmed(&dir.join("energy_full")).and_then(|v| v.parse::<u64>().ok()),
+            ) && e_full > 0
+            {
+                energy_now_sum = energy_now_sum.saturating_add(u128::from(e_now));
+                energy_full_sum = energy_full_sum.saturating_add(u128::from(e_full));
+                energy_count = energy_count.saturating_add(1);
+            } else if let (Some(c_now), Some(c_full)) = (
+                read_trimmed(&dir.join("charge_now")).and_then(|v| v.parse::<u64>().ok()),
+                read_trimmed(&dir.join("charge_full")).and_then(|v| v.parse::<u64>().ok()),
+            ) && c_full > 0
+            {
+                charge_now_sum = charge_now_sum.saturating_add(u128::from(c_now));
+                charge_full_sum = charge_full_sum.saturating_add(u128::from(c_full));
+                charge_count = charge_count.saturating_add(1);
+            }
+
             if let Some(cap) =
                 read_trimmed(&dir.join("capacity")).and_then(|v| v.parse::<u8>().ok())
             {
@@ -215,7 +252,13 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
         }
     }
 
-    let capacity = (capacity_count > 0).then(|| (capacity_sum / capacity_count) as u8);
+    let capacity = if battery_count > 0 && energy_count == battery_count && energy_full_sum > 0 {
+        Some(((energy_now_sum.saturating_mul(100)) / energy_full_sum).min(100) as u8)
+    } else if battery_count > 0 && charge_count == battery_count && charge_full_sum > 0 {
+        Some(((charge_now_sum.saturating_mul(100)) / charge_full_sum).min(100) as u8)
+    } else {
+        capacity_sum.checked_div(capacity_count).map(|v| v as u8)
+    };
     let status = any_charging.then_some("Charging");
     parse_battery_info(has_battery, ac_online, capacity, status)
 }

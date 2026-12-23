@@ -353,9 +353,21 @@ pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
 /// Reads a CPU `hwmon` directory, preferring `Tdie` (AMD) or `Package id` (Intel) labels
 /// over unlabeled `temp1_input` (`Tctl` can carry +10/+20 °C offset on older Ryzen CPUs).
 fn read_labeled_cpu_temp(dir: &Path) -> Option<(f64, bool)> {
+    let mut inputs: Vec<(u32, PathBuf)> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let s = name.to_str()?;
+            let idx_str = s.strip_prefix("temp")?.strip_suffix("_input")?;
+            let idx = idx_str.parse::<u32>().ok()?;
+            Some((idx, e.path()))
+        })
+        .collect();
+    inputs.sort_by_key(|(idx, _)| *idx);
+
     let mut first_valid: Option<f64> = None;
-    for idx in 1..=64 {
-        let input_path = dir.join(format!("temp{idx}_input"));
+    for (idx, input_path) in inputs {
         let Some(raw) = read_trimmed(&input_path) else {
             continue;
         };

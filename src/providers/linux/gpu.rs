@@ -194,7 +194,10 @@ impl GpuProvider for LinuxGpuProvider {
 }
 
 pub(crate) const fn is_virtual_pci_vendor(vendor_id: u32) -> bool {
-    matches!(vendor_id, 0x1414 | 0x1234 | 0x1AF4 | 0x15AD)
+    matches!(
+        vendor_id,
+        0x1414 | 0x1234 | 0x1AF4 | 0x15AD | 0x80EE | 0x1B36
+    )
 }
 
 fn parse_hex_id(path: &Path) -> Option<u32> {

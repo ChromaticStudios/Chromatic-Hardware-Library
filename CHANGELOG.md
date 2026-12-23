@@ -2,6 +2,18 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.1-beta.3] — Battery Scope/Weighting, `hwmon` `read_dir` & Zero-Warning Linux Tests (`beta` branch)
+
+Fixes the 3 P0 blockers and minor polish items identified in the 6-page `v0.6.1-beta.2` re-audit PDF (zero breaking API changes).
+
+### Fixed & Hardened
+- **Linux Battery Peripheral Filtering & Energy/Charge Weighting ([src/providers/linux/system.rs](src/providers/linux/system.rs))**:
+  - Skips `/sys/class/power_supply/*` entries with `scope = Device` (mice, headsets, gamepads) so desktops never report `has_battery: true` and laptops never average peripheral batteries.
+  - Weights multi-battery charge percentage by `energy_now`/`energy_full` (or `charge_now`/`charge_full`), falling back to simple average of `capacity` when unavailable.
+- **No More 64 Blind `openat` Syscalls in `read_labeled_cpu_temp()` ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs))**: Replaced `for idx in 1..=64` with `fs::read_dir(dir)` scanning only existing `temp<N>_input` files sorted numerically, and reading `temp<N>_label` only for files that exist.
+- **Zero-Warning Linux Tests & Cross-Platform `read_uptime_from()` ([src/providers/linux/system.rs](src/providers/linux/system.rs), [src/tests.rs](src/tests.rs))**: Removed the Linux `unused_imports` warning (`LinuxSystemProvider`), added `read_uptime_from(path)` tested on both Linux and Windows, and added tests for `scope = Device` exclusion and energy-weighted dual-battery math.
+- **Minor Polish ([src/providers/linux/gpu.rs](src/providers/linux/gpu.rs), [src/providers/windows/vendor/loader.rs](src/providers/windows/vendor/loader.rs))**: Added VirtualBox (`0x80EE`) and Red Hat QXL (`0x1B36`) to `is_virtual_pci_vendor()`, and enabled `RRF_RT_REG_EXPAND_SZ` alongside `RRF_RT_REG_SZ` in `trusted_program_files_dir()`.
+
 ## [0.6.1-beta.2] — P0 Audit Fixes (`beta` branch)
 
 Fixes the verified P0 findings from the 11-page `v0.6.0` PDF audit and the `omni-router` review pass (zero breaking API changes).

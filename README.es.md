@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.6.0` (rama `stable`, `default = []` user-mode puro) | **Rama Beta:** `beta` (`v0.6.1-beta.2`) | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.6.0` (rama `stable`, `default = []` user-mode puro) | **Rama Beta:** `beta` (`v0.6.1-beta.3`) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -20,7 +20,7 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
 | **Estable** | `stable` | `0.6.0` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = []`, cero drivers kernel ni PawnIO activo por defecto): `SharedMonitor::latest_snapshot()` no bloqueante con double-checked locking y métricas de fast path, snapshots y `QuickSummary` `#[non_exhaustive]` + `Default`, Linux `powercap` RAPL endurecido (multi-socket, guarda suspend, `AccessDenied`, `enabled` en raíz), prioridad `hwmon` CPU, higiene de métricas/frescura en circuit breakers y todo el hardening de `v0.5.1`. |
-| **Beta / Desarrollo** | `beta` | `0.6.1-beta.2` | Parche de hardening tras auditorías de `v0.6.0`: manejo explícito de `PDH_NO_DATA`/`PDH_CSTATUS_NO_INSTANCE`, uptime `Unavailable` y doble batería en Linux, comentarios `// SAFETY:` y test de re-escaneo en ADL2, límite `hwmon` 1..=64, rechazo de `..` en `ProgramFilesDir` y todo lo de `v0.6.1-beta.1`. |
+| **Beta / Desarrollo** | `beta` | `0.6.1-beta.3` | Parche de hardening tras auditorías de `v0.6.0`/`beta.2`: filtro `scope = Device` y ponderación `energy_full`/`charge_full` en baterías Linux, descubrimiento `read_dir` en `hwmon` (sin 64 syscalls ciegas), `read_uptime_from()` multiplataforma (0 warnings en Linux), IDs virtuales VirtualBox/QXL, soporte `REG_EXPAND_SZ` y todo lo de `v0.6.1-beta.1`/`.2`. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust

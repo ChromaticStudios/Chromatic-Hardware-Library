@@ -2546,9 +2546,11 @@ fn linux_rapl_discovery_subzones_multi_socket_and_hwmon_priority() {
     };
     use crate::providers::linux::gpu::is_virtual_pci_vendor;
 
-    // 0. Virtual GPU PCI vendors (including Hyper-V 0x1414 from Codespaces) are flagged.
+    // 0. Virtual GPU PCI vendors (including Hyper-V 0x1414 from Codespaces, VirtualBox, QXL).
     assert!(is_virtual_pci_vendor(0x1414));
     assert!(is_virtual_pci_vendor(0x1234));
+    assert!(is_virtual_pci_vendor(0x80EE));
+    assert!(is_virtual_pci_vendor(0x1B36));
     assert!(!is_virtual_pci_vendor(0x1002));
     assert!(!is_virtual_pci_vendor(0x10DE));
 
@@ -2738,7 +2740,7 @@ fn linux_dual_battery_and_missing_uptime_never_fabricates_zero() {
     use std::fs;
     use std::time::SystemTime;
 
-    use crate::providers::linux::system::{LinuxSystemProvider, read_linux_battery_in};
+    use crate::providers::linux::system::{read_linux_battery_in, read_uptime_from};
 
     let base = std::env::temp_dir().join(format!(
         "chl_sys_test_{}_{}",
@@ -2752,38 +2754,51 @@ fn linux_dual_battery_and_missing_uptime_never_fabricates_zero() {
     let ac = base.join("AC");
     let bat0 = base.join("BAT0");
     let bat1 = base.join("BAT1");
+    let mouse = base.join("hidpp_battery_0");
     fs::create_dir_all(&ac).unwrap();
     fs::create_dir_all(&bat0).unwrap();
     fs::create_dir_all(&bat1).unwrap();
+    fs::create_dir_all(&mouse).unwrap();
 
     fs::write(ac.join("type"), "Mains\n").unwrap();
     fs::write(ac.join("online"), "1\n").unwrap();
+    // Weighted dual battery: 20 Wh @ 80% (16 Wh) + 80 Wh @ 40% (32 Wh) = 48 / 100 = 48% (not 60%).
     fs::write(bat0.join("type"), "Battery\n").unwrap();
     fs::write(bat0.join("capacity"), "80\n").unwrap();
+    fs::write(bat0.join("energy_full"), "20000000\n").unwrap();
+    fs::write(bat0.join("energy_now"), "16000000\n").unwrap();
     fs::write(bat0.join("status"), "Discharging\n").unwrap();
     fs::write(bat1.join("type"), "Battery\n").unwrap();
     fs::write(bat1.join("capacity"), "40\n").unwrap();
+    fs::write(bat1.join("energy_full"), "80000000\n").unwrap();
+    fs::write(bat1.join("energy_now"), "32000000\n").unwrap();
     fs::write(bat1.join("status"), "Charging\n").unwrap();
+    // Peripheral battery (`scope = Device`) must be ignored completely.
+    fs::write(mouse.join("type"), "Battery\n").unwrap();
+    fs::write(mouse.join("scope"), "Device\n").unwrap();
+    fs::write(mouse.join("capacity"), "5\n").unwrap();
+    fs::write(mouse.join("status"), "Discharging\n").unwrap();
 
     let info = read_linux_battery_in(&base);
     assert!(info.has_battery);
     assert_eq!(info.ac_online, Some(true));
-    assert_eq!(info.charge_percent, Some(60));
+    assert_eq!(info.charge_percent, Some(48));
     assert!(info.is_charging);
 
-    let _ = fs::remove_dir_all(&base);
+    // Desktop with only a peripheral battery must report `has_battery: false`.
+    let desk = base.join("desk");
+    let desk_mouse = desk.join("hidpp_battery_0");
+    fs::create_dir_all(&desk_mouse).unwrap();
+    fs::write(desk_mouse.join("type"), "Battery\n").unwrap();
+    fs::write(desk_mouse.join("scope"), "Device\n").unwrap();
+    fs::write(desk_mouse.join("capacity"), "50\n").unwrap();
+    assert!(!read_linux_battery_in(&desk).has_battery);
 
-    // On Windows `/proc/uptime` does not exist, so the uptime sensor must be Unavailable, not Ok(0).
-    #[cfg(not(target_os = "linux"))]
-    {
-        let mut sys = LinuxSystemProvider::new();
-        let snap = sys.read(false).expect("linux system read");
-        let uptime_sensor = snap
-            .sensors
-            .iter()
-            .find(|s| s.id.as_str() == crate::sensors::system::ID_UPTIME)
-            .expect("uptime sensor present");
-        assert_eq!(uptime_sensor.status, ReadingStatus::Unavailable);
-        assert!(uptime_sensor.value.is_none());
-    }
+    // Cross-platform uptime helper test (zero unused imports on Linux or Windows).
+    assert_eq!(read_uptime_from(&base.join("missing_uptime")), None);
+    let uptime_file = base.join("uptime");
+    fs::write(&uptime_file, "12345.67 98765.43\n").unwrap();
+    assert_eq!(read_uptime_from(&uptime_file), Some(12345));
+
+    let _ = fs::remove_dir_all(&base);
 }
