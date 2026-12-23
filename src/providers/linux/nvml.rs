@@ -63,6 +63,8 @@ type NvmlDeviceGetPowerUsageFn =
     unsafe extern "C" fn(device: NvmlDevice, power: *mut c_uint) -> c_uint;
 type NvmlDeviceGetUtilizationRatesFn =
     unsafe extern "C" fn(device: NvmlDevice, utilization: *mut NvmlUtilization) -> c_uint;
+type NvmlDeviceGetCurrentClocksThrottleReasonsFn =
+    unsafe extern "C" fn(device: NvmlDevice, reasons: *mut u64) -> c_uint;
 
 /// Normalized telemetry for one NVIDIA GPU reported by `libnvidia-ml.so.1`.
 #[derive(Debug, Clone)]
@@ -79,6 +81,7 @@ pub(crate) struct LinuxNvmlGpu {
     pub core_clock_mhz: Option<u32>,
     pub memory_clock_mhz: Option<u32>,
     pub power_watts: Option<f64>,
+    pub throttle_reasons: Vec<crate::types::ThrottleReason>,
 }
 
 /// RAII guard for a `dlopen` handle ensuring `dlclose` runs on every exit path.
@@ -111,6 +114,7 @@ pub(crate) struct LinuxNvmlSession {
     get_clock_fn: Option<NvmlDeviceGetClockInfoFn>,
     get_power_fn: Option<NvmlDeviceGetPowerUsageFn>,
     get_util_fn: Option<NvmlDeviceGetUtilizationRatesFn>,
+    get_throttle_fn: Option<NvmlDeviceGetCurrentClocksThrottleReasonsFn>,
 }
 
 fn load_sym(handle: &DlHandle, name: &CStr) -> Option<*mut c_void> {
@@ -149,25 +153,50 @@ impl LinuxNvmlSession {
             return None;
         }
 
-        // SAFETY: Optional symbols match their documented NVML C ABI signatures.
-        let get_name_fn = load_sym(&handle, c"nvmlDeviceGetName")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetNameFn>(p) });
+        let get_name_fn = load_sym(&handle, c"nvmlDeviceGetName").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetNameFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetNameFn>(p) }
+        });
         let get_pci_fn = load_sym(&handle, c"nvmlDeviceGetPciInfo_v3")
             .or_else(|| load_sym(&handle, c"nvmlDeviceGetPciInfo"))
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPciInfoFn>(p) });
-        let get_memory_fn = load_sym(&handle, c"nvmlDeviceGetMemoryInfo")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetMemoryInfoFn>(p) });
-        let get_temp_fn = load_sym(&handle, c"nvmlDeviceGetTemperature")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetTemperatureFn>(p) });
-        let get_fan_fn = load_sym(&handle, c"nvmlDeviceGetFanSpeed")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetFanSpeedFn>(p) });
-        let get_clock_fn = load_sym(&handle, c"nvmlDeviceGetClockInfo")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetClockInfoFn>(p) });
-        let get_power_fn = load_sym(&handle, c"nvmlDeviceGetPowerUsage")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPowerUsageFn>(p) });
-        let get_util_fn = load_sym(&handle, c"nvmlDeviceGetUtilizationRates").map(|p| unsafe {
-            core::mem::transmute::<*mut c_void, NvmlDeviceGetUtilizationRatesFn>(p)
+            .map(|p| {
+                // SAFETY: Symbol matches `NvmlDeviceGetPciInfoFn` C ABI signature.
+                unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPciInfoFn>(p) }
+            });
+        let get_memory_fn = load_sym(&handle, c"nvmlDeviceGetMemoryInfo").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetMemoryInfoFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetMemoryInfoFn>(p) }
         });
+        let get_temp_fn = load_sym(&handle, c"nvmlDeviceGetTemperature").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetTemperatureFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetTemperatureFn>(p) }
+        });
+        let get_fan_fn = load_sym(&handle, c"nvmlDeviceGetFanSpeed").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetFanSpeedFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetFanSpeedFn>(p) }
+        });
+        let get_clock_fn = load_sym(&handle, c"nvmlDeviceGetClockInfo").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetClockInfoFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetClockInfoFn>(p) }
+        });
+        let get_power_fn = load_sym(&handle, c"nvmlDeviceGetPowerUsage").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetPowerUsageFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPowerUsageFn>(p) }
+        });
+        let get_util_fn = load_sym(&handle, c"nvmlDeviceGetUtilizationRates").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetUtilizationRatesFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetUtilizationRatesFn>(p) }
+        });
+        let get_throttle_fn = load_sym(&handle, c"nvmlDeviceGetCurrentClocksThrottleReasons").map(
+            |p| {
+                // SAFETY: Symbol matches `NvmlDeviceGetCurrentClocksThrottleReasonsFn` C ABI signature.
+                unsafe {
+                    core::mem::transmute::<*mut c_void, NvmlDeviceGetCurrentClocksThrottleReasonsFn>(
+                        p,
+                    )
+                }
+            },
+        );
 
         Some(Self {
             _handle: handle,
@@ -182,6 +211,7 @@ impl LinuxNvmlSession {
             get_clock_fn,
             get_power_fn,
             get_util_fn,
+            get_throttle_fn,
         })
     }
 
@@ -295,6 +325,16 @@ impl LinuxNvmlSession {
                 (unsafe { f(dev, &mut util) } == NVML_SUCCESS).then(|| f64::from(util.gpu.min(100)))
             });
 
+            let throttle_reasons = self
+                .get_throttle_fn
+                .and_then(|f| {
+                    let mut bits: u64 = 0;
+                    // SAFETY: `bits` is a valid writable `u64`.
+                    (unsafe { f(dev, &mut bits) } == NVML_SUCCESS && bits != 0)
+                        .then(|| crate::types::hardware::enums::decode_nvml_throttle_reasons(bits))
+                })
+                .unwrap_or_default();
+
             out.push(LinuxNvmlGpu {
                 vendor_id,
                 device_id,
@@ -308,6 +348,7 @@ impl LinuxNvmlSession {
                 core_clock_mhz,
                 memory_clock_mhz,
                 power_watts,
+                throttle_reasons,
             });
         }
 

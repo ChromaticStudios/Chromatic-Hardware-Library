@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
 use crate::error::ChlError;
 use crate::providers::GpuProvider;
@@ -11,8 +13,8 @@ use crate::providers::linux::parsers::{natural_cmp, parse_hwmon_millidegrees};
 use crate::providers::linux::read_trimmed;
 use crate::sensors::gpu as gpu_sensors;
 use crate::types::{
-    DataSource, GpuAdapterInfo, GpuProcessMemory, GpuSnapshot, HardwareCategory, SensorReading,
-    SensorUnit, SensorValue,
+    AdapterId, DataSource, GpuAdapterInfo, GpuProcessMemory, GpuSnapshot, HardwareCategory,
+    SensorReading, SensorUnit, SensorValue,
 };
 
 #[cfg(target_os = "linux")]
@@ -31,12 +33,15 @@ pub(crate) struct GpuHwmonReading {
     pub mem_clock_mhz: Option<u32>,
 }
 
+#[cfg(target_os = "linux")]
+const NVML_PROBE_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+
 /// Native Linux GPU telemetry provider via DRM sysfs, `hwmon`, and optional `libnvidia-ml.so.1`.
 pub struct LinuxGpuProvider {
     #[cfg(target_os = "linux")]
     nvml: Option<LinuxNvmlSession>,
     #[cfg(target_os = "linux")]
-    nvml_probed: bool,
+    nvml_last_probe: Option<Instant>,
 }
 
 impl LinuxGpuProvider {
@@ -47,7 +52,7 @@ impl LinuxGpuProvider {
             #[cfg(target_os = "linux")]
             nvml: None,
             #[cfg(target_os = "linux")]
-            nvml_probed: false,
+            nvml_last_probe: None,
         }
     }
 }
@@ -63,7 +68,7 @@ impl GpuProvider for LinuxGpuProvider {
         #[cfg(target_os = "linux")]
         {
             self.nvml = None;
-            self.nvml_probed = false;
+            self.nvml_last_probe = None;
         }
     }
 
@@ -101,8 +106,12 @@ impl GpuProvider for LinuxGpuProvider {
                 .any(|p| parse_hex_id(&p.join("device").join("vendor")) == Some(0x10DE));
         #[cfg(target_os = "linux")]
         let mut nvml_entries = {
-            if !self.nvml_probed && has_nvidia_or_empty {
-                self.nvml_probed = true;
+            let probe_due = self.nvml.is_none()
+                && self
+                    .nvml_last_probe
+                    .is_none_or(|t| t.elapsed() >= NVML_PROBE_RETRY_INTERVAL);
+            if probe_due && has_nvidia_or_empty {
+                self.nvml_last_probe = Some(Instant::now());
                 self.nvml = LinuxNvmlSession::open();
             }
             self.nvml
@@ -118,7 +127,7 @@ impl GpuProvider for LinuxGpuProvider {
             let bdf_luid = fs::read_link(&dev_dir)
                 .ok()
                 .and_then(|p| parse_pci_bdf_luid(&p.to_string_lossy()));
-            let luid = bdf_luid.unwrap_or(u64::from(idx));
+            let id = bdf_luid.map_or(AdapterId::LocalIndex(idx), AdapterId::PciBdf);
 
             let mut name = format!(
                 "DRM {} (0x{:04X}:0x{:04X})",
@@ -213,13 +222,13 @@ impl GpuProvider for LinuxGpuProvider {
             adapters.push(GpuAdapterInfo {
                 index: idx,
                 name,
-                vendor_id,
-                device_id,
-                luid,
+                vendor_id: (vendor_id != 0).then_some(vendor_id),
+                device_id: (device_id != 0).then_some(device_id),
+                id,
                 is_software: is_virtual_pci_vendor(vendor_id),
-                dedicated_vram_total_bytes: vram_total.unwrap_or(0),
+                dedicated_vram_total_bytes: vram_total,
                 dedicated_vram_used_bytes: vram_used,
-                shared_memory_total_bytes: 0,
+                shared_memory_total_bytes: None,
                 shared_memory_used_bytes: None,
                 process_dedicated_vram_used_bytes: None,
                 process_shared_memory_used_bytes: None,
@@ -237,13 +246,16 @@ impl GpuProvider for LinuxGpuProvider {
                 revision: None,
                 vram_type: None,
                 vram_bandwidth_mbps: None,
+                throttle_reasons: Vec::new(),
             });
         }
 
         #[cfg(target_os = "linux")]
         for nv in nvml_entries {
             let idx = adapters.len() as u32;
-            let luid = nv.bdf_luid.unwrap_or(u64::from(idx));
+            let id = nv
+                .bdf_luid
+                .map_or(AdapterId::LocalIndex(idx), AdapterId::PciBdf);
             push_gpu_sensors(
                 &mut sensors,
                 idx,
@@ -265,13 +277,13 @@ impl GpuProvider for LinuxGpuProvider {
             adapters.push(GpuAdapterInfo {
                 index: idx,
                 name: nv.name,
-                vendor_id: nv.vendor_id,
-                device_id: nv.device_id,
-                luid,
+                vendor_id: (nv.vendor_id != 0).then_some(nv.vendor_id),
+                device_id: (nv.device_id != 0).then_some(nv.device_id),
+                id,
                 is_software: false,
-                dedicated_vram_total_bytes: nv.vram_total_bytes.unwrap_or(0),
+                dedicated_vram_total_bytes: nv.vram_total_bytes,
                 dedicated_vram_used_bytes: nv.vram_used_bytes,
-                shared_memory_total_bytes: 0,
+                shared_memory_total_bytes: None,
                 shared_memory_used_bytes: None,
                 process_dedicated_vram_used_bytes: None,
                 process_shared_memory_used_bytes: None,
@@ -289,17 +301,19 @@ impl GpuProvider for LinuxGpuProvider {
                 revision: None,
                 vram_type: None,
                 vram_bandwidth_mbps: None,
+                throttle_reasons: nv.throttle_reasons,
             });
         }
 
         Ok(GpuSnapshot { adapters, sensors })
     }
 
-    fn read_gpu_processes(&mut self) -> Vec<GpuProcessMemory> {
+    fn read_gpu_processes(&mut self) -> Result<Vec<GpuProcessMemory>, ChlError> {
         let mut samples = Vec::new();
-        let Ok(proc_entries) = fs::read_dir("/proc") else {
-            return Vec::new();
-        };
+        let proc_entries = fs::read_dir("/proc").map_err(|e| ChlError::ProviderFailed {
+            provider: "gpu",
+            message: format!("failed to read /proc for GPU process VRAM: {e}"),
+        })?;
         for proc_entry in proc_entries.flatten() {
             let pid_name = proc_entry.file_name();
             let Some(pid_str) = pid_name.to_str() else {
@@ -329,7 +343,7 @@ impl GpuProvider for LinuxGpuProvider {
                 }
             }
         }
-        aggregate_drm_fdinfo_vram(samples)
+        Ok(aggregate_drm_fdinfo_vram(samples))
     }
 }
 
@@ -549,7 +563,7 @@ pub(crate) fn aggregate_drm_fdinfo_vram(
         .into_iter()
         .map(|((pid, luid), dedicated_vram_bytes)| GpuProcessMemory {
             pid,
-            luid,
+            adapter_id: AdapterId::PciBdf(luid),
             dedicated_vram_bytes,
         })
         .collect();

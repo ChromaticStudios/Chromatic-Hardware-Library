@@ -4,11 +4,12 @@ pub mod hardware;
 pub mod sensor;
 
 pub use hardware::{
-    AlertEvidence, AlertSeverity, BatteryInfo, CacheInfo, CacheType, CpuInfo, CpuSnapshot,
-    DiskHealthInfo, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory, GpuSnapshot,
-    HardwareAlert, HardwareIdentity, HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot,
-    NetworkInterfaceInfo, NetworkSnapshot, NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo,
-    QuickSummary, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    AdapterId, AlertEvidence, AlertSeverity, BatteryChargeState, BatteryInfo, BusType, CacheInfo,
+    CacheType, ContainerLimits, CpuInfo, CpuSnapshot, DiskHealthInfo, DriveType, GpuAdapterInfo,
+    GpuEngineUtilization, GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCapabilities,
+    HardwareIdentity, HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot, NetworkInterfaceInfo,
+    NetworkInterfaceType, NetworkSnapshot, NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo,
+    QuickSummary, StorageSnapshot, SystemSnapshot, ThermalSnapshot, ThrottleReason,
 };
 pub use sensor::{
     Availability, DataFreshness, DataSource, HardwareCategory, ReadingStatus, SensorId,

@@ -97,7 +97,7 @@ impl CpuProvider for WindowsCpuProvider {
         let total_utilization_percent = self.sample_total_utilization();
         let per_core_utilization_percent = self.sample_per_core_utilization();
         let (current_frequency_mhz, max_frequency_mhz, per_core_frequency_mhz) =
-            query_frequencies(self.info.logical_processors as usize);
+            query_frequencies(self.info.logical_processors.max(1) as usize);
 
         let mut sensors = Vec::with_capacity(
             6 + per_core_utilization_percent.len() + per_core_frequency_mhz.len(),
@@ -153,7 +153,7 @@ impl CpuProvider for WindowsCpuProvider {
             sensors.push(cpu_sensors::frequency_reading(
                 cpu_sensors::core_frequency_id(idx),
                 format!("CPU Logical Core {idx} OS-Reported Frequency"),
-                Some(mhz),
+                mhz,
                 DataSource::Win32Api,
             ));
         }
@@ -228,6 +228,7 @@ impl CpuProvider for WindowsCpuProvider {
             per_core_frequency_mhz,
             package_temperature_celsius,
             package_power_watts,
+            thermal_throttle_count: None,
             sensors,
         })
     }
@@ -383,7 +384,7 @@ fn read_system_times() -> Option<(u64, u64, u64)> {
     ))
 }
 
-fn query_frequencies(logical_count: usize) -> (Option<u32>, Option<u32>, Vec<u32>) {
+fn query_frequencies(logical_count: usize) -> (Option<u32>, Option<u32>, Vec<Option<u32>>) {
     let count = logical_count.max(1);
     let mut buffer = vec![PROCESSOR_POWER_INFORMATION::default(); count];
     let byte_len = (count * size_of::<PROCESSOR_POWER_INFORMATION>()) as u32;
@@ -403,14 +404,16 @@ fn query_frequencies(logical_count: usize) -> (Option<u32>, Option<u32>, Vec<u32
         return (None, None, Vec::new());
     }
 
-    let per_core: Vec<u32> = buffer.iter().map(|p| p.CurrentMhz).collect();
+    let per_core: Vec<Option<u32>> = buffer
+        .iter()
+        .map(|p| (p.CurrentMhz > 0).then_some(p.CurrentMhz))
+        .collect();
     let max_mhz = buffer.iter().map(|p| p.MaxMhz).max().filter(|&v| v > 0);
-    let avg_mhz = if per_core.is_empty() {
-        None
-    } else {
-        let sum: u64 = per_core.iter().map(|&v| u64::from(v)).sum();
-        Some((sum / per_core.len() as u64) as u32)
-    };
+    let (sum, count) = per_core
+        .iter()
+        .flatten()
+        .fold((0u64, 0u64), |(s, c), &v| (s + u64::from(v), c + 1));
+    let avg_mhz = (count > 0).then(|| (sum / count) as u32);
 
     (avg_mhz, max_mhz, per_core)
 }
@@ -427,15 +430,16 @@ fn query_cpu_info() -> CpuInfo {
         .or(reg_vendor)
         .unwrap_or_else(|| "Unknown".to_owned());
 
-    let (physical_cores, logical_processors, packages, caches, efficiency_classes) =
+    let (physical_cores, logical_processors, packages, caches, efficiency_classes, topology_ok) =
         query_topology();
 
     CpuInfo {
         name,
         vendor,
-        physical_cores: physical_cores.max(1),
-        logical_processors: logical_processors.max(1),
-        packages: packages.max(1),
+        physical_cores,
+        logical_processors,
+        packages,
+        topology_available: topology_ok,
         caches,
         efficiency_classes,
     }
@@ -445,7 +449,9 @@ fn query_cpu_info() -> CpuInfo {
 fn read_cpuid_strings() -> (Option<String>, Option<String>) {
     use std::arch::x86_64::__cpuid;
 
-    let leaf0 = __cpuid(0);
+    // SAFETY: CPUID is supported on all x86_64 CPUs; explicit unsafe block is required on Rust 1.88 MSRV.
+    #[allow(unused_unsafe)]
+    let leaf0 = unsafe { __cpuid(0) };
     let mut vendor_bytes = [0u8; 12];
     vendor_bytes[0..4].copy_from_slice(&leaf0.ebx.to_le_bytes());
     vendor_bytes[4..8].copy_from_slice(&leaf0.edx.to_le_bytes());
@@ -457,14 +463,18 @@ fn read_cpuid_strings() -> (Option<String>, Option<String>) {
         Some(vendor)
     };
 
-    let max_ext = __cpuid(0x8000_0000).eax;
+    // SAFETY: CPUID is supported on all x86_64 CPUs; explicit unsafe block is required on Rust 1.88 MSRV.
+    #[allow(unused_unsafe)]
+    let max_ext = unsafe { __cpuid(0x8000_0000) }.eax;
     let brand_opt = if max_ext >= 0x8000_0004 {
         let mut brand_bytes = [0u8; 48];
         for (i, leaf_id) in [0x8000_0002u32, 0x8000_0003, 0x8000_0004]
             .into_iter()
             .enumerate()
         {
-            let res = __cpuid(leaf_id);
+            // SAFETY: `max_ext >= 0x8000_0004` ensures extended brand leaves exist on x86_64.
+            #[allow(unused_unsafe)]
+            let res = unsafe { __cpuid(leaf_id) };
             let base = i * 16;
             brand_bytes[base..base + 4].copy_from_slice(&res.eax.to_le_bytes());
             brand_bytes[base + 4..base + 8].copy_from_slice(&res.ebx.to_le_bytes());
@@ -539,12 +549,12 @@ fn read_reg_string(
     if s.is_empty() { None } else { Some(s) }
 }
 
-fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
+fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>, bool) {
     let mut byte_len: u32 = 0;
     // SAFETY: First call queries required buffer size.
     let _ = unsafe { GetLogicalProcessorInformationEx(RelationAll, None, &mut byte_len) };
     if byte_len == 0 {
-        return (1, 1, 1, Vec::new(), Vec::new());
+        return (0, 0, 0, Vec::new(), Vec::new(), false);
     }
 
     let word_len = (byte_len as usize).div_ceil(size_of::<u64>()).max(1);
@@ -564,7 +574,7 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
     .is_ok();
 
     if !ok {
-        return (1, 1, 1, Vec::new(), Vec::new());
+        return (0, 0, 0, Vec::new(), Vec::new(), false);
     }
 
     let valid_len = (byte_len as usize).min(word_len * size_of::<u64>());
@@ -590,6 +600,7 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
                 .cast::<LOGICAL_PROCESSOR_RELATIONSHIP>()
                 .read_unaligned()
         };
+        // SAFETY: `offset + header_size <= valid_len` guarantees `Size` (4B) is in bounds.
         let record_size = unsafe {
             buffer
                 .as_ptr()
@@ -671,12 +682,14 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
         })
         .collect();
 
+    let topology_available = physical_cores > 0 && logical_processors > 0;
     (
         physical_cores,
         logical_processors,
         packages,
         caches,
         efficiency_set.into_iter().collect(),
+        topology_available,
     )
 }
 

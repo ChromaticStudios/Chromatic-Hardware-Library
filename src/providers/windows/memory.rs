@@ -59,7 +59,7 @@ impl MemoryProvider for WindowsMemoryProvider {
 
         let (
             commit_total_bytes,
-            commit_limit_bytes,
+            perf_commit_limit_bytes,
             kernel_paged_bytes,
             kernel_nonpaged_bytes,
             kernel_total_bytes,
@@ -81,6 +81,7 @@ impl MemoryProvider for WindowsMemoryProvider {
         } else {
             (None, None, None, None, None, None, None, None)
         };
+        let commit_limit_bytes = perf_commit_limit_bytes.or(Some(status.ullTotalPageFile));
 
         let mut sensors = vec![
             mem_sensors::bytes_reading(
@@ -110,26 +111,14 @@ impl MemoryProvider for WindowsMemoryProvider {
                 DataSource::Win32Api,
             ),
             mem_sensors::bytes_reading(
-                mem_sensors::ID_PAGEFILE_TOTAL,
-                "Pagefile Total",
-                status.ullTotalPageFile,
-                DataSource::Win32Api,
-            ),
-            mem_sensors::bytes_reading(
-                mem_sensors::ID_PAGEFILE_AVAILABLE,
-                "Pagefile Available",
-                status.ullAvailPageFile,
-                DataSource::Win32Api,
-            ),
-            mem_sensors::bytes_reading(
                 mem_sensors::ID_VIRTUAL_TOTAL,
-                "Virtual Memory Total",
+                "Process Virtual Memory Total",
                 status.ullTotalVirtual,
                 DataSource::Win32Api,
             ),
             mem_sensors::bytes_reading(
                 mem_sensors::ID_VIRTUAL_AVAILABLE,
-                "Virtual Memory Available",
+                "Process Virtual Memory Available",
                 status.ullAvailVirtual,
                 DataSource::Win32Api,
             ),
@@ -211,10 +200,10 @@ impl MemoryProvider for WindowsMemoryProvider {
             available_physical_bytes,
             used_physical_bytes,
             utilization_percent,
-            total_pagefile_bytes: status.ullTotalPageFile,
-            available_pagefile_bytes: status.ullAvailPageFile,
-            total_virtual_bytes: status.ullTotalVirtual,
-            available_virtual_bytes: status.ullAvailVirtual,
+            swap_total_bytes: None,
+            swap_available_bytes: None,
+            process_virtual_total_bytes: Some(status.ullTotalVirtual),
+            process_virtual_available_bytes: Some(status.ullAvailVirtual),
             commit_total_bytes,
             commit_limit_bytes,
             kernel_paged_bytes,

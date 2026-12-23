@@ -38,13 +38,17 @@ impl MemoryProvider for LinuxMemoryProvider {
         let m = parse_proc_meminfo(&content);
 
         let total_physical_bytes = m.mem_total_bytes;
+        if total_physical_bytes == 0 {
+            return Err(ChlError::ProviderFailed {
+                provider: "memory",
+                message: "/proc/meminfo missing or zero MemTotal".to_owned(),
+            });
+        }
+        // Fallback to `MemFree` on older kernels (< 3.14) lacking `MemAvailable` (approximate).
         let available_physical_bytes = m.mem_available_bytes.unwrap_or(m.mem_free_bytes);
         let used_physical_bytes = total_physical_bytes.saturating_sub(available_physical_bytes);
-        let utilization_percent = if total_physical_bytes > 0 {
-            ((used_physical_bytes as f64 / total_physical_bytes as f64) * 100.0).clamp(0.0, 100.0)
-        } else {
-            0.0
-        };
+        let utilization_percent =
+            ((used_physical_bytes as f64 / total_physical_bytes as f64) * 100.0).clamp(0.0, 100.0);
 
         let system_cache_bytes = Some(m.cached_bytes.saturating_add(m.buffers_bytes));
         let kernel_total_bytes = m.slab_bytes;
@@ -78,31 +82,24 @@ impl MemoryProvider for LinuxMemoryProvider {
                 SensorUnit::Percent,
                 DataSource::ProcFs,
             ),
-            mem_sensors::bytes_reading(
-                mem_sensors::ID_PAGEFILE_TOTAL,
-                "Swap Total",
-                m.swap_total_bytes,
-                DataSource::ProcFs,
-            ),
-            mem_sensors::bytes_reading(
-                mem_sensors::ID_PAGEFILE_AVAILABLE,
-                "Swap Available",
-                m.swap_free_bytes,
-                DataSource::ProcFs,
-            ),
-            mem_sensors::bytes_reading(
-                mem_sensors::ID_VIRTUAL_TOTAL,
-                "Virtual Memory Total",
-                total_physical_bytes.saturating_add(m.swap_total_bytes),
-                DataSource::ProcFs,
-            ),
-            mem_sensors::bytes_reading(
-                mem_sensors::ID_VIRTUAL_AVAILABLE,
-                "Virtual Memory Available",
-                available_physical_bytes.saturating_add(m.swap_free_bytes),
-                DataSource::ProcFs,
-            ),
         ];
+
+        if let Some(st) = m.swap_total_bytes {
+            sensors.push(mem_sensors::bytes_reading(
+                mem_sensors::ID_SWAP_TOTAL,
+                "Swap Total",
+                st,
+                DataSource::ProcFs,
+            ));
+        }
+        if let Some(sf) = m.swap_free_bytes {
+            sensors.push(mem_sensors::bytes_reading(
+                mem_sensors::ID_SWAP_AVAILABLE,
+                "Swap Available",
+                sf,
+                DataSource::ProcFs,
+            ));
+        }
 
         if let Some(c) = m.committed_as_bytes {
             sensors.push(mem_sensors::bytes_reading(
@@ -165,10 +162,10 @@ impl MemoryProvider for LinuxMemoryProvider {
             available_physical_bytes,
             used_physical_bytes,
             utilization_percent,
-            total_pagefile_bytes: m.swap_total_bytes,
-            available_pagefile_bytes: m.swap_free_bytes,
-            total_virtual_bytes: total_physical_bytes.saturating_add(m.swap_total_bytes),
-            available_virtual_bytes: available_physical_bytes.saturating_add(m.swap_free_bytes),
+            swap_total_bytes: m.swap_total_bytes,
+            swap_available_bytes: m.swap_free_bytes,
+            process_virtual_total_bytes: None,
+            process_virtual_available_bytes: None,
             commit_total_bytes: m.committed_as_bytes,
             commit_limit_bytes: m.commit_limit_bytes,
             kernel_paged_bytes,

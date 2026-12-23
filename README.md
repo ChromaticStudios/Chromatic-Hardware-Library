@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.8.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.9.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.8.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.8.0`, next: `v0.9.0` pre-1.0 hardening) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.9.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (aligned at `v0.9.0`) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -19,9 +19,13 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 
 | Track | Branch | Version | Scope |
 |---|---|---|---|
-| **Stable** | `stable` | `0.8.0` | **Pure user-mode Windows 10/11 + native Linux parity** (`default = ["prometheus"]`, zero drivers or PawnIO active by default): `libnvidia-ml.so.1` NVML (RAII `DlHandle` & BDF `func`), full `amdgpu` hwmon + deduplicated `/proc/<pid>/fdinfo`, Snap `/dev/loop` filtering, USB-C PD `ac_online` OR, disk latency/bus types, virtual NIC classification, multicore CPU caches/efficiency classes, `file-nr`/`loadavg`, cached thermal topology, and Linux `clear_caches()`. |
-| **Beta / Development** | `beta` | `0.8.0` | Synced with `v0.8.0`; staging branch for `v0.9.0` pre-1.0 hardening. |
+| **Stable** | `stable` | `0.9.0` | **Pre-1.0 API freeze, hardened concurrency & cross-platform parity** (`default = ["prometheus"]`, pure user-mode, zero drivers or PawnIO active by default): `MonitorLoop`/`MonitorSubscription` + reentrancy-safe `on_alert`/`on_error` + post-stop disconnect guard, `SharedMonitor` poison cache clear, strong `#[non_exhaustive]` enums & `AdapterId`, `ProviderSet::builder()`, extended Linux battery (W/V/cycles/health), unified Win/Linux NVML throttle decode (`HardwareSlowdown`), cgroups v1/v2 `ContainerLimits` with ancestor walk, Linux `hwmon` chassis fans & voltages, and cached `thermal_throttle` probing. |
+| **Beta / Development** | `beta` | `0.9.0` | Aligned with `stable` at `v0.9.0` (ready for `v1.0.0-rc.1` soak & next cycle). |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
+
+### User-Mode Scope & Platform Limits
+- **Linux RAPL (`/sys/class/powercap`)**: Reading `energy_uj` usually requires elevated read permissions; when restricted, CHL honestly reports `ReadingStatus::AccessDenied` rather than fabricating `0 W`.
+- **Windows CPU frequency & motherboard sensors**: In default user-mode (no custom Ring-0 driver, anti-cheat/Defender safe), Windows reports OS-nominal CPU clocks under HWP and does **not** expose Super-I/O chips, VRM voltages, chassis fan RPMs, or CPU package power without `experimental-pawnio`.
 
 ## Installation & Integrating into a Rust App
 

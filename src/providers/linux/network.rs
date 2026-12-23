@@ -11,8 +11,8 @@ use crate::providers::linux::parsers::{compute_rate_delta, parse_proc_net_dev};
 use crate::providers::linux::read_trimmed;
 use crate::sensors::network as net_sensors;
 use crate::types::{
-    DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkSnapshot, SensorReading, SensorUnit,
-    SensorValue,
+    AdapterId, DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkInterfaceType,
+    NetworkSnapshot, SensorReading, SensorUnit, SensorValue,
 };
 
 const MIN_RATE_SAMPLE_SECS: f64 = 0.05;
@@ -80,9 +80,12 @@ impl NetworkProvider for LinuxNetworkProvider {
                 continue;
             }
             let sys_dir = Path::new("/sys/class/net").join(&e.name);
-            let luid = read_trimmed(&sys_dir.join("ifindex"))
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
+            let ifindex = read_trimmed(&sys_dir.join("ifindex"))
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&v| v > 0);
+            let adapter_id = ifindex.map_or(AdapterId::Unknown, AdapterId::InterfaceIndex);
+            let sensor_key =
+                ifindex.map_or_else(|| fnv1a_u64(e.name.as_bytes()) | (1u64 << 63), u64::from);
             let is_up = read_trimmed(&sys_dir.join("operstate"))
                 .map(|s| s.eq_ignore_ascii_case("up"))
                 .unwrap_or(false);
@@ -96,15 +99,22 @@ impl NetworkProvider for LinuxNetworkProvider {
             let is_bond = sys_dir.join("bonding").exists();
             let has_tun_flags = sys_dir.join("tun_flags").exists();
             let arp_type = read_trimmed(&sys_dir.join("type")).and_then(|s| s.parse::<u32>().ok());
-            let interface_type = classify_linux_interface_type(
+            let interface_type = match classify_linux_interface_type(
                 is_wifi,
                 is_bridge,
                 is_bond,
                 has_tun_flags,
                 arp_type,
                 is_physical,
-            )
-            .to_owned();
+            ) {
+                "Wi-Fi" => NetworkInterfaceType::WiFi,
+                "Bridge" => NetworkInterfaceType::Bridge,
+                "Bond" => NetworkInterfaceType::Bond,
+                "Tunnel" => NetworkInterfaceType::Tunnel,
+                "Virtual" => NetworkInterfaceType::Virtual,
+                "Ethernet" => NetworkInterfaceType::Ethernet,
+                _ => NetworkInterfaceType::Unknown,
+            };
 
             let (dl_bps, ul_bps) = if is_up {
                 if is_physical {
@@ -164,10 +174,18 @@ impl NetworkProvider for LinuxNetworkProvider {
                         phys_rx_bps = phys_rx_bps.saturating_add(dl);
                     }
                     sensors.push(SensorReading::ok(
-                        net_sensors::iface_download_bps_id(luid),
+                        net_sensors::iface_download_bps_id(sensor_key),
                         format!("Network {} Download", e.name),
                         HardwareCategory::Network,
                         SensorValue::Unsigned(dl),
+                        SensorUnit::BytesPerSecond,
+                        DataSource::ProcFs,
+                    ));
+                } else {
+                    sensors.push(SensorReading::unavailable(
+                        net_sensors::iface_download_bps_id(sensor_key),
+                        format!("Network {} Download", e.name),
+                        HardwareCategory::Network,
                         SensorUnit::BytesPerSecond,
                         DataSource::ProcFs,
                     ));
@@ -178,17 +196,25 @@ impl NetworkProvider for LinuxNetworkProvider {
                         phys_tx_bps = phys_tx_bps.saturating_add(ul);
                     }
                     sensors.push(SensorReading::ok(
-                        net_sensors::iface_upload_bps_id(luid),
+                        net_sensors::iface_upload_bps_id(sensor_key),
                         format!("Network {} Upload", e.name),
                         HardwareCategory::Network,
                         SensorValue::Unsigned(ul),
                         SensorUnit::BytesPerSecond,
                         DataSource::ProcFs,
                     ));
+                } else {
+                    sensors.push(SensorReading::unavailable(
+                        net_sensors::iface_upload_bps_id(sensor_key),
+                        format!("Network {} Upload", e.name),
+                        HardwareCategory::Network,
+                        SensorUnit::BytesPerSecond,
+                        DataSource::ProcFs,
+                    ));
                 }
                 if let Some(speed) = link_speed_bps {
                     sensors.push(SensorReading::ok(
-                        net_sensors::iface_link_speed_id(luid),
+                        net_sensors::iface_link_speed_id(sensor_key),
                         format!("Network {} Link Speed", e.name),
                         HardwareCategory::Network,
                         SensorValue::Unsigned(speed),
@@ -196,10 +222,19 @@ impl NetworkProvider for LinuxNetworkProvider {
                         DataSource::SysFs,
                     ));
                 }
+                let total_errs = e.rx_errs.saturating_add(e.tx_errs);
+                sensors.push(SensorReading::ok(
+                    net_sensors::iface_errors_id(sensor_key),
+                    format!("Network {} Errors", e.name),
+                    HardwareCategory::Network,
+                    SensorValue::Unsigned(total_errs),
+                    SensorUnit::Count,
+                    DataSource::ProcFs,
+                ));
             }
 
             interfaces.push(NetworkInterfaceInfo {
-                luid,
+                id: adapter_id,
                 alias: e.name.clone(),
                 description: e.name,
                 interface_type,
@@ -254,6 +289,15 @@ impl NetworkProvider for LinuxNetworkProvider {
             sensors,
         })
     }
+}
+
+fn fnv1a_u64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 pub(crate) const fn classify_linux_interface_type(

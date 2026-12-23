@@ -7,7 +7,7 @@ use std::time::SystemTime;
 /// Stable dot-separated identifier for a sensor (e.g., `cpu.utilization.total`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct SensorId(pub Cow<'static, str>);
+pub struct SensorId(Cow<'static, str>);
 
 impl SensorId {
     /// Creates a new [`SensorId`] without allocating when given a `'static` string slice.
@@ -20,6 +20,18 @@ impl SensorId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         self.0.as_ref()
+    }
+}
+
+impl AsRef<str> for SensorId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::borrow::Borrow<str> for SensorId {
+    fn borrow(&self) -> &str {
+        self.as_str()
     }
 }
 
@@ -88,6 +100,7 @@ pub enum SensorUnit {
     Megahertz,
     Celsius,
     Watts,
+    Volts,
     Rpm,
     Seconds,
     Milliseconds,
@@ -106,6 +119,7 @@ impl fmt::Display for SensorUnit {
             Self::Megahertz => "MHz",
             Self::Celsius => "°C",
             Self::Watts => "W",
+            Self::Volts => "V",
             Self::Rpm => "RPM",
             Self::Seconds => "s",
             Self::Milliseconds => "ms",

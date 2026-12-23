@@ -77,15 +77,16 @@ impl ThermalProvider for DefaultThermalProvider {
 }
 
 fn provider_set(calls: Option<Arc<AtomicUsize>>, delay: Duration) -> ProviderSet {
-    ProviderSet::new(
-        Box::new(DefaultCpuProvider { calls, delay }),
-        Box::new(DefaultMemoryProvider),
-        Box::new(DefaultGpuProvider),
-        Box::new(DefaultStorageProvider),
-        Box::new(DefaultNetworkProvider),
-        Box::new(DefaultSystemProvider),
-        Box::new(DefaultThermalProvider),
-    )
+    ProviderSet::builder()
+        .cpu(DefaultCpuProvider { calls, delay })
+        .memory(DefaultMemoryProvider)
+        .gpu(DefaultGpuProvider)
+        .storage(DefaultStorageProvider)
+        .network(DefaultNetworkProvider)
+        .system(DefaultSystemProvider)
+        .thermal(DefaultThermalProvider)
+        .build()
+        .expect("valid provider set")
 }
 
 #[test]
@@ -99,7 +100,8 @@ fn external_custom_providers_and_quick_summary_default_compile() {
     assert!(default_reading.value.is_none());
 
     let monitor =
-        SharedMonitor::with_providers(MonitorConfig::default(), provider_set(None, Duration::ZERO));
+        SharedMonitor::with_providers(MonitorConfig::default(), provider_set(None, Duration::ZERO))
+            .expect("valid providers");
     let snap = monitor.read_all().expect("read_all should succeed");
     assert_eq!(snap.freshness, DataFreshness::Fresh);
     assert!(monitor.latest_snapshot().is_some());
@@ -108,7 +110,8 @@ fn external_custom_providers_and_quick_summary_default_compile() {
 #[test]
 fn shared_monitor_fast_path_hits_are_counted_and_reset() {
     let config = MonitorConfig::default().with_min_refresh_interval(Some(Duration::from_secs(60)));
-    let monitor = SharedMonitor::with_providers(config, provider_set(None, Duration::ZERO));
+    let monitor = SharedMonitor::with_providers(config, provider_set(None, Duration::ZERO))
+        .expect("valid providers");
 
     let first = monitor.read_all().expect("first poll");
     assert_eq!(first.freshness, DataFreshness::Fresh);
@@ -134,10 +137,13 @@ fn shared_monitor_fast_path_hits_are_counted_and_reset() {
 fn shared_monitor_double_checked_locking_coalesces_slow_cold_burst() {
     let calls = Arc::new(AtomicUsize::new(0));
     let config = MonitorConfig::default().with_min_refresh_interval(Some(Duration::from_secs(60)));
-    let monitor = Arc::new(SharedMonitor::with_providers(
-        config,
-        provider_set(Some(Arc::clone(&calls)), Duration::from_millis(25)),
-    ));
+    let monitor = Arc::new(
+        SharedMonitor::with_providers(
+            config,
+            provider_set(Some(Arc::clone(&calls)), Duration::from_millis(25)),
+        )
+        .expect("valid providers"),
+    );
 
     let threads = 8;
     let barrier = Arc::new(Barrier::new(threads));
@@ -189,10 +195,10 @@ fn shared_monitor_double_checked_locking_coalesces_slow_cold_burst() {
 #[test]
 fn shared_monitor_concurrent_read_and_state_invalidation() {
     let config = MonitorConfig::default().with_min_refresh_interval(Some(Duration::from_secs(60)));
-    let monitor = Arc::new(SharedMonitor::with_providers(
-        config,
-        provider_set(None, Duration::from_millis(2)),
-    ));
+    let monitor = Arc::new(
+        SharedMonitor::with_providers(config, provider_set(None, Duration::from_millis(2)))
+            .expect("valid providers"),
+    );
     let _ = monitor.read_all().expect("initial poll");
 
     let threads = 4;
@@ -238,7 +244,8 @@ fn shared_monitor_quick_summary_uses_non_blocking_latest_snapshot() {
     let monitor = SharedMonitor::with_providers(
         config,
         provider_set(Some(Arc::clone(&calls)), Duration::ZERO),
-    );
+    )
+    .expect("valid providers");
 
     let _ = monitor.read_all().expect("initial poll");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -260,7 +267,8 @@ fn shared_monitor_smart_defaults_advances_latest_snapshot_and_keeps_fast_path() 
     let monitor = SharedMonitor::with_providers(
         config,
         provider_set(Some(Arc::clone(&calls)), Duration::ZERO),
-    );
+    )
+    .expect("valid providers");
 
     let snap1 = monitor.read_all().expect("first poll");
     assert_eq!(snap1.freshness, DataFreshness::Fresh);
@@ -303,19 +311,21 @@ fn shared_monitor_open_breaker_keeps_fresh_categories_updating() {
         .with_provider_failure_backoff(Some(Duration::from_secs(30)));
     let monitor = SharedMonitor::with_providers(
         config,
-        ProviderSet::new(
-            Box::new(DefaultCpuProvider {
+        ProviderSet::builder()
+            .cpu(DefaultCpuProvider {
                 calls: Some(Arc::clone(&calls)),
                 delay: Duration::ZERO,
-            }),
-            Box::new(DefaultMemoryProvider),
-            Box::new(DefaultGpuProvider),
-            Box::new(AlwaysFailStorage),
-            Box::new(DefaultNetworkProvider),
-            Box::new(DefaultSystemProvider),
-            Box::new(DefaultThermalProvider),
-        ),
-    );
+            })
+            .memory(DefaultMemoryProvider)
+            .gpu(DefaultGpuProvider)
+            .storage(AlwaysFailStorage)
+            .network(DefaultNetworkProvider)
+            .system(DefaultSystemProvider)
+            .thermal(DefaultThermalProvider)
+            .build()
+            .expect("valid provider set"),
+    )
+    .expect("valid providers");
 
     // Trip storage breaker (3 consecutive live failures).
     for _ in 0..3 {
@@ -339,7 +349,8 @@ fn shared_monitor_open_breaker_keeps_fresh_categories_updating() {
 #[test]
 fn read_selected_to_prometheus_omits_unqueried_providers() {
     let monitor =
-        SharedMonitor::with_providers(MonitorConfig::default(), provider_set(None, Duration::ZERO));
+        SharedMonitor::with_providers(MonitorConfig::default(), provider_set(None, Duration::ZERO))
+            .expect("valid providers");
     let snap = monitor
         .read_selected(&[chromatic_hardware::HardwareCategory::Cpu])
         .expect("read_selected cpu");
@@ -373,18 +384,20 @@ fn shared_monitor_quick_summary_caches_within_interval_without_read_all() {
         .with_min_refresh_interval(Some(Duration::from_secs(60)));
     let monitor = SharedMonitor::with_providers(
         config,
-        ProviderSet::new(
-            Box::new(ValidCpuProvider {
+        ProviderSet::builder()
+            .cpu(ValidCpuProvider {
                 calls: Arc::clone(&calls),
-            }),
-            Box::new(DefaultMemoryProvider),
-            Box::new(DefaultGpuProvider),
-            Box::new(DefaultStorageProvider),
-            Box::new(DefaultNetworkProvider),
-            Box::new(DefaultSystemProvider),
-            Box::new(DefaultThermalProvider),
-        ),
-    );
+            })
+            .memory(DefaultMemoryProvider)
+            .gpu(DefaultGpuProvider)
+            .storage(DefaultStorageProvider)
+            .network(DefaultNetworkProvider)
+            .system(DefaultSystemProvider)
+            .thermal(DefaultThermalProvider)
+            .build()
+            .expect("valid provider set"),
+    )
+    .expect("valid providers");
 
     let s1 = monitor.quick_summary();
     assert_eq!(s1.cpu_usage_percent, Some(42.0));
@@ -400,9 +413,9 @@ fn shared_monitor_quick_summary_caches_within_interval_without_read_all() {
 }
 
 #[test]
-fn try_with_providers_rejects_inactive_initial_state() {
+fn with_providers_rejects_inactive_initial_state() {
     let config = MonitorConfig::default().with_initial_state(MonitorState::Inactive);
-    let res = HardwareMonitor::try_with_providers(config, provider_set(None, Duration::ZERO));
+    let res = HardwareMonitor::with_providers(config, provider_set(None, Duration::ZERO));
     assert!(matches!(res, Err(ChlError::InvalidConfig(_))));
 }
 
@@ -431,18 +444,20 @@ fn failed_provider_snapshot_is_not_pinned_in_category_cache() {
         .with_provider_failure_backoff(None);
     let mut monitor = HardwareMonitor::with_providers(
         config,
-        ProviderSet::new(
-            Box::new(FailOnceThenOkCpu {
+        ProviderSet::builder()
+            .cpu(FailOnceThenOkCpu {
                 calls: Arc::clone(&calls),
-            }),
-            Box::new(DefaultMemoryProvider),
-            Box::new(DefaultGpuProvider),
-            Box::new(DefaultStorageProvider),
-            Box::new(DefaultNetworkProvider),
-            Box::new(DefaultSystemProvider),
-            Box::new(DefaultThermalProvider),
-        ),
-    );
+            })
+            .memory(DefaultMemoryProvider)
+            .gpu(DefaultGpuProvider)
+            .storage(DefaultStorageProvider)
+            .network(DefaultNetworkProvider)
+            .system(DefaultSystemProvider)
+            .thermal(DefaultThermalProvider)
+            .build()
+            .expect("valid provider set"),
+    )
+    .expect("valid providers");
 
     assert!(!monitor.cpu().is_ok());
     assert!(monitor.cpu().is_ok());
@@ -466,18 +481,20 @@ fn clear_caches_propagates_to_providers() {
     let clears = Arc::new(AtomicUsize::new(0));
     let monitor = SharedMonitor::with_providers(
         MonitorConfig::default(),
-        ProviderSet::new(
-            Box::new(TrackingCpuProvider {
+        ProviderSet::builder()
+            .cpu(TrackingCpuProvider {
                 clears: Arc::clone(&clears),
-            }),
-            Box::new(DefaultMemoryProvider),
-            Box::new(DefaultGpuProvider),
-            Box::new(DefaultStorageProvider),
-            Box::new(DefaultNetworkProvider),
-            Box::new(DefaultSystemProvider),
-            Box::new(DefaultThermalProvider),
-        ),
-    );
+            })
+            .memory(DefaultMemoryProvider)
+            .gpu(DefaultGpuProvider)
+            .storage(DefaultStorageProvider)
+            .network(DefaultNetworkProvider)
+            .system(DefaultSystemProvider)
+            .thermal(DefaultThermalProvider)
+            .build()
+            .expect("valid provider set"),
+    )
+    .expect("valid providers");
 
     monitor.clear_caches();
     assert_eq!(clears.load(Ordering::SeqCst), 1);
@@ -492,7 +509,8 @@ fn shared_monitor_quick_summary_does_not_cache_all_none_failure() {
     let monitor = SharedMonitor::with_providers(
         config,
         provider_set(Some(Arc::clone(&calls)), Duration::ZERO),
-    );
+    )
+    .expect("valid providers");
 
     // Default mock providers yield an all-None QuickSummary; it must NOT be cached across polls.
     let s1 = monitor.quick_summary();

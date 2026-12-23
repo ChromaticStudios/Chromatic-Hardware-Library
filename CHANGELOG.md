@@ -2,6 +2,166 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.9.0] — Pre-1.0 API Freeze, Concurrency Hardening & Cross-Platform Parity (`stable` branch)
+
+Consolidated promotion of `v0.9.0-beta.1` through `v0.9.0-beta.6` into `stable` (`default = ["prometheus"]`, pure user-mode, zero new dependencies, zero `experimental-pawnio` enabled by default).
+
+### Breaking Changes (`0.8.0` → `0.9.0`)
+- **`MemorySnapshot`**: Replaced ambiguous pagefile/virtual fields with explicit `swap_total_bytes`, `swap_available_bytes`, `process_virtual_total_bytes`, and `process_virtual_available_bytes` (all `Option<u64>`). Linux returns `ChlError::ProviderFailed` if `/proc/meminfo` is missing or reports `MemTotal: 0`.
+- **Strong `#[non_exhaustive]` enums & identifiers**: Added `AdapterId` (`WindowsLuid`, `PciBdf`, `InterfaceIndex`, `LocalIndex`, `Unknown`), `BusType` (incl. `Spaces`, `Ufs`), `DriveType`, `NetworkInterfaceType` (incl. `Ppp`, `Bond`, `Bridge`, `Cellular`), `BatteryChargeState`, and `ThrottleReason` (incl. `HardwareSlowdown`). `SensorId.0` is now private (`AsRef<str>` + `Borrow<str>`).
+- **Removed sentinel `0`/`false` fields**: `CpuSnapshot::per_core_frequency_mhz: Vec<Option<u32>>`, `CpuInfo::topology_available: bool` (no fabricated 1-core fallback), `GpuAdapterInfo::{vendor_id, device_id, shared_memory_total_bytes}` as `Option<_>`, `BatteryInfo::has_battery: Option<bool>` + `charge_state`, and `NvmeHealthInfo::try_new(...)` (removed `Default`).
+- **Providers & constructors**: Replaced 7-argument `ProviderSet::new(...)` with `ProviderSet::builder()`; unified `HardwareMonitor::with_providers` and `SharedMonitor::with_providers` to return `Result<Self, ChlError>`; `GpuProvider::read_gpu_processes` and `top_gpu_processes` return `Result<Vec<GpuProcessMemory>, ChlError>`.
+- **`MonitorLoop::spawn` / `SharedMonitor::spawn_loop`**: Return `Result<MonitorLoop, ChlError>`.
+
+### Added & Hardened
+- **`MonitorLoop` & `MonitorSubscription` (`monitor/loop_runner.rs`)**: Managed background polling thread with bounded `sync_channel` subscriptions, reentrancy-safe `on_alert`/`on_error` callbacks wrapped in `catch_unwind`, `poll_error_count()`, clean `stop()` (unblocks `recv()` and preserves handle on callback self-stop), and immediate `Disconnected` return when subscribing after `stop()`.
+- **`SharedMonitor` (`monitor/shared.rs`)**: Mutex poison recovery now clears both internal provider caches and published snapshot/summary caches (`clear_published_caches()`); unified lock order (`inner` → `latest_snapshot` → `latest_summary`); `quick_summary()` cache hits do not inflate `metrics.read_all`; immutable lock-free `capabilities()`.
+- **Pre-1.0 telemetry & alerts**:
+  - Extended battery stats (`power_watts`, `voltage_volts`, `cycle_count`, `health_percent`) with single-pass Linux sysfs parsing separating µWh (`energy_full`) and µAh (`charge_full`), and `cycle_count == 0` mapped to `None`.
+  - CPU & GPU throttling (`CpuSnapshot::thermal_throttle_count` with cached `physical_package_id` / `thermal_throttle_supported` and pre-open `pkg_seen` dedup; `GpuAdapterInfo::throttle_reasons` via unified Win/Linux `decode_nvml_throttle_reasons` with `0x08` → `HardwareSlowdown`; confirmed `Warning` alerts on GPU thermal throttling).
+  - Container limits (`ContainerLimits`, `SystemSnapshot`) from cgroup v2 (ancestor walk up to `/sys/fs/cgroup`, max 32 levels; returns `None` without real limits) and cgroup v1 fallback (`cpu` only, preserving `memory_current_bytes`).
+  - Linux `hwmon` chassis fans (`RPM`) and voltages (`V`) on `ThermalSnapshot`, included in `flatten_category_sensors()`, `HardwareSnapshot::sensor()`, and `has_sensor_errors()`.
+- **Ergonomics, hygiene & MSRV**: Added `GpuSnapshot::primary_adapter()`, `to_prometheus_into(&mut String)`, `QuickSummary::to_prometheus_into(&mut String)`, Windows MSRV 1.88 `__cpuid` fix, `cargo-semver-checks` CI matrix, and monolith splits (`hardware/`, `monitor/`, `storage/`, `tests/`).
+
+### User-Mode Scope & Platform Limits
+- **Linux RAPL (`/sys/class/powercap`)**: Reading `energy_uj` typically requires root/read permissions; without them CHL reports `AccessDenied` instead of fabricating `0 W`.
+- **Windows CPU frequency & thermals**: Under default user-mode (no Ring-0 driver), HWP/boost live frequencies are OS-nominal only, and Super-I/O / motherboard VRM / chassis fan RPMs are not exposed without a kernel driver.
+
+## [0.9.0-beta.6] — Stabilization Patch: `MonitorLoop::stop()`, Cgroups Edge Cases & Docs (`beta` branch)
+
+Stabilization release with **zero breaking changes**, closing the remaining bug and edge cases from the `v0.9.0-beta.5` external audits. (`stable` remains at `v0.8.0`.)
+
+### Fixed & Improved
+- **`MonitorLoop::stop()` (`monitor/loop_runner.rs`)**:
+  - Clears `subscribers` after joining the worker so `MonitorSubscription::recv()` unblocks with `Disconnected` even while `MonitorLoop` stays in scope.
+  - Takes the `JoinHandle` only when called from outside the worker thread, so a subsequent `stop()`/`Drop` on another thread still joins the worker cleanly.
+  - Clarified callback contract docs on `on_alert`, `on_error`, and `stop`.
+- **Linux cgroups (`linux/parsers.rs`, `linux/system.rs`)**:
+  - `parse_proc_self_cgroup` matches `ctrl == "cpu"` only (a separate `cpuacct` hierarchy no longer overwrites `v1_cpu`).
+  - `read_linux_container_limits_in` walks cgroup v2 ancestor directories up to `/sys/fs/cgroup` (bounded to 32 levels) when the leaf reports `"max"` (systemd slices / Kubernetes pods).
+  - Cgroup v1 fallback preserves `memory_current_bytes` when a CPU quota is set without a finite memory limit.
+- **Linux `thermal_throttle` (`linux/cpu.rs`)**: Checks `pkg_seen.contains(&pkg_id)` before opening `package_throttle_count`, saving `N - sockets` syscalls per poll on multi-thread CPUs.
+- **Docs (`types/hardware/enums.rs`)**: Clarified `ThrottleReason::PowerCap` doc comment to distinguish it from `ThrottleReason::HardwareSlowdown`.
+
+## [0.9.0-beta.5] — `MonitorLoop` Hardening, Thermal Contract, Cgroups & NVML Unification (`beta` branch)
+
+Fixes every blocking issue and Linux efficiency item surfaced by the `v0.9.0-beta.4` external audits, with zero new dependencies. (`stable` remains at `v0.8.0`.)
+
+### Breaking Changes (`0.9.0-beta.4` → `0.9.0-beta.5`)
+- **`MonitorLoop::spawn` / `SharedMonitor::spawn_loop`**: Now return `Result<MonitorLoop, ChlError>` instead of silently swallowing thread-spawn failures.
+- **`ThrottleReason::HardwareSlowdown`**: Added explicit variant for `nvmlClocksThrottleReasonHwSlowdown` (`0x08`), which is no longer misreported as `ThrottleReason::PowerCap` (`ThrottleReason` is `#[non_exhaustive]`).
+
+### Fixed & Improved
+- **`MonitorLoop` hardening (`monitor/loop_runner.rs`)**:
+  - Clones `Arc<dyn Fn(...) + Send + Sync>` callbacks and releases the mutex before invoking them, preventing reentrant deadlocks when callbacks call `on_alert()` or `stop()`.
+  - Isolates panics inside user callbacks with `catch_unwind(AssertUnwindSafe(...))` so one panicking callback never kills subsequent alerts or the worker thread.
+  - Added `on_error(...)` and `poll_error_count()` so `monitor.read_all()` failures are observable instead of silently dropped.
+  - `stop()` skips self-`join()` if called from inside a callback running on the worker thread.
+  - All internal locks recover via `.unwrap_or_else(|e| e.into_inner())`.
+- **`SharedMonitor` poison recovery (`monitor/shared.rs`)**: On mutex poison recovery, clears both internal provider caches and published snapshot/summary caches (`clear_published_caches()`).
+- **`ThermalSnapshot::{fans, voltages}` contract (`monitor/mod.rs`, `types/hardware/mod.rs`)**: `flatten_category_sensors()`, `HardwareSnapshot::sensor()`, and `HardwareSnapshot::has_sensor_errors()` now include `thermal.fans` and `thermal.voltages`.
+- **Unified NVML throttle decoding (`types/hardware/enums.rs`, `windows/vendor/nvidia/nvml.rs`, `linux/nvml.rs`)**: Removed duplicated `decode_nvml_throttle_reasons` from `windows/vendor/mod.rs`; both Windows and Linux share a single decoder mapping `0x08` → `HardwareSlowdown`, `0x20 | 0x40` → `Thermal`, `0x80` → `CurrentLimit`, and unmapped non-zero bits → `Unknown`.
+- **Linux cgroups, battery & `thermal_throttle` caching (`linux/parsers.rs`, `linux/system.rs`, `linux/cpu.rs`)**:
+  - `parse_cgroup_v2_limits()` now returns `None` when neither `memory.max` nor `cpu.max` imposes a real limit (no false positive on bare-metal hosts).
+  - Resolves actual `/proc/self/cgroup` paths for cgroup v2 and falls back to cgroup v1 `memory` + `cpu`/`cpu,cpuacct` (`cpu.cfs_quota_us` / `cpu.cfs_period_us`).
+  - Merged extended battery stats into a single sorted `fs::read_dir` pass, separated µWh (`energy_full`) from µAh (`charge_full`) health math, and treated `cycle_count == 0` as `None`.
+  - Cached per-core `physical_package_id` in `LinuxCpuProvider::new()` and gated `thermal_throttle` sysfs probing with `thermal_throttle_supported: Option<bool>` (reset on `clear_caches()`).
+
+## [0.9.0-beta.4] — Micro-fixes, Monolith Split & Pre-1.0 Features (`beta` branch)
+
+Completes the pre-1.0 feature set and splits all four monolith files into cohesive submodules with zero new dependencies. (`stable` remains at `v0.8.0`.)
+
+### Micro-fixes & Architecture Split
+- **`src/sensors/memory.rs`**: Removed orphan `ID_PAGEFILE_TOTAL` and `ID_PAGEFILE_AVAILABLE` constants.
+- **`linux/parsers.rs` & `linux/cpu.rs`**: `parse_proc_cpuinfo("")` now returns `0/0/0` (no 1-core fabrication) and `LinuxCpuProvider::new()` computes `topology_available = physical_cores > 0 && logical_processors > 0`.
+- **Poison recovery (`monitor/shared.rs`)**: `SharedMonitor::lock()` clears caches on mutex poison recovery so partial state cannot leak across polls.
+- **Removed `.expect()` from `monitor/mod.rs`**: Zero `.expect()` calls remain in non-test `src/`.
+- **Monolith splits (100% public API preserved)**:
+  - `src/types/hardware.rs` → `src/types/hardware/{mod.rs, enums.rs, prometheus.rs}`.
+  - `src/monitor.rs` → `src/monitor/{mod.rs, alerts.rs, shared.rs, loop_runner.rs}`.
+  - `src/providers/windows/storage.rs` → `src/providers/windows/storage/{mod.rs, ioctl.rs}`.
+  - `src/tests.rs` → `src/tests/{mod.rs, linux.rs, windows_and_api.rs}`.
+
+### New Pre-1.0 Features
+- **`MonitorLoop` & `MonitorSubscription` (`monitor/loop_runner.rs`)**: Managed background polling thread with bounded `sync_channel` subscriptions (`try_send`, auto-pruning dead receivers), `on_alert` callbacks, and clean condvar-based `stop()`/`Drop`. Convenience `SharedMonitor::spawn_loop(interval)`.
+- **Extended Battery Telemetry (`BatteryInfo`, `linux/system.rs`)**: Added `power_watts`, `voltage_volts`, `cycle_count`, and `health_percent` (`full / design * 100.0`).
+- **CPU & GPU Throttling (`ThrottleReason`, `CpuSnapshot`, `GpuAdapterInfo`, NVML Win+Linux)**: Added `CpuSnapshot::thermal_throttle_count` (Linux `thermal_throttle`), `GpuAdapterInfo::throttle_reasons` (NVML `nvmlDeviceGetCurrentClocksThrottleReasons`), and confirmed `AlertSeverity::Warning` alerts on GPU thermal throttling.
+- **Container Limits (`ContainerLimits`, `SystemSnapshot`, `linux/parsers.rs`)**: Added cgroup v2 (`memory.max`, `memory.current`, `cpu.max`) and cgroup v1 memory limit parsing.
+- **Linux `hwmon` Chassis Fans & Voltages (`ThermalSnapshot`, `SensorUnit::Volts`, `linux/thermal.rs`)**: Added `fans` (RPM) and `voltages` (V) vectors scanned from `/sys/class/hwmon/hwmon*`.
+
+## [0.9.0-beta.3] — MSRV 1.88 Windows Fix & Semantic Contract Hardening (`beta` branch)
+
+Fixes the Rust 1.88 Windows MSRV build failure from CI run #51 and resolves every semantic, sensor-alignment, and builder ergonomics issue surfaced by the two `v0.9.0-beta.2` audits. (`stable` remains at `v0.8.0`.)
+
+### Breaking Changes (`0.9.0-beta.2` → `0.9.0-beta.3`)
+- **`ProviderSet`**: Removed 7-argument positional `ProviderSet::new(...)`; `ProviderSetBuilder` setters now take `impl <Trait> + 'static` (boxing internally).
+- **`CpuInfo::topology_available: bool`**: Added explicit availability flag; Windows and Linux no longer fabricate `1`-core topologies when OS queries fail (`0` + `topology_available: false`).
+- **`NvmeHealthInfo::try_new(...)`**: Replaced `NvmeHealthInfo::new(...)` with validated `Result<Self, ChlError>` checking `available_spare_percent <= 100`, `available_spare_threshold_percent <= 100`, and `temperature_celsius.is_none_or(f64::is_finite)`.
+- **Removed `BusType::from_label`** (internal): `classify_linux_bus_type` returns `BusType` directly (`BusType::Unknown` instead of `"Block"`).
+
+### Fixed & Added
+- **MSRV 1.88 Windows (`windows/cpu.rs`)**: Wrapped all three `__cpuid` calls in `#[allow(unused_unsafe)] unsafe { ... }` so Rust 1.88 compiles cleanly without `unused_unsafe` warnings on newer toolchains.
+- **Bus & interface enums (`types/hardware.rs`, `windows/storage.rs`, `windows/network.rs`, `linux/network.rs`)**:
+  - Added `BusType::Spaces` (Windows code `16`, previously misclassified as `RAID`) and `BusType::Ufs` (code `19`).
+  - Added `NetworkInterfaceType::Ppp` (Windows code `23`, previously misclassified as `Tunnel`) and `NetworkInterfaceType::Bond` (Linux).
+  - Mapped Windows `IF_TYPE_BRIDGE` (`209`) → `Bridge` and `243 | 244` → `Cellular`.
+  - Restored `DriveType::RamDisk` display string `"RAM Disk"`.
+- **Memory & sensor alignment (`sensors/memory.rs`, `linux/memory.rs`, `linux/parsers.rs`, `windows/memory.rs`)**:
+  - Added `ID_SWAP_TOTAL` / `ID_SWAP_AVAILABLE`; Linux emits swap sensors only when `Some(...)` and no longer emits `ID_VIRTUAL_*` or `ID_PAGEFILE_*`. `LinuxMemInfo::{swap_total_bytes, swap_free_bytes}` changed to `Option<u64>`.
+  - Windows computes `commit_limit_bytes` fallback before emitting `ID_COMMIT_LIMIT` and stops emitting misleading `ID_PAGEFILE_*` sensors.
+- **Linux network & storage (`linux/network.rs`, `linux/storage.rs`)**:
+  - Missing/zero `ifindex` now maps to `AdapterId::Unknown` with a non-colliding FNV-1a sensor key; emits `Unavailable` download/upload on first sample and emits `iface_errors_id`.
+  - `enumerate_mounted_volumes()` derives `DriveType` from `/sys/block/<dev>/removable` instead of hardcoding `DriveType::Fixed`.
+  - `DiskHealthInfo::status` now matches `predict_failure_status` (`ReadingStatus::Unsupported`) on Linux.
+- **`SharedMonitor` & alerts (`monitor.rs`)**:
+  - `quick_summary()` cache hits no longer inflate `metrics.read_all`.
+  - `capabilities()` reflects `MonitorConfig` (`enable_vendor_telemetry`, `enable_smart_probe`) and is precomputed immutably on `SharedMonitor` (lock-free).
+  - Neutralized `kernel_nonpaged_bytes` alert wording for Windows + Linux.
+- **Zero-alloc & polish**: Added `QuickSummary::to_prometheus_into(&mut String)`, `impl Borrow<str> for SensorId`, `fold`-based CPU frequency averaging without temporary `Vec`, `saturating_add` in Windows `read_gpu_processes`, bitmask check on Windows `BatteryFlag`, clarified `AdapterId` stability docs, added `Cargo.toml` `exclude` for internal audit docs, and expanded `cargo-semver-checks` CI matrix to `ubuntu-latest` + `windows-latest`.
+
+## [0.9.0-beta.2] — Pre-1.0 SemVer Freeze, Cross-Platform Types & Critical Bug Fixes (`beta` branch)
+
+Resolves all pre-1.0 API/SemVer traps, cross-platform semantic ambiguities, sentinel `0`/`false` fields, and concrete Windows/Linux bugs identified in external audits and Omni Router review. (`stable` remains at `v0.8.0`.)
+
+### Breaking Changes (`0.9.0-beta.1` → `0.9.0-beta.2`)
+- **`MemorySnapshot`**: Replaced ambiguous `total_pagefile_bytes` / `available_pagefile_bytes` / `total_virtual_bytes` / `available_virtual_bytes` with explicit `swap_total_bytes`, `swap_available_bytes`, `process_virtual_total_bytes`, and `process_virtual_available_bytes` (all `Option<u64>`). Linux now returns `ChlError::ProviderFailed` if `/proc/meminfo` is missing or reports `MemTotal: 0`.
+- **Strong `#[non_exhaustive]` enums & identifiers**:
+  - Added `AdapterId` (`WindowsLuid`, `PciBdf`, `InterfaceIndex`, `LocalIndex`, `Unknown`), replacing raw `u64` `luid` on `GpuAdapterInfo::id`, `GpuProcessMemory::adapter_id`, and `NetworkInterfaceInfo::id`.
+  - Added `BusType`, `DriveType`, `NetworkInterfaceType`, and `BatteryChargeState` (all `#[non_exhaustive]`, `Display`, optional `serde`).
+- **Removed remaining sentinel `0`/`false` fields**:
+  - `CpuSnapshot::per_core_frequency_mhz`: `Vec<Option<u32>>`.
+  - `GpuAdapterInfo`: `vendor_id: Option<u32>`, `device_id: Option<u32>`, `shared_memory_total_bytes: Option<u64>`.
+  - `BatteryInfo`: `has_battery: Option<bool>`, `charge_state: BatteryChargeState` + `is_charging(&self) -> bool`.
+  - `NvmeHealthInfo`: removed `Default` derive (no fake healthy `0` default); added `NvmeHealthInfo::new(...)`.
+- **`SensorId`**: Made `.0` private; added `AsRef<str>`.
+- **`ProviderSet` & constructors**: Added `ProviderSet::builder()` / `ProviderSetBuilder`. Unified `HardwareMonitor::with_providers` and `SharedMonitor::with_providers` to return `Result<Self, ChlError>` (removing `try_with_providers`).
+- **`GpuProvider::read_gpu_processes` & `top_gpu_processes`**: Now return `Result<Vec<GpuProcessMemory>, ChlError>`.
+
+### Added, Fixed & CI
+- **`HardwareCapabilities` & `to_prometheus_into(&mut String)`**: Added `monitor.capabilities()` and zero-alloc buffer-reusing Prometheus formatter.
+- **`GpuSnapshot::primary_adapter()`**: Prefers discrete/higher-VRAM physical GPUs on hybrid/Optimus laptops.
+- **`windows/gpu.rs`**: Moved `last_engine_scan` update after `samples_collected() >= 2`, added `is_finite()` guards before `as u64` / engine accumulation, and emitted `Unavailable` instead of `Ok(0)` when total VRAM/shared memory is `0`.
+- **`monitor.rs`**: Unified lock order (`latest_snapshot` → `latest_summary`) in `SharedMonitor::clear_published_caches()`; counted `quick_summary()` fast-path hits in `fast_path_hits`.
+- **`linux/nvml.rs` & `linux/gpu.rs`**: Added individual `// SAFETY:` comments for all `transmute` calls and bounded 30 s retry backoff for NVML probing.
+- **`windows/vendor/amd/adl.rs`**: Recovered poisoned `ADL_ALLOCS` mutex and serialized allocation-growth tests via `ADL_TEST_MUTEX`.
+- **`windows/storage.rs`**: Validated `bytes_returned >= size_of::<STORAGE_PREDICT_FAILURE>()` in `query_predict_failure`; raised drive scan ceiling from 16 to 64 with early stop after 8 consecutive misses past index 15.
+- **`.github/workflows/ci.yml`**: Expanded MSRV `1.88` matrix to `ubuntu-latest` + `windows-latest`; pointed `cargo-semver-checks` at `baseline-rev: v0.8.0` with `fetch-depth: 0`.
+
+## [0.9.0-beta.1] — Pre-1.0 API Polish, FFI `// SAFETY:` & CI Gates (`beta` branch)
+
+Prepares CHL for the `v1.0.0` freeze by converting the last two sentinel-`0` public fields to `Option<u64>`, completing FFI `// SAFETY:` annotations, removing manual lock acquisition from ADL2 tests, expanding live Linux integration tests, and adding MSRV + `cargo-semver-checks` jobs to CI. (`stable` remains at `v0.8.0`.)
+
+### Breaking Changes (`0.8.0` → `0.9.0-beta.1`)
+- **`GpuAdapterInfo::dedicated_vram_total_bytes`**: Changed from `u64` to `Option<u64>` (`None` when unreported instead of `0`).
+- **`SystemSnapshot::uptime_seconds`**: Changed from `u64` to `Option<u64>` (`None` when `/proc/uptime` is unavailable instead of `0`).
+
+### Hardening, CI & Tests
+- **FFI `// SAFETY:` & turbofish (`windows/vendor/nvidia/nvml.rs`, `windows/cpu.rs`)**: Added explicit `// SAFETY:` comments and turbofish `core::mem::transmute::<*mut c_void, ...>()` annotations across all Windows NVML symbol loads and the `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX::Size` read.
+- **ADL2 test hygiene (`windows/vendor/amd/adl.rs`)**: Updated `adl_repeated_adapter_refresh_has_no_allocation_growth` to call `invalidate_adapter_cache()` + `read_adapters()` without manually acquiring `ADL_LOCK`.
+- **CI gates (`.github/workflows/ci.yml`)**: Added `msrv` (`1.88`) and `semver` (`cargo-semver-checks-action`, `continue-on-error: true` during `0.x` beta) jobs.
+- **Linux integration tests (`tests/linux_integration.rs`)**: Expanded from 2 to 6 tests covering `SharedMonitor`, `quick_summary()`, `read_selected()` + Prometheus filtering, `clear_caches()` repeated polling, and live `uptime_seconds.is_some()` / memory counters.
+- Updated `examples/detailed_report.rs`, `examples/dump_hardware.rs`, `tests/windows_integration.rs`, and `src/tests.rs` for `Option<u64>`.
+
 ## [0.8.0] — Linux Parity & Production Fixes (`stable` branch)
 
 Consolidates `v0.8.0-beta.1` and `v0.8.0-beta.2` into `stable`. Zero breaking public API changes; verified on Windows and Ubuntu 24.04.5 LTS Linux (GitHub Codespaces).

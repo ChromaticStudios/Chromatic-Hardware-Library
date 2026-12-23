@@ -17,8 +17,8 @@ use crate::providers::NetworkProvider;
 use crate::providers::windows::utf16_z_to_string;
 use crate::sensors::network as net_sensors;
 use crate::types::{
-    DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkSnapshot, SensorReading, SensorUnit,
-    SensorValue,
+    AdapterId, DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkInterfaceType,
+    NetworkSnapshot, SensorReading, SensorUnit, SensorValue,
 };
 
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
@@ -97,14 +97,17 @@ pub(crate) fn compute_throughput_delta(prev: u64, curr: u64, elapsed_secs: f64) 
     }
 }
 
-fn format_interface_type(if_type: u32) -> String {
+fn format_interface_type(if_type: u32) -> NetworkInterfaceType {
     match if_type {
-        6 => "Ethernet",
-        23 => "PPP",
-        71 => "Wi-Fi",
-        _ => "Other",
+        6 => NetworkInterfaceType::Ethernet,
+        23 => NetworkInterfaceType::Ppp,
+        24 => NetworkInterfaceType::Loopback,
+        71 => NetworkInterfaceType::WiFi,
+        131 => NetworkInterfaceType::Tunnel,
+        209 => NetworkInterfaceType::Bridge,
+        243 | 244 => NetworkInterfaceType::Cellular,
+        _ => NetworkInterfaceType::Unknown,
     }
-    .to_owned()
 }
 
 fn clean_link_speed(bps: u64) -> Option<u64> {
@@ -334,7 +337,7 @@ impl NetworkProvider for WindowsNetworkProvider {
             }
 
             interfaces.push(NetworkInterfaceInfo {
-                luid,
+                id: AdapterId::WindowsLuid(luid),
                 alias,
                 description,
                 interface_type: format_interface_type(row.Type),

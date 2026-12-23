@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::types::BatteryInfo;
+use crate::types::{BatteryChargeState, BatteryInfo};
 
 /// Raw cumulative CPU jiffy counters from `/proc/stat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,14 +179,19 @@ pub(crate) fn parse_proc_cpuinfo(content: &str) -> LinuxCpuInfo {
         &mut per_core_mhz,
     );
 
-    let pkg_count = (packages.len() as u32).max(1);
-    let logical_capped = logical_processors.max(1);
-    let physical_cores = if !physical_cores_set.is_empty() {
-        physical_cores_set.len() as u32
-    } else if let Some(c) = cur_cpu_cores {
-        c.saturating_mul(pkg_count).min(logical_capped).max(1)
+    let (pkg_count, logical_capped, physical_cores) = if logical_processors == 0 {
+        (0, 0, 0)
     } else {
-        logical_capped
+        let pkgs = (packages.len() as u32).max(1);
+        let logical = logical_processors;
+        let phys = if !physical_cores_set.is_empty() {
+            physical_cores_set.len() as u32
+        } else if let Some(c) = cur_cpu_cores {
+            c.saturating_mul(pkgs).min(logical).max(1)
+        } else {
+            logical
+        };
+        (pkgs, logical, phys)
     };
 
     LinuxCpuInfo {
@@ -218,8 +223,8 @@ pub(crate) struct LinuxMemInfo {
     pub slab_bytes: Option<u64>,
     pub s_reclaimable_bytes: Option<u64>,
     pub s_unreclaim_bytes: Option<u64>,
-    pub swap_total_bytes: u64,
-    pub swap_free_bytes: u64,
+    pub swap_total_bytes: Option<u64>,
+    pub swap_free_bytes: Option<u64>,
     pub commit_limit_bytes: Option<u64>,
     pub committed_as_bytes: Option<u64>,
 }
@@ -247,8 +252,8 @@ pub(crate) fn parse_proc_meminfo(content: &str) -> LinuxMemInfo {
             "Slab" => out.slab_bytes = Some(bytes),
             "SReclaimable" => out.s_reclaimable_bytes = Some(bytes),
             "SUnreclaim" => out.s_unreclaim_bytes = Some(bytes),
-            "SwapTotal" => out.swap_total_bytes = bytes,
-            "SwapFree" => out.swap_free_bytes = bytes,
+            "SwapTotal" => out.swap_total_bytes = Some(bytes),
+            "SwapFree" => out.swap_free_bytes = Some(bytes),
             "CommitLimit" => out.commit_limit_bytes = Some(bytes),
             "Committed_AS" => out.committed_as_bytes = Some(bytes),
             _ => {}
@@ -498,22 +503,33 @@ pub(crate) fn compute_rapl_power_watts(
 /// Normalizes `/sys/class/power_supply/*` inputs into CHL [`BatteryInfo`].
 #[must_use]
 pub(crate) fn parse_battery_info(
-    has_battery: bool,
+    has_battery: Option<bool>,
     ac_online: Option<bool>,
     capacity: Option<u8>,
     status: Option<&str>,
 ) -> BatteryInfo {
     let charge_percent = capacity.map(|c| c.min(100));
-    let is_charging = has_battery
-        && status
-            .map(|s| s.trim().eq_ignore_ascii_case("Charging"))
-            .unwrap_or(false);
+    let charge_state = if has_battery != Some(true) {
+        BatteryChargeState::Unknown
+    } else {
+        match status.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("charging") => BatteryChargeState::Charging,
+            Some("discharging") => BatteryChargeState::Discharging,
+            Some("full") => BatteryChargeState::Full,
+            Some("not charging") => BatteryChargeState::NotCharging,
+            _ => BatteryChargeState::Unknown,
+        }
+    };
     BatteryInfo {
         has_battery,
         ac_online,
         charge_percent,
-        is_charging,
+        charge_state,
         remaining_seconds: None,
+        power_watts: None,
+        voltage_volts: None,
+        cycle_count: None,
+        health_percent: None,
     }
 }
 
@@ -549,6 +565,93 @@ pub(crate) fn parse_cache_size_bytes(raw: &str) -> Option<u64> {
             .checked_mul(1024 * 1024 * 1024);
     }
     s.parse::<u64>().ok()
+}
+
+/// Parses `/proc/self/cgroup` into relative `(v2_path, v1_memory_path, v1_cpu_path)` paths
+/// with leading `/` stripped.
+#[must_use]
+pub(crate) fn parse_proc_self_cgroup(
+    content: &str,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let mut v2 = None;
+    let mut v1_mem = None;
+    let mut v1_cpu = None;
+    for line in content.lines() {
+        let mut parts = line.splitn(3, ':');
+        let (Some(hier), Some(controllers), Some(path)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let rel = path.trim().trim_start_matches('/').to_owned();
+        if hier == "0" && controllers.is_empty() {
+            v2 = Some(rel);
+        } else {
+            for ctrl in controllers.split(',') {
+                if ctrl == "memory" {
+                    v1_mem = Some(rel.clone());
+                } else if ctrl == "cpu" {
+                    v1_cpu = Some(rel.clone());
+                }
+            }
+        }
+    }
+    (v2, v1_mem, v1_cpu)
+}
+
+/// Parses cgroup v1 (`cpu.cfs_quota_us`, `cpu.cfs_period_us`) into effective CPU quota in cores.
+#[must_use]
+pub(crate) fn parse_cgroup_v1_cpu_quota(
+    quota_us: Option<&str>,
+    period_us: Option<&str>,
+) -> Option<f64> {
+    let quota = quota_us?.trim().parse::<f64>().ok()?;
+    let period = period_us?.trim().parse::<f64>().ok()?;
+    (quota.is_finite() && period.is_finite() && quota > 0.0 && period > 0.0)
+        .then_some(quota / period)
+}
+
+/// Parses cgroup v2 (`memory.max`, `memory.current`, `cpu.max`) into [`crate::types::ContainerLimits`].
+///
+/// Returns `None` unless at least one **actual resource limit** (`memory_limit_bytes` or
+/// `cpu_quota_cores`) is configured, preventing false positives on bare-metal hosts without limits.
+#[must_use]
+pub(crate) fn parse_cgroup_v2_limits(
+    memory_max: Option<&str>,
+    memory_current: Option<&str>,
+    cpu_max: Option<&str>,
+) -> Option<crate::types::ContainerLimits> {
+    let memory_limit_bytes = memory_max
+        .map(str::trim)
+        .filter(|&s| !s.is_empty() && s != "max")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&v| v > 0 && v < (1u64 << 60));
+
+    let memory_current_bytes = memory_current
+        .map(str::trim)
+        .and_then(|s| s.parse::<u64>().ok());
+
+    let cpu_quota_cores = cpu_max.and_then(|raw| {
+        let mut parts = raw.split_whitespace();
+        let quota_str = parts.next()?;
+        if quota_str == "max" {
+            return None;
+        }
+        let quota = quota_str.parse::<f64>().ok()?;
+        let period = parts.next()?.parse::<f64>().ok()?;
+        (quota.is_finite() && period.is_finite() && quota > 0.0 && period > 0.0)
+            .then_some(quota / period)
+    });
+
+    if memory_limit_bytes.is_none() && cpu_quota_cores.is_none() {
+        None
+    } else {
+        Some(crate::types::ContainerLimits {
+            memory_limit_bytes,
+            memory_current_bytes,
+            cpu_quota_cores,
+        })
+    }
 }
 
 /// Natural sort comparison for sysfs names (`nvme2n1` < `nvme10n1`, `hwmon2` < `hwmon10`).

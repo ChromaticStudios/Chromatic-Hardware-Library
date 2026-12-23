@@ -66,7 +66,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    \"architecture\": {},",
         json_escape(&snap.system.os.architecture)
     );
-    println!("    \"uptime_seconds\": {}", snap.system.uptime_seconds);
+    println!(
+        "    \"uptime_seconds\": {}",
+        json_opt_u64(snap.system.uptime_seconds)
+    );
     println!("  }},");
 
     println!("  \"hardware\": {{");
@@ -94,7 +97,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    \"bios_version\": {},",
         json_opt_str(snap.system.hardware.bios_version.as_deref())
     );
-    println!("    \"has_battery\": {},", snap.system.battery.has_battery);
+    println!(
+        "    \"has_battery\": {},",
+        snap.system
+            .battery
+            .has_battery
+            .map_or_else(|| "null".to_owned(), |b| b.to_string())
+    );
     println!(
         "    \"ac_online\": {}",
         snap.system
@@ -162,11 +171,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("      \"name\": {},", json_escape(&gpu.name));
         println!(
             "      \"vendor_id\": {},",
-            json_escape(&format!("0x{:04X}", gpu.vendor_id))
+            json_opt_str(gpu.vendor_id.map(|v| format!("0x{v:04X}")).as_deref())
         );
         println!(
             "      \"device_id\": {},",
-            json_escape(&format!("0x{:04X}", gpu.device_id))
+            json_opt_str(gpu.device_id.map(|v| format!("0x{v:04X}")).as_deref())
         );
         println!(
             "      \"subsys_id\": {},",
@@ -184,7 +193,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("      \"is_software\": {},", gpu.is_software);
         println!(
             "      \"dedicated_vram_total_bytes\": {},",
-            gpu.dedicated_vram_total_bytes
+            json_opt_u64(gpu.dedicated_vram_total_bytes)
         );
         println!(
             "      \"dedicated_vram_used_bytes\": {},",
@@ -217,7 +226,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("    {{");
         println!("      \"index\": {},", d.index);
         println!("      \"model\": {},", json_escape(&d.model));
-        println!("      \"bus_type\": {},", json_escape(&d.bus_type));
+        println!(
+            "      \"bus_type\": {},",
+            json_escape(&d.bus_type.to_string())
+        );
         println!(
             "      \"capacity_bytes\": {},",
             json_opt_u64(d.capacity_bytes)

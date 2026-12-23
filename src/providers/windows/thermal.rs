@@ -54,6 +54,8 @@ impl ThermalProvider for WindowsThermalProvider {
                 SensorUnit::Celsius,
                 DataSource::Pdh,
             )],
+            fans: Vec::new(),
+            voltages: Vec::new(),
         };
 
         if !self.enabled {
@@ -103,6 +105,10 @@ impl ThermalProvider for WindowsThermalProvider {
             return Ok(unavailable());
         }
 
-        Ok(ThermalSnapshot { sensors })
+        Ok(ThermalSnapshot {
+            sensors,
+            fans: Vec::new(),
+            voltages: Vec::new(),
+        })
     }
 }

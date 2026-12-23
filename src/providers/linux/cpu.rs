@@ -47,6 +47,8 @@ pub struct LinuxCpuProvider {
     cpuinfo_fallback_mhz: Vec<u32>,
     cached_temp_path: Option<PathBuf>,
     temp_path_probed: bool,
+    core_package_ids: Vec<Option<u32>>,
+    thermal_throttle_supported: Option<bool>,
     rapl_domains: Vec<RaplDomainState>,
 }
 
@@ -54,16 +56,24 @@ impl LinuxCpuProvider {
     /// Initializes static CPU metadata and primes baseline `/proc/stat` counters.
     #[must_use]
     pub fn new() -> Self {
-        let parsed = fs::read_to_string("/proc/cpuinfo")
-            .map(|s| parse_proc_cpuinfo(&s))
-            .unwrap_or(LinuxCpuInfo {
-                name: "Linux CPU".to_owned(),
-                vendor: "Unknown".to_owned(),
-                physical_cores: 1,
-                logical_processors: 1,
-                packages: 1,
-                per_core_mhz: Vec::new(),
-            });
+        let (parsed, topology_available) = match fs::read_to_string("/proc/cpuinfo") {
+            Ok(s) => {
+                let p = parse_proc_cpuinfo(&s);
+                let ok = p.physical_cores > 0 && p.logical_processors > 0;
+                (p, ok)
+            }
+            Err(_) => (
+                LinuxCpuInfo {
+                    name: "Unknown CPU".to_owned(),
+                    vendor: "Unknown".to_owned(),
+                    physical_cores: 0,
+                    logical_processors: 0,
+                    packages: 0,
+                    per_core_mhz: Vec::new(),
+                },
+                false,
+            ),
+        };
 
         let (prev_total, prev_cores) = fs::read_to_string("/proc/stat")
             .map(|s| parse_proc_stat(&s))
@@ -72,6 +82,7 @@ impl LinuxCpuProvider {
         let rapl_domains = discover_rapl_domains();
         let caches = read_linux_cpu_caches(parsed.logical_processors as usize);
         let efficiency_classes = read_linux_efficiency_classes(parsed.logical_processors as usize);
+        let core_package_ids = read_linux_core_package_ids(parsed.logical_processors as usize);
 
         Self {
             info: CpuInfo {
@@ -80,6 +91,7 @@ impl LinuxCpuProvider {
                 physical_cores: parsed.physical_cores,
                 logical_processors: parsed.logical_processors,
                 packages: parsed.packages,
+                topology_available,
                 caches,
                 efficiency_classes,
             },
@@ -91,6 +103,8 @@ impl LinuxCpuProvider {
             cpuinfo_fallback_mhz: parsed.per_core_mhz,
             cached_temp_path: None,
             temp_path_probed: false,
+            core_package_ids,
+            thermal_throttle_supported: None,
             rapl_domains,
         }
     }
@@ -111,6 +125,7 @@ impl CpuProvider for LinuxCpuProvider {
         self.last_per_core_util.clear();
         self.cached_temp_path = None;
         self.temp_path_probed = false;
+        self.thermal_throttle_supported = None;
         self.rapl_domains = discover_rapl_domains();
     }
 
@@ -223,7 +238,7 @@ impl CpuProvider for LinuxCpuProvider {
             sensors.push(cpu_sensors::frequency_reading(
                 cpu_sensors::core_frequency_id(idx),
                 format!("CPU Logical Core {idx} Frequency"),
-                Some(mhz),
+                mhz,
                 DataSource::SysFs,
             ));
         }
@@ -284,6 +299,16 @@ impl CpuProvider for LinuxCpuProvider {
             ));
         }
 
+        let thermal_throttle_count = if self.thermal_throttle_supported == Some(false) {
+            None
+        } else {
+            let count = read_linux_thermal_throttle_count(core_count, &self.core_package_ids);
+            if self.thermal_throttle_supported.is_none() {
+                self.thermal_throttle_supported = Some(count.is_some());
+            }
+            count
+        };
+
         Ok(CpuSnapshot {
             info: self.info.clone(),
             total_utilization_percent,
@@ -293,15 +318,68 @@ impl CpuProvider for LinuxCpuProvider {
             per_core_frequency_mhz,
             package_temperature_celsius,
             package_power_watts,
+            thermal_throttle_count,
             sensors,
         })
+    }
+}
+
+fn read_linux_core_package_ids(core_count: usize) -> Vec<Option<u32>> {
+    (0..core_count)
+        .map(|idx| {
+            let path = format!("/sys/devices/system/cpu/cpu{idx}/topology/physical_package_id");
+            read_trimmed(Path::new(&path)).and_then(|s| s.parse::<u32>().ok())
+        })
+        .collect()
+}
+
+fn read_linux_thermal_throttle_count(
+    core_count: usize,
+    core_package_ids: &[Option<u32>],
+) -> Option<u64> {
+    let mut pkg_seen = std::collections::BTreeSet::new();
+    let mut pkg_sum: u64 = 0;
+    let mut any_pkg = false;
+    let mut core_sum: u64 = 0;
+    let mut any_core = false;
+
+    for idx in 0..core_count {
+        let base = format!("/sys/devices/system/cpu/cpu{idx}");
+        let pkg_id = core_package_ids
+            .get(idx)
+            .copied()
+            .flatten()
+            .unwrap_or(idx as u32);
+        if !pkg_seen.contains(&pkg_id) {
+            let pkg_path = format!("{base}/thermal_throttle/package_throttle_count");
+            if let Some(cnt) =
+                read_trimmed(Path::new(&pkg_path)).and_then(|s| s.parse::<u64>().ok())
+            {
+                pkg_seen.insert(pkg_id);
+                pkg_sum = pkg_sum.saturating_add(cnt);
+                any_pkg = true;
+            }
+        }
+        let core_path = format!("{base}/thermal_throttle/core_throttle_count");
+        if let Some(cnt) = read_trimmed(Path::new(&core_path)).and_then(|s| s.parse::<u64>().ok()) {
+            core_sum = core_sum.saturating_add(cnt);
+            any_core = true;
+        }
+    }
+
+    if any_pkg {
+        Some(pkg_sum)
+    } else if any_core {
+        Some(core_sum)
+    } else {
+        None
     }
 }
 
 fn read_linux_frequencies(
     core_count: usize,
     fallback_mhz: &mut Vec<u32>,
-) -> (Option<u32>, Option<u32>, Vec<u32>) {
+) -> (Option<u32>, Option<u32>, Vec<Option<u32>>) {
     let mut per_core = Vec::with_capacity(core_count);
     let mut max_mhz: Option<u32> = None;
     let mut any_cpufreq = false;
@@ -312,7 +390,10 @@ fn read_linux_frequencies(
             .and_then(|s| s.parse::<u64>().ok());
         if let Some(k) = cur_khz {
             any_cpufreq = true;
-            per_core.push((k / 1000) as u32);
+            let m = (k / 1000) as u32;
+            per_core.push((m > 0).then_some(m));
+        } else {
+            per_core.push(None);
         }
         if let Some(mkhz) = read_trimmed(Path::new(&format!("{base}/cpuinfo_max_freq")))
             .and_then(|s| s.parse::<u64>().ok())
@@ -323,21 +404,21 @@ fn read_linux_frequencies(
     }
 
     if !any_cpufreq {
+        per_core.clear();
         if let Ok(content) = fs::read_to_string("/proc/cpuinfo") {
             let live = parse_proc_cpuinfo(&content).per_core_mhz;
             if !live.is_empty() {
                 *fallback_mhz = live;
             }
         }
-        per_core.extend_from_slice(fallback_mhz);
+        per_core.extend(fallback_mhz.iter().map(|&v| (v > 0).then_some(v)));
     }
 
-    let avg_cur = if per_core.is_empty() {
-        None
-    } else {
-        let sum: u64 = per_core.iter().map(|&v| u64::from(v)).sum();
-        Some((sum / per_core.len() as u64) as u32)
-    };
+    let (sum, count) = per_core
+        .iter()
+        .flatten()
+        .fold((0u64, 0u64), |(s, c), &v| (s + u64::from(v), c + 1));
+    let avg_cur = (count > 0).then(|| (sum / count) as u32);
 
     (avg_cur, max_mhz, per_core)
 }

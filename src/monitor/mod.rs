@@ -1,19 +1,29 @@
 //! Core monitoring engine and snapshot orchestration.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
 
-use crate::config::{AlertThresholds, MonitorConfig, MonitorState};
+mod alerts;
+mod loop_runner;
+mod shared;
+
+#[cfg(not(test))]
+use alerts::collect_hardware_alerts_with_gpu;
+use alerts::{PollOutcome, ProviderBreaker, breaker_index, provider_error_reading};
+#[cfg(test)]
+pub(crate) use alerts::{collect_hardware_alerts, collect_hardware_alerts_with_gpu};
+pub use loop_runner::{MonitorLoop, MonitorSubscription};
+pub use shared::SharedMonitor;
+
+use crate::config::{MonitorConfig, MonitorState};
 use crate::error::ChlError;
 use crate::metrics::MonitorMetrics;
 use crate::providers::ProviderSet;
 use crate::types::hardware::{ALL_CATEGORIES_MASK, sum_opt_watts};
 use crate::types::{
-    AlertEvidence, AlertSeverity, CpuSnapshot, DataFreshness, DataSource, GpuProcessMemory,
-    GpuSnapshot, HardwareAlert, HardwareCategory, HardwareSnapshot, MemorySnapshot,
-    NetworkSnapshot, ProcessInfo, QuickSummary, ReadingStatus, SensorReading, SensorUnit,
-    StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    CpuSnapshot, DataFreshness, GpuProcessMemory, GpuSnapshot, HardwareCapabilities,
+    HardwareCategory, HardwareSnapshot, MemorySnapshot, NetworkSnapshot, ProcessInfo, QuickSummary,
+    SensorReading, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
 
 /// Main entry point for querying hardware telemetry in CHL.
@@ -114,29 +124,44 @@ impl HardwareMonitor {
         }
     }
 
-    /// Creates a [`HardwareMonitor`] from an explicit [`ProviderSet`].
+    /// Creates a validated [`HardwareMonitor`] from an explicit [`ProviderSet`].
     ///
     /// Useful for dependency injection, custom providers, and deterministic unit tests.
-    /// Note: for backwards compatibility in `0.5.x`, this infallible constructor does **not** call
-    /// [`AlertThresholds::validate`]. Prefer [`HardwareMonitor::try_with_providers`] when validating
-    /// untrusted configurations.
-    #[must_use]
-    pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
-        Self::with_providers_internal(config, providers, false, MonitorState::Active)
-    }
-
-    /// Validated variant of [`HardwareMonitor::with_providers`] that checks [`AlertThresholds::validate`].
-    pub fn try_with_providers(
-        config: MonitorConfig,
-        providers: ProviderSet,
-    ) -> Result<Self, ChlError> {
+    /// Returns [`ChlError::InvalidConfig`] if `alert_thresholds` are invalid or if
+    /// `config.initial_state` is [`MonitorState::Inactive`].
+    pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Result<Self, ChlError> {
         config.alert_thresholds.validate()?;
         if config.initial_state == MonitorState::Inactive {
             return Err(ChlError::InvalidConfig(
                 "cannot initialize a custom-provider monitor in Inactive state".to_owned(),
             ));
         }
-        Ok(Self::with_providers(config, providers))
+        Ok(Self::with_providers_internal(
+            config,
+            providers,
+            false,
+            MonitorState::Active,
+        ))
+    }
+
+    /// Returns platform, build-time, and config-gated telemetry capabilities for this monitor.
+    #[must_use]
+    pub fn capabilities(&self) -> HardwareCapabilities {
+        let is_win = cfg!(windows);
+        let is_linux = cfg!(target_os = "linux");
+        let pawnio = cfg!(feature = "experimental-pawnio");
+        HardwareCapabilities {
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            cpu_temperature: is_linux || (is_win && pawnio),
+            cpu_power_watts: is_linux || (is_win && pawnio),
+            gpu_vendor_telemetry: (is_win || is_linux) && self.config.enable_vendor_telemetry,
+            gpu_process_memory: is_win || is_linux,
+            nvme_smart_health: is_win && self.config.enable_smart_probe,
+            battery_telemetry: is_win || is_linux,
+            pawnio_compiled: pawnio,
+            prometheus_enabled: cfg!(feature = "prometheus"),
+        }
     }
 
     fn with_providers_internal(
@@ -209,10 +234,9 @@ impl HardwareMonitor {
             self.providers = Some(create_native_providers(&self.config)?);
         }
         self.state = MonitorState::Active;
-        Ok(self
-            .providers
+        self.providers
             .as_mut()
-            .expect("providers initialized above"))
+            .ok_or_else(|| ChlError::InitializationFailed("providers unavailable".to_owned()))
     }
 
     fn poll_with_breaker<T>(
@@ -233,12 +257,11 @@ impl HardwareMonitor {
         }
         self.state = MonitorState::Active;
         let include_processes = self.config.include_processes;
-        let res = {
-            let providers = self
-                .providers
-                .as_mut()
-                .expect("providers initialized above");
-            op(providers, include_processes)
+        let res = match self.providers.as_mut() {
+            Some(providers) => op(providers, include_processes),
+            None => Err(ChlError::InitializationFailed(
+                "providers unavailable".to_owned(),
+            )),
         };
         match res {
             Ok(val) => {
@@ -359,7 +382,12 @@ impl HardwareMonitor {
             Vec::new()
         };
 
-        let alerts = collect_hardware_alerts(&memory, &storage, &self.config.alert_thresholds);
+        let alerts = collect_hardware_alerts_with_gpu(
+            &memory,
+            &storage,
+            Some(&gpu),
+            &self.config.alert_thresholds,
+        );
 
         let arc = Arc::new(HardwareSnapshot {
             timestamp: SystemTime::now(),
@@ -463,7 +491,12 @@ impl HardwareMonitor {
         };
 
         let alerts = if want_mem || want_storage {
-            collect_hardware_alerts(&memory, &storage, &self.config.alert_thresholds)
+            collect_hardware_alerts_with_gpu(
+                &memory,
+                &storage,
+                want_gpu.then_some(&gpu),
+                &self.config.alert_thresholds,
+            )
         } else {
             Vec::new()
         };
@@ -866,6 +899,8 @@ impl HardwareMonitor {
                             HardwareCategory::Thermal,
                             &err,
                         )],
+                        fans: Vec::new(),
+                        voltages: Vec::new(),
                     },
                     true,
                     true,
@@ -879,6 +914,8 @@ impl HardwareMonitor {
                             HardwareCategory::Thermal,
                             &err,
                         )],
+                        fans: Vec::new(),
+                        voltages: Vec::new(),
                     },
                     false,
                     true,
@@ -910,13 +947,11 @@ impl HardwareMonitor {
     }
 
     /// Returns the top `limit` processes sorted by dedicated GPU VRAM usage descending (on demand).
-    pub fn top_gpu_processes(&mut self, limit: usize) -> Vec<GpuProcessMemory> {
-        let Ok(providers) = self.ensure_providers_ready() else {
-            return Vec::new();
-        };
-        let mut list = providers.gpu.read_gpu_processes();
+    pub fn top_gpu_processes(&mut self, limit: usize) -> Result<Vec<GpuProcessMemory>, ChlError> {
+        let providers = self.ensure_providers_ready()?;
+        let mut list = providers.gpu.read_gpu_processes()?;
         list.truncate(limit);
-        list
+        Ok(list)
     }
 
     /// 1-liner: queries only the GPU subsystem and returns primary GPU power draw in Watts.
@@ -1007,428 +1042,6 @@ impl HardwareMonitor {
     }
 }
 
-struct PublishedSnapshot {
-    captured_at: Instant,
-    latest: Arc<HardwareSnapshot>,
-    cached: OnceLock<Arc<HardwareSnapshot>>,
-}
-
-impl PublishedSnapshot {
-    fn new(captured_at: Instant, latest: Arc<HardwareSnapshot>) -> Self {
-        Self {
-            captured_at,
-            latest,
-            cached: OnceLock::new(),
-        }
-    }
-
-    fn cached_arc(&self) -> Arc<HardwareSnapshot> {
-        if self.latest.freshness == DataFreshness::Cached {
-            return Arc::clone(&self.latest);
-        }
-        Arc::clone(self.cached.get_or_init(|| {
-            let mut c = (*self.latest).clone();
-            c.freshness = DataFreshness::Cached;
-            Arc::new(c)
-        }))
-    }
-}
-
-/// Thread-safe, single-flight wrapper around [`HardwareMonitor`].
-///
-/// Multiple worker or UI threads can hold `&SharedMonitor` (or `Arc<SharedMonitor>`) and poll
-/// concurrently; with `min_refresh_interval` or `category_cache_ttl` enabled, simultaneous bursts
-/// coalesce cleanly onto a shared [`Arc<HardwareSnapshot>`] with zero snapshot cloning.
-///
-/// # Example
-/// ```no_run
-/// use std::sync::Arc;
-/// use chromatic_hardware::SharedMonitor;
-///
-/// let monitor = Arc::new(SharedMonitor::new()?);
-/// let snap = monitor.read_all()?;
-/// println!("GPU W: {:?}", snap.gpu_power_watts());
-/// # Ok::<(), chromatic_hardware::ChlError>(())
-/// ```
-pub struct SharedMonitor {
-    inner: Mutex<HardwareMonitor>,
-    latest_snapshot: RwLock<Option<PublishedSnapshot>>,
-    latest_summary: RwLock<Option<(Instant, QuickSummary)>>,
-    min_refresh_interval: Option<Duration>,
-    fast_path_hits: AtomicU64,
-}
-
-impl SharedMonitor {
-    fn from_monitor(monitor: HardwareMonitor) -> Self {
-        let min_refresh_interval = monitor.config().min_refresh_interval;
-        Self {
-            inner: Mutex::new(monitor),
-            latest_snapshot: RwLock::new(None),
-            latest_summary: RwLock::new(None),
-            min_refresh_interval,
-            fast_path_hits: AtomicU64::new(0),
-        }
-    }
-
-    /// Initializes a [`SharedMonitor`] with [`MonitorConfig::default()`].
-    pub fn new() -> Result<Self, ChlError> {
-        Ok(Self::from_monitor(HardwareMonitor::new()?))
-    }
-
-    /// Creates a dormant [`SharedMonitor`] in [`MonitorState::Inactive`] with near-`0 B` overhead.
-    pub fn new_inactive() -> Result<Self, ChlError> {
-        Ok(Self::from_monitor(HardwareMonitor::new_inactive()?))
-    }
-
-    /// Initializes a [`SharedMonitor`] with custom config and explicit initial [`MonitorState`].
-    pub fn with_state(config: MonitorConfig, state: MonitorState) -> Result<Self, ChlError> {
-        Ok(Self::from_monitor(HardwareMonitor::with_state(
-            config, state,
-        )?))
-    }
-
-    /// Initializes a [`SharedMonitor`] with custom [`MonitorConfig`].
-    pub fn with_config(config: MonitorConfig) -> Result<Self, ChlError> {
-        Ok(Self::from_monitor(HardwareMonitor::with_config(config)?))
-    }
-
-    /// Creates a [`SharedMonitor`] from an explicit [`ProviderSet`].
-    ///
-    /// Note: does not validate [`AlertThresholds`] for backwards compatibility; use
-    /// [`SharedMonitor::try_with_providers`] for validated construction.
-    #[must_use]
-    pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
-        Self::from_monitor(HardwareMonitor::with_providers(config, providers))
-    }
-
-    /// Validated variant of [`SharedMonitor::with_providers`].
-    pub fn try_with_providers(
-        config: MonitorConfig,
-        providers: ProviderSet,
-    ) -> Result<Self, ChlError> {
-        Ok(Self::from_monitor(HardwareMonitor::try_with_providers(
-            config, providers,
-        )?))
-    }
-
-    fn lock(&self) -> MutexGuard<'_, HardwareMonitor> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn read_latest(&self) -> RwLockReadGuard<'_, Option<PublishedSnapshot>> {
-        self.latest_snapshot
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn write_latest(&self) -> RwLockWriteGuard<'_, Option<PublishedSnapshot>> {
-        self.latest_snapshot
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Returns the most recently published [`Arc<HardwareSnapshot>`] without blocking active polls.
-    ///
-    /// Ideal for high-FPS overlays, UI render loops, or concurrent readers that must never stall
-    /// behind an in-flight storage/GPU poll. Returns `None` before the first [`Self::read_all`] or
-    /// after caches are cleared via `clear_caches()`, `trim_memory()`, or `set_state(Inactive)`.
-    #[must_use]
-    pub fn latest_snapshot(&self) -> Option<Arc<HardwareSnapshot>> {
-        self.read_latest()
-            .as_ref()
-            .map(|pub_snap| Arc::clone(&pub_snap.latest))
-    }
-
-    /// Polls all subsystems, returning a zero-clone shared [`Arc<HardwareSnapshot>`].
-    ///
-    /// When `min_refresh_interval` is configured and the cached snapshot is still fresh,
-    /// readers take only a non-blocking `RwLock::read()` and never contend on the polling `Mutex`,
-    /// always returning [`DataFreshness::Cached`].
-    pub fn read_all(&self) -> Result<Arc<HardwareSnapshot>, ChlError> {
-        let active_interval = self.min_refresh_interval.filter(|i| !i.is_zero());
-        if let Some(interval) = active_interval {
-            let latest = self.read_latest();
-            if let Some(pub_snap) = latest.as_ref()
-                && pub_snap.captured_at.elapsed() < interval
-            {
-                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(pub_snap.cached_arc());
-            }
-        }
-
-        // Strict lock order: always acquire `inner` before `latest_snapshot` so concurrent
-        // `read_all()`, `clear_caches()`, `set_state()`, and `trim_memory()` cannot resurrect
-        // stale snapshots or invert publication order.
-        let mut inner = self.lock();
-
-        // Double-checked locking: coalesce burst waiters onto the snapshot just published by
-        // the winning thread without entering `read_all_shared()`, cloning twice, taking
-        // `write_latest()`, or degrading `latest_snapshot().freshness` from Fresh to Cached.
-        if let Some(interval) = active_interval {
-            let latest = self.read_latest();
-            if let Some(pub_snap) = latest.as_ref()
-                && pub_snap.captured_at.elapsed() < interval
-            {
-                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
-                drop(inner);
-                return Ok(pub_snap.cached_arc());
-            }
-        }
-
-        let misses_before = inner.metrics().read_all.cache_misses;
-        let snap = inner.read_all_shared()?;
-        // Only skip republishing when `read_all_shared()` served a whole-interval
-        // `min_refresh_interval` cache hit; partial polls where some categories hit
-        // `category_cache_ttl` MUST still advance `latest_snapshot()` and `captured_at`.
-        if inner.metrics().read_all.cache_misses == misses_before && self.read_latest().is_some() {
-            return Ok(snap);
-        }
-
-        let captured_at = Instant::now();
-        let old = {
-            let mut guard = self.write_latest();
-            guard.replace(PublishedSnapshot::new(captured_at, Arc::clone(&snap)))
-        };
-        drop(inner);
-        drop(old);
-        Ok(snap)
-    }
-
-    /// Polls only the requested hardware categories.
-    pub fn read_selected(
-        &self,
-        categories: &[HardwareCategory],
-    ) -> Result<HardwareSnapshot, ChlError> {
-        self.lock().read_selected(categories)
-    }
-
-    /// Queries CPU telemetry.
-    #[must_use]
-    pub fn cpu(&self) -> CpuSnapshot {
-        self.lock().cpu()
-    }
-
-    /// Queries memory telemetry.
-    #[must_use]
-    pub fn memory(&self) -> MemorySnapshot {
-        self.lock().memory()
-    }
-
-    /// Queries GPU telemetry.
-    #[must_use]
-    pub fn gpu(&self) -> GpuSnapshot {
-        self.lock().gpu()
-    }
-
-    /// Queries storage telemetry.
-    #[must_use]
-    pub fn storage(&self) -> StorageSnapshot {
-        self.lock().storage()
-    }
-
-    /// Queries network telemetry.
-    #[must_use]
-    pub fn network(&self) -> NetworkSnapshot {
-        self.lock().network()
-    }
-
-    /// Queries system telemetry.
-    #[must_use]
-    pub fn system(&self) -> SystemSnapshot {
-        self.lock().system()
-    }
-
-    /// Queries thermal telemetry.
-    #[must_use]
-    pub fn thermal(&self) -> ThermalSnapshot {
-        self.lock().thermal()
-    }
-
-    /// Returns a snapshot of internal latency and cache hit/miss counters, including
-    /// non-blocking [`SharedMonitor::read_all`] fast-path hits.
-    #[must_use]
-    pub fn metrics(&self) -> MonitorMetrics {
-        let inner = self.lock();
-        let mut metrics = inner.metrics().clone();
-        let fast_hits = self.fast_path_hits.load(Ordering::Acquire);
-        metrics.read_all.calls = metrics.read_all.calls.saturating_add(fast_hits);
-        metrics.read_all.cache_hits = metrics.read_all.cache_hits.saturating_add(fast_hits);
-        metrics
-    }
-
-    /// Resets accumulated instrumentation counters.
-    pub fn reset_metrics(&self) {
-        let mut inner = self.lock();
-        inner.reset_metrics();
-        self.fast_path_hits.swap(0, Ordering::AcqRel);
-    }
-
-    /// Clears internal snapshot caches and published `latest_snapshot()` while keeping providers
-    /// initialized and open circuit breakers intact. Does **not** call `EmptyWorkingSet`.
-    pub fn clear_caches(&self) {
-        let mut inner = self.lock();
-        inner.clear_caches();
-        let old = self.write_latest().take();
-        *self
-            .latest_summary
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = None;
-        drop(inner);
-        drop(old);
-    }
-
-    /// Clears internal snapshot caches and manually asks Windows to trim cold pages via
-    /// `EmptyWorkingSet(GetCurrentProcess())`.
-    ///
-    /// # Warning
-    /// On Windows, `EmptyWorkingSet` trims working-set pages across the **entire host process**
-    /// (not just CHL buffers), which can induce hard/soft page-fault micro-stutters on latency-sensitive
-    /// render loops or games. Prefer calling this explicitly only in background tray apps when idle;
-    /// [`Self::clear_caches`] and [`MonitorState::Inactive`] do **not** call `EmptyWorkingSet`.
-    pub fn trim_memory(&self) {
-        let mut inner = self.lock();
-        inner.trim_memory();
-        let old = self.write_latest().take();
-        *self
-            .latest_summary
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = None;
-        drop(inner);
-        drop(old);
-    }
-
-    /// Returns the current lifecycle operating mode (`Inactive` or `Active`).
-    #[must_use]
-    pub fn state(&self) -> MonitorState {
-        self.lock().state()
-    }
-
-    /// Transitions the monitor between [`MonitorState::Inactive`] and [`MonitorState::Active`].
-    pub fn set_state(&self, state: MonitorState) -> Result<(), ChlError> {
-        let mut inner = self.lock();
-        let res = inner.set_state(state);
-        let old = if res.is_ok() && matches!(state, MonitorState::Inactive) {
-            *self
-                .latest_summary
-                .write()
-                .unwrap_or_else(|e| e.into_inner()) = None;
-            self.write_latest().take()
-        } else {
-            None
-        };
-        drop(inner);
-        drop(old);
-        res
-    }
-
-    /// 1-liner: queries only GPU telemetry and returns primary GPU power draw in Watts.
-    #[must_use]
-    pub fn gpu_power_watts(&self) -> Option<f64> {
-        self.lock().gpu_power_watts()
-    }
-
-    /// 1-liner: queries only GPU telemetry and sums available Watts across physical GPUs.
-    #[must_use]
-    pub fn total_gpu_power_watts(&self) -> Option<f64> {
-        self.lock().total_gpu_power_watts()
-    }
-
-    /// 1-liner: queries only GPU telemetry and returns primary GPU temperature in Celsius.
-    #[must_use]
-    pub fn gpu_temp_celsius(&self) -> Option<f64> {
-        self.lock().gpu_temp_celsius()
-    }
-
-    /// 1-liner: queries only GPU telemetry and returns primary GPU utilization percentage.
-    #[must_use]
-    pub fn gpu_usage_percent(&self) -> Option<f64> {
-        self.lock().gpu_usage_percent()
-    }
-
-    /// 1-liner: queries only CPU telemetry and returns CPU package power draw in Watts
-    /// (Linux `powercap` RAPL, or Windows `experimental-pawnio` when available).
-    #[must_use]
-    pub fn cpu_power_watts(&self) -> Option<f64> {
-        self.lock().cpu_power_watts()
-    }
-
-    /// 1-liner: queries only CPU telemetry and returns CPU package temperature in Celsius
-    /// (Linux `hwmon`, or Windows `experimental-pawnio` when available).
-    #[must_use]
-    pub fn cpu_temp_celsius(&self) -> Option<f64> {
-        self.lock().cpu_temp_celsius()
-    }
-
-    /// 1-liner: queries only CPU telemetry and returns total CPU utilization percentage.
-    #[must_use]
-    pub fn cpu_usage_percent(&self) -> Option<f64> {
-        self.lock().cpu_usage_percent()
-    }
-
-    /// 1-liner: queries only memory and returns physical RAM utilization percentage (`0.0..=100.0`),
-    /// or `None` if memory telemetry failed.
-    #[must_use]
-    pub fn memory_usage_percent(&self) -> Option<f64> {
-        self.lock().memory_usage_percent()
-    }
-
-    /// 1-liner: queries only CPU + GPU and sums directly measured power draw in Watts.
-    #[must_use]
-    pub fn measured_power_watts(&self) -> Option<f64> {
-        self.lock().measured_power_watts()
-    }
-
-    /// Polls **only** CPU, memory, and GPU and returns a minimal flat [`QuickSummary`] for overlays/HUDs.
-    ///
-    /// When `min_refresh_interval` is active and a fresh published snapshot exists, this serves the
-    /// summary non-blocking from `latest_snapshot` without acquiring the polling `Mutex`.
-    #[must_use]
-    pub fn quick_summary(&self) -> QuickSummary {
-        let active_interval = self.min_refresh_interval.filter(|i| !i.is_zero());
-        if let Some(interval) = active_interval {
-            if let Some(pub_snap) = self.read_latest().as_ref()
-                && pub_snap.captured_at.elapsed() < interval
-            {
-                return pub_snap.latest.quick_summary();
-            }
-            if let Some((captured_at, summary)) = self
-                .latest_summary
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                && captured_at.elapsed() < interval
-            {
-                return summary.clone();
-            }
-        }
-        let mut inner = self.lock();
-        if let Some(interval) = active_interval {
-            if let Some(pub_snap) = self.read_latest().as_ref()
-                && pub_snap.captured_at.elapsed() < interval
-            {
-                return pub_snap.latest.quick_summary();
-            }
-            if let Some((captured_at, summary)) = self
-                .latest_summary
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                && captured_at.elapsed() < interval
-            {
-                return summary.clone();
-            }
-        }
-        let summary = inner.quick_summary();
-        if active_interval.is_some() && summary.has_any_value() {
-            *self
-                .latest_summary
-                .write()
-                .unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), summary.clone()));
-        }
-        summary
-    }
-}
-
 fn flatten_category_sensors(
     cpu: &CpuSnapshot,
     memory: &MemorySnapshot,
@@ -1444,7 +1057,9 @@ fn flatten_category_sensors(
         + storage.sensors.len()
         + network.sensors.len()
         + system.sensors.len()
-        + thermal.sensors.len();
+        + thermal.sensors.len()
+        + thermal.fans.len()
+        + thermal.voltages.len();
     let mut list = Vec::with_capacity(total_sensors);
     list.extend(cpu.sensors.iter().cloned());
     list.extend(memory.sensors.iter().cloned());
@@ -1453,6 +1068,8 @@ fn flatten_category_sensors(
     list.extend(network.sensors.iter().cloned());
     list.extend(system.sensors.iter().cloned());
     list.extend(thermal.sensors.iter().cloned());
+    list.extend(thermal.fans.iter().cloned());
+    list.extend(thermal.voltages.iter().cloned());
     list
 }
 
@@ -1469,318 +1086,5 @@ fn create_native_providers(config: &MonitorConfig) -> Result<ProviderSet, ChlErr
     {
         let _ = config;
         Err(ChlError::UnsupportedPlatform)
-    }
-}
-
-enum PollOutcome<T> {
-    Ok(T),
-    Failed(ChlError),
-    BreakerOpen(ChlError),
-}
-
-const fn breaker_index(cat: HardwareCategory) -> usize {
-    match cat {
-        HardwareCategory::Cpu => 0,
-        HardwareCategory::Memory => 1,
-        HardwareCategory::Gpu => 2,
-        HardwareCategory::Storage => 3,
-        HardwareCategory::Network => 4,
-        HardwareCategory::System => 5,
-        HardwareCategory::Thermal => 6,
-    }
-}
-
-#[derive(Debug, Clone)]
-enum CachedErrorKind {
-    AccessDenied(String),
-    UnsupportedPlatform,
-    InitializationFailed(String),
-    ProviderFailed(&'static str, String),
-}
-
-impl CachedErrorKind {
-    fn from_error(err: &ChlError) -> Self {
-        match err {
-            ChlError::AccessDenied(msg) => Self::AccessDenied(msg.clone()),
-            ChlError::UnsupportedPlatform => Self::UnsupportedPlatform,
-            ChlError::InitializationFailed(msg) => Self::InitializationFailed(msg.clone()),
-            ChlError::ProviderFailed { provider, message } => {
-                Self::ProviderFailed(provider, message.clone())
-            }
-            ChlError::InvalidConfig(msg) => Self::ProviderFailed("config", msg.clone()),
-            ChlError::Io(e) => Self::ProviderFailed("io", e.to_string()),
-        }
-    }
-
-    fn to_error(&self) -> ChlError {
-        match self {
-            Self::AccessDenied(msg) => ChlError::AccessDenied(msg.clone()),
-            Self::UnsupportedPlatform => ChlError::UnsupportedPlatform,
-            Self::InitializationFailed(msg) => ChlError::InitializationFailed(msg.clone()),
-            Self::ProviderFailed(provider, message) => ChlError::ProviderFailed {
-                provider,
-                message: message.clone(),
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct ProviderBreaker {
-    consecutive_failures: u8,
-    open_until: Option<Instant>,
-    last_error: Option<CachedErrorKind>,
-}
-
-impl ProviderBreaker {
-    const FAILURE_TRIP_THRESHOLD: u8 = 3;
-
-    const fn new() -> Self {
-        Self {
-            consecutive_failures: 0,
-            open_until: None,
-            last_error: None,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.consecutive_failures = 0;
-        self.open_until = None;
-        self.last_error = None;
-    }
-
-    fn check_open(&mut self, backoff: Option<Duration>) -> Option<ChlError> {
-        let _ = backoff?;
-        if let Some(until) = self.open_until {
-            if Instant::now() < until {
-                return self.last_error.as_ref().map(CachedErrorKind::to_error);
-            }
-            // Cooldown expired: allow one retry attempt.
-            self.open_until = None;
-        }
-        None
-    }
-
-    fn record_success(&mut self) {
-        if self.consecutive_failures > 0 {
-            self.reset();
-        }
-    }
-
-    fn record_failure(&mut self, err: &ChlError, backoff: Option<Duration>) {
-        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-        if let Some(cooldown) = backoff
-            && self.consecutive_failures >= Self::FAILURE_TRIP_THRESHOLD
-        {
-            self.last_error = Some(CachedErrorKind::from_error(err));
-            self.open_until = Some(Instant::now() + cooldown);
-        }
-    }
-}
-
-/// Evaluates memory & storage telemetry for critical hardware or kernel anomalies.
-pub(crate) fn collect_hardware_alerts(
-    memory: &MemorySnapshot,
-    storage: &StorageSnapshot,
-    thresholds: &AlertThresholds,
-) -> Vec<HardwareAlert> {
-    if !thresholds.enabled {
-        return Vec::new();
-    }
-    let mut alerts = Vec::new();
-    const GIB: u64 = 1024 * 1024 * 1024;
-
-    if let Some(nonpaged) = memory.kernel_nonpaged_bytes {
-        if nonpaged >= thresholds.nonpaged_pool_critical_bytes {
-            alerts.push(HardwareAlert {
-                severity: AlertSeverity::Critical,
-                evidence: AlertEvidence::StrongIndicator,
-                category: HardwareCategory::Memory,
-                source_id: "memory.kernel.nonpaged".to_owned(),
-                message: format!(
-                    "Kernel Nonpaged Pool is critically high ({:.2} GiB) — possible kernel driver memory leak",
-                    nonpaged as f64 / GIB as f64
-                ),
-            });
-        } else if nonpaged >= thresholds.nonpaged_pool_warn_bytes {
-            alerts.push(HardwareAlert {
-                severity: AlertSeverity::Warning,
-                evidence: AlertEvidence::StrongIndicator,
-                category: HardwareCategory::Memory,
-                source_id: "memory.kernel.nonpaged".to_owned(),
-                message: format!(
-                    "Kernel Nonpaged Pool is elevated ({:.2} GiB)",
-                    nonpaged as f64 / GIB as f64
-                ),
-            });
-        }
-    }
-
-    for disk in &storage.physical_disks {
-        if disk.health.predict_failure == Some(true) {
-            alerts.push(HardwareAlert {
-                severity: AlertSeverity::Critical,
-                evidence: AlertEvidence::Confirmed,
-                category: HardwareCategory::Storage,
-                source_id: format!("storage.disk.{}.smart.predict_failure", disk.index),
-                message: format!(
-                    "Disk {} ({}) predicts imminent hardware failure (SMART)",
-                    disk.index, disk.model
-                ),
-            });
-        }
-        if let Some(nvme) = &disk.health.nvme_health {
-            if nvme.critical_warning != 0 {
-                alerts.push(HardwareAlert {
-                    severity: AlertSeverity::Critical,
-                    evidence: AlertEvidence::Confirmed,
-                    category: HardwareCategory::Storage,
-                    source_id: format!("storage.disk.{}.nvme.critical_warning", disk.index),
-                    message: format!(
-                        "NVMe disk {} ({}) reported CriticalWarning flags: 0x{:02X}",
-                        disk.index, disk.model, nvme.critical_warning
-                    ),
-                });
-            }
-            if nvme.available_spare_threshold_percent > 0
-                && nvme.available_spare_percent <= nvme.available_spare_threshold_percent
-            {
-                alerts.push(HardwareAlert {
-                    severity: AlertSeverity::Critical,
-                    evidence: AlertEvidence::Confirmed,
-                    category: HardwareCategory::Storage,
-                    source_id: format!("storage.disk.{}.nvme.spare", disk.index),
-                    message: format!(
-                        "NVMe disk {} ({}) available spare ({}%) fell to/below threshold ({}%)",
-                        disk.index,
-                        disk.model,
-                        nvme.available_spare_percent,
-                        nvme.available_spare_threshold_percent
-                    ),
-                });
-            }
-            if nvme.percentage_used >= thresholds.nvme_wear_warn_percent {
-                alerts.push(HardwareAlert {
-                    severity: AlertSeverity::Warning,
-                    evidence: AlertEvidence::StrongIndicator,
-                    category: HardwareCategory::Storage,
-                    source_id: format!("storage.disk.{}.nvme.percentage_used", disk.index),
-                    message: format!(
-                        "NVMe disk {} ({}) endurance used is high: {}%",
-                        disk.index, disk.model, nvme.percentage_used
-                    ),
-                });
-            }
-            if nvme.media_errors > 0 {
-                alerts.push(HardwareAlert {
-                    severity: AlertSeverity::Warning,
-                    evidence: AlertEvidence::StrongIndicator,
-                    category: HardwareCategory::Storage,
-                    source_id: format!("storage.disk.{}.nvme.media_errors", disk.index),
-                    message: format!(
-                        "NVMe disk {} ({}) recorded {} media/data integrity error(s)",
-                        disk.index, disk.model, nvme.media_errors
-                    ),
-                });
-            }
-        }
-        for (field, st) in [
-            ("smart.predict_failure", &disk.health.predict_failure_status),
-            ("temperature", &disk.health.temperature_status),
-        ] {
-            if let ReadingStatus::IoFault(msg) = st {
-                alerts.push(HardwareAlert {
-                    severity: AlertSeverity::Critical,
-                    evidence: AlertEvidence::PossibleCause,
-                    category: HardwareCategory::Storage,
-                    source_id: format!("storage.disk.{}.{field}", disk.index),
-                    message: format!(
-                        "Disk {} ({}, {}) reported a link/controller I/O fault: {msg}",
-                        disk.index, disk.model, disk.bus_type
-                    ),
-                });
-            }
-        }
-        if let Some(temp) = disk.health.temperature_celsius {
-            if temp >= f64::from(thresholds.disk_temp_critical_celsius) {
-                alerts.push(HardwareAlert {
-                    severity: AlertSeverity::Critical,
-                    evidence: AlertEvidence::StrongIndicator,
-                    category: HardwareCategory::Storage,
-                    source_id: format!("storage.disk.{}.temperature", disk.index),
-                    message: format!(
-                        "Disk {} ({}) temperature critical: {temp:.1} °C",
-                        disk.index, disk.model
-                    ),
-                });
-            } else if temp >= f64::from(thresholds.disk_temp_warn_celsius) {
-                alerts.push(HardwareAlert {
-                    severity: AlertSeverity::Warning,
-                    evidence: AlertEvidence::StrongIndicator,
-                    category: HardwareCategory::Storage,
-                    source_id: format!("storage.disk.{}.temperature", disk.index),
-                    message: format!(
-                        "Disk {} ({}) temperature high: {temp:.1} °C",
-                        disk.index, disk.model
-                    ),
-                });
-            }
-        }
-    }
-
-    for s in &storage.sensors {
-        if s.id.as_str().ends_with(".link")
-            && let ReadingStatus::QueryFailed(msg) = &s.status
-        {
-            alerts.push(HardwareAlert {
-                severity: AlertSeverity::Critical,
-                evidence: AlertEvidence::PossibleCause,
-                category: HardwareCategory::Storage,
-                source_id: s.id.as_str().to_owned(),
-                message: msg.clone(),
-            });
-        }
-    }
-
-    alerts
-}
-
-fn provider_error_reading(
-    id: &'static str,
-    name: &'static str,
-    category: HardwareCategory,
-    err: &ChlError,
-) -> SensorReading {
-    match err {
-        ChlError::AccessDenied(_) => SensorReading::access_denied(
-            id,
-            name,
-            category,
-            SensorUnit::Unitless,
-            DataSource::Unknown,
-        ),
-        ChlError::UnsupportedPlatform => SensorReading::unsupported(
-            id,
-            name,
-            category,
-            SensorUnit::Unitless,
-            DataSource::Unknown,
-        ),
-        ChlError::InitializationFailed(msg) => SensorReading::initialization_failed(
-            id,
-            name,
-            category,
-            SensorUnit::Unitless,
-            DataSource::Unknown,
-            msg.clone(),
-        ),
-        other => SensorReading::query_failed(
-            id,
-            name,
-            category,
-            SensorUnit::Unitless,
-            DataSource::Unknown,
-            other.to_string(),
-        ),
     }
 }

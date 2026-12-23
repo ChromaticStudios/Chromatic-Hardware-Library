@@ -6,7 +6,7 @@ pub mod nvidia;
 #[cfg(feature = "experimental-pawnio")]
 pub mod pawnio;
 
-use crate::types::{DataSource, ReadingStatus};
+use crate::types::{DataSource, ReadingStatus, ThrottleReason};
 
 /// Normalized read-only telemetry for one physical GPU adapter reported by a vendor interface.
 #[derive(Debug, Clone)]
@@ -34,6 +34,7 @@ pub(crate) struct VendorGpuTelemetry {
     pub utilization_percent: Option<f64>,
     pub vram_type: Option<String>,
     pub vram_bandwidth_mbps: Option<u64>,
+    pub throttle_reasons: Vec<ThrottleReason>,
 }
 
 impl VendorGpuTelemetry {
@@ -67,6 +68,7 @@ impl VendorGpuTelemetry {
             utilization_percent: None,
             vram_type: None,
             vram_bandwidth_mbps: None,
+            throttle_reasons: Vec::new(),
         }
     }
 }
