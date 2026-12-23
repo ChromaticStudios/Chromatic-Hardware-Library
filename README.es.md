@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.8.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.9.0-beta.1` hardening pre-1.0) | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.8.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.9.0-beta.2` freeze SemVer pre-1.0) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -20,7 +20,7 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
 | **Estable** | `stable` | `0.8.0` | **User-mode puro en Windows 10/11 + paridad Linux nativa** (`default = ["prometheus"]`, cero drivers kernel ni PawnIO activo por defecto): NVML `libnvidia-ml.so.1` (`DlHandle` RAII y BDF `func`), `amdgpu` hwmon completo + `/proc/<pid>/fdinfo` deduplicado, filtro `/dev/loop` de Snap, OR lógico USB-C PD `ac_online`, latencia/bus de discos, clasificación de NICs virtuales, caches multicore/efficiency classes CPU, `file-nr`/`loadavg`, caché térmica y `clear_caches()` en Linux. |
-| **Beta / Desarrollo** | `beta` | `0.9.0-beta.1` | Hardening pre-1.0: `Option<u64>` en `dedicated_vram_total_bytes` y `uptime_seconds`, `// SAFETY:` + turbofish completos en NVML/CPU Windows, limpieza de lock en test ADL2, CI MSRV `1.88` + `cargo-semver-checks`, y 6 tests de integración en Linux. |
+| **Beta / Desarrollo** | `beta` | `0.9.0-beta.2` | Freeze SemVer pre-1.0: split explícito de `MemorySnapshot`, enums `AdapterId`/`BusType`/`DriveType`/`NetworkInterfaceType`/`BatteryChargeState`, limpieza de centinelas a `Option`, `SensorId` privado, `ProviderSet::builder()`, `read_gpu_processes -> Result`, `HardwareCapabilities`, `to_prometheus_into()`, `primary_adapter()` Optimus, fixes Windows/Linux, MSRV `1.88` Windows y `cargo-semver-checks` vs `v0.8.0`. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust

@@ -51,8 +51,12 @@ jobs:
         run: cargo doc --no-deps --all-features
 
   msrv:
-    name: MSRV (1.88)
-    runs-on: ubuntu-latest
+    name: MSRV (1.88) ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -70,6 +74,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -78,3 +84,4 @@ jobs:
         uses: obi1kenobi/cargo-semver-checks-action@v2
         with:
           release-type: minor
+          baseline-rev: v0.8.0

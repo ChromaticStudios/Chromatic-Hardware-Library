@@ -153,7 +153,7 @@ impl CpuProvider for WindowsCpuProvider {
             sensors.push(cpu_sensors::frequency_reading(
                 cpu_sensors::core_frequency_id(idx),
                 format!("CPU Logical Core {idx} OS-Reported Frequency"),
-                Some(mhz),
+                mhz,
                 DataSource::Win32Api,
             ));
         }
@@ -383,7 +383,7 @@ fn read_system_times() -> Option<(u64, u64, u64)> {
     ))
 }
 
-fn query_frequencies(logical_count: usize) -> (Option<u32>, Option<u32>, Vec<u32>) {
+fn query_frequencies(logical_count: usize) -> (Option<u32>, Option<u32>, Vec<Option<u32>>) {
     let count = logical_count.max(1);
     let mut buffer = vec![PROCESSOR_POWER_INFORMATION::default(); count];
     let byte_len = (count * size_of::<PROCESSOR_POWER_INFORMATION>()) as u32;
@@ -403,13 +403,16 @@ fn query_frequencies(logical_count: usize) -> (Option<u32>, Option<u32>, Vec<u32
         return (None, None, Vec::new());
     }
 
-    let per_core: Vec<u32> = buffer.iter().map(|p| p.CurrentMhz).collect();
+    let per_core: Vec<Option<u32>> = buffer
+        .iter()
+        .map(|p| (p.CurrentMhz > 0).then_some(p.CurrentMhz))
+        .collect();
     let max_mhz = buffer.iter().map(|p| p.MaxMhz).max().filter(|&v| v > 0);
-    let avg_mhz = if per_core.is_empty() {
+    let valid: Vec<u64> = per_core.iter().flatten().map(|&v| u64::from(v)).collect();
+    let avg_mhz = if valid.is_empty() {
         None
     } else {
-        let sum: u64 = per_core.iter().map(|&v| u64::from(v)).sum();
-        Some((sum / per_core.len() as u64) as u32)
+        Some((valid.iter().sum::<u64>() / valid.len() as u64) as u32)
     };
 
     (avg_mhz, max_mhz, per_core)

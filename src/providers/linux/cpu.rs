@@ -223,7 +223,7 @@ impl CpuProvider for LinuxCpuProvider {
             sensors.push(cpu_sensors::frequency_reading(
                 cpu_sensors::core_frequency_id(idx),
                 format!("CPU Logical Core {idx} Frequency"),
-                Some(mhz),
+                mhz,
                 DataSource::SysFs,
             ));
         }
@@ -301,7 +301,7 @@ impl CpuProvider for LinuxCpuProvider {
 fn read_linux_frequencies(
     core_count: usize,
     fallback_mhz: &mut Vec<u32>,
-) -> (Option<u32>, Option<u32>, Vec<u32>) {
+) -> (Option<u32>, Option<u32>, Vec<Option<u32>>) {
     let mut per_core = Vec::with_capacity(core_count);
     let mut max_mhz: Option<u32> = None;
     let mut any_cpufreq = false;
@@ -312,7 +312,10 @@ fn read_linux_frequencies(
             .and_then(|s| s.parse::<u64>().ok());
         if let Some(k) = cur_khz {
             any_cpufreq = true;
-            per_core.push((k / 1000) as u32);
+            let m = (k / 1000) as u32;
+            per_core.push((m > 0).then_some(m));
+        } else {
+            per_core.push(None);
         }
         if let Some(mkhz) = read_trimmed(Path::new(&format!("{base}/cpuinfo_max_freq")))
             .and_then(|s| s.parse::<u64>().ok())
@@ -323,20 +326,21 @@ fn read_linux_frequencies(
     }
 
     if !any_cpufreq {
+        per_core.clear();
         if let Ok(content) = fs::read_to_string("/proc/cpuinfo") {
             let live = parse_proc_cpuinfo(&content).per_core_mhz;
             if !live.is_empty() {
                 *fallback_mhz = live;
             }
         }
-        per_core.extend_from_slice(fallback_mhz);
+        per_core.extend(fallback_mhz.iter().map(|&v| (v > 0).then_some(v)));
     }
 
-    let avg_cur = if per_core.is_empty() {
+    let valid: Vec<u64> = per_core.iter().flatten().map(|&v| u64::from(v)).collect();
+    let avg_cur = if valid.is_empty() {
         None
     } else {
-        let sum: u64 = per_core.iter().map(|&v| u64::from(v)).sum();
-        Some((sum / per_core.len() as u64) as u32)
+        Some((valid.iter().sum::<u64>() / valid.len() as u64) as u32)
     };
 
     (avg_cur, max_mhz, per_core)

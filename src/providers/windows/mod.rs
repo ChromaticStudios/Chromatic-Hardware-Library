@@ -34,8 +34,8 @@ impl GpuProvider for FailingGpuProvider {
         Err(ChlError::InitializationFailed(self.0.clone()))
     }
 
-    fn read_gpu_processes(&mut self) -> Vec<GpuProcessMemory> {
-        Vec::new()
+    fn read_gpu_processes(&mut self) -> Result<Vec<GpuProcessMemory>, ChlError> {
+        Err(ChlError::InitializationFailed(self.0.clone()))
     }
 }
 

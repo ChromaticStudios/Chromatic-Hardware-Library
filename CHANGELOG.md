@@ -2,6 +2,34 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.9.0-beta.2] — Pre-1.0 SemVer Freeze, Cross-Platform Types & Critical Bug Fixes (`beta` branch)
+
+Resolves all pre-1.0 API/SemVer traps, cross-platform semantic ambiguities, sentinel `0`/`false` fields, and concrete Windows/Linux bugs identified in external audits and Omni Router review. (`stable` remains at `v0.8.0`.)
+
+### Breaking Changes (`0.9.0-beta.1` → `0.9.0-beta.2`)
+- **`MemorySnapshot`**: Replaced ambiguous `total_pagefile_bytes` / `available_pagefile_bytes` / `total_virtual_bytes` / `available_virtual_bytes` with explicit `swap_total_bytes`, `swap_available_bytes`, `process_virtual_total_bytes`, and `process_virtual_available_bytes` (all `Option<u64>`). Linux now returns `ChlError::ProviderFailed` if `/proc/meminfo` is missing or reports `MemTotal: 0`.
+- **Strong `#[non_exhaustive]` enums & identifiers**:
+  - Added `AdapterId` (`WindowsLuid`, `PciBdf`, `InterfaceIndex`, `LocalIndex`, `Unknown`), replacing raw `u64` `luid` on `GpuAdapterInfo::id`, `GpuProcessMemory::adapter_id`, and `NetworkInterfaceInfo::id`.
+  - Added `BusType`, `DriveType`, `NetworkInterfaceType`, and `BatteryChargeState` (all `#[non_exhaustive]`, `Display`, optional `serde`).
+- **Removed remaining sentinel `0`/`false` fields**:
+  - `CpuSnapshot::per_core_frequency_mhz`: `Vec<Option<u32>>`.
+  - `GpuAdapterInfo`: `vendor_id: Option<u32>`, `device_id: Option<u32>`, `shared_memory_total_bytes: Option<u64>`.
+  - `BatteryInfo`: `has_battery: Option<bool>`, `charge_state: BatteryChargeState` + `is_charging(&self) -> bool`.
+  - `NvmeHealthInfo`: removed `Default` derive (no fake healthy `0` default); added `NvmeHealthInfo::new(...)`.
+- **`SensorId`**: Made `.0` private; added `AsRef<str>`.
+- **`ProviderSet` & constructors**: Added `ProviderSet::builder()` / `ProviderSetBuilder`. Unified `HardwareMonitor::with_providers` and `SharedMonitor::with_providers` to return `Result<Self, ChlError>` (removing `try_with_providers`).
+- **`GpuProvider::read_gpu_processes` & `top_gpu_processes`**: Now return `Result<Vec<GpuProcessMemory>, ChlError>`.
+
+### Added, Fixed & CI
+- **`HardwareCapabilities` & `to_prometheus_into(&mut String)`**: Added `monitor.capabilities()` and zero-alloc buffer-reusing Prometheus formatter.
+- **`GpuSnapshot::primary_adapter()`**: Prefers discrete/higher-VRAM physical GPUs on hybrid/Optimus laptops.
+- **`windows/gpu.rs`**: Moved `last_engine_scan` update after `samples_collected() >= 2`, added `is_finite()` guards before `as u64` / engine accumulation, and emitted `Unavailable` instead of `Ok(0)` when total VRAM/shared memory is `0`.
+- **`monitor.rs`**: Unified lock order (`latest_snapshot` → `latest_summary`) in `SharedMonitor::clear_published_caches()`; counted `quick_summary()` fast-path hits in `fast_path_hits`.
+- **`linux/nvml.rs` & `linux/gpu.rs`**: Added individual `// SAFETY:` comments for all `transmute` calls and bounded 30 s retry backoff for NVML probing.
+- **`windows/vendor/amd/adl.rs`**: Recovered poisoned `ADL_ALLOCS` mutex and serialized allocation-growth tests via `ADL_TEST_MUTEX`.
+- **`windows/storage.rs`**: Validated `bytes_returned >= size_of::<STORAGE_PREDICT_FAILURE>()` in `query_predict_failure`; raised drive scan ceiling from 16 to 64 with early stop after 8 consecutive misses past index 15.
+- **`.github/workflows/ci.yml`**: Expanded MSRV `1.88` matrix to `ubuntu-latest` + `windows-latest`; pointed `cargo-semver-checks` at `baseline-rev: v0.8.0` with `fetch-depth: 0`.
+
 ## [0.9.0-beta.1] — Pre-1.0 API Polish, FFI `// SAFETY:` & CI Gates (`beta` branch)
 
 Prepares CHL for the `v1.0.0` freeze by converting the last two sentinel-`0` public fields to `Option<u64>`, completing FFI `// SAFETY:` annotations, removing manual lock acquisition from ADL2 tests, expanding live Linux integration tests, and adding MSRV + `cargo-semver-checks` jobs to CI. (`stable` remains at `v0.8.0`.)

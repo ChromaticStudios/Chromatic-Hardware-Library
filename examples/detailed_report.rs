@@ -118,23 +118,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         snap.memory.handle_count,
         snap.memory.thread_count
     );
-    if snap.system.battery.has_battery {
+    if snap.system.battery.has_battery == Some(true) {
         println!(
-            "Battery: {:?}% (AC: {:?}, Charging: {})",
+            "Battery: {:?}% (AC: {:?}, State: {})",
             snap.system.battery.charge_percent,
             snap.system.battery.ac_online,
-            snap.system.battery.is_charging
+            snap.system.battery.charge_state
         );
     }
 
     println!("\n=== GPU ===");
     for gpu in &snap.gpu.adapters {
         println!(
-            "GPU {}: {} (Vendor 0x{:04X}, Device 0x{:04X}, SubSys {}, Rev {})",
+            "GPU {}: {} (Vendor {}, Device {}, SubSys {}, Rev {})",
             gpu.index,
             gpu.name,
-            gpu.vendor_id,
-            gpu.device_id,
+            gpu.vendor_id
+                .map_or_else(|| "N/A".to_owned(), |v| format!("0x{v:04X}")),
+            gpu.device_id
+                .map_or_else(|| "N/A".to_owned(), |v| format!("0x{v:04X}")),
             gpu.subsys_id
                 .map_or_else(|| "N/A".to_owned(), |v| format!("0x{v:08X}")),
             gpu.revision
@@ -165,12 +167,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
         );
         println!(
-            "  Global Shared Memory: {} / {:.0} MiB",
+            "  Global Shared Memory: {} / {}",
             gpu.shared_memory_used_bytes.map_or_else(
                 || "Unavailable".to_owned(),
                 |v| format!("{:.0} MiB", v as f64 / MIB)
             ),
-            gpu.shared_memory_total_bytes as f64 / MIB
+            gpu.shared_memory_total_bytes.map_or_else(
+                || "Unavailable".to_owned(),
+                |v| format!("{:.0} MiB", v as f64 / MIB)
+            )
         );
         println!(
             "  Current-Process VRAM/Shared: {} / {}",
@@ -304,13 +309,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     }
-    for g in monitor.top_gpu_processes(3) {
-        println!(
-            "  GPU PID {:>6} (LUID 0x{:X}): {:.1} MiB VRAM",
-            g.pid,
-            g.luid,
-            g.dedicated_vram_bytes as f64 / MIB
-        );
+    if let Ok(gpu_procs) = monitor.top_gpu_processes(3) {
+        for g in gpu_procs {
+            println!(
+                "  GPU PID {:>6} ({}): {:.1} MiB VRAM",
+                g.pid,
+                g.adapter_id,
+                g.dedicated_vram_bytes as f64 / MIB
+            );
+        }
     }
 
     if !snap.alerts.is_empty() {

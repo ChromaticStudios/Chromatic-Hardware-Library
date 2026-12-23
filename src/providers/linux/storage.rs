@@ -14,8 +14,8 @@ use crate::providers::linux::parsers::{
 use crate::providers::linux::read_trimmed;
 use crate::sensors::storage as storage_sensors;
 use crate::types::{
-    DataSource, DiskHealthInfo, HardwareCategory, LogicalVolumeInfo, PhysicalDiskInfo,
-    ReadingStatus, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
+    BusType, DataSource, DiskHealthInfo, DriveType, HardwareCategory, LogicalVolumeInfo,
+    PhysicalDiskInfo, ReadingStatus, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
 };
 
 const MIN_RATE_SAMPLE_SECS: f64 = 0.05;
@@ -318,12 +318,16 @@ pub(crate) fn classify_linux_bus_type(
     "Block"
 }
 
-fn detect_linux_bus_type(name: &str, dev_dir: &Path) -> String {
+fn detect_linux_bus_type(name: &str, dev_dir: &Path) -> BusType {
     let transport = read_trimmed(&dev_dir.join("transport"));
     let link = fs::read_link(dev_dir)
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
-    classify_linux_bus_type(name, transport.as_deref(), link.as_deref()).to_owned()
+    BusType::from_label(classify_linux_bus_type(
+        name,
+        transport.as_deref(),
+        link.as_deref(),
+    ))
 }
 
 fn read_block_hwmon_temp(hwmon_root: &Path) -> Option<f64> {
@@ -409,7 +413,7 @@ fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
             mount_point,
             label: String::new(),
             filesystem,
-            drive_type: "Fixed".to_owned(),
+            drive_type: DriveType::Fixed,
             total_bytes,
             free_bytes,
             used_bytes,

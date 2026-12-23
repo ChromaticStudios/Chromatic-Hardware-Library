@@ -27,11 +27,14 @@ use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
 use crate::providers::windows::{OwnedWinHandle, utf16_z_to_string};
 use crate::sensors::storage as storage_sensors;
 use crate::types::{
-    DataSource, DiskHealthInfo, HardwareCategory, LogicalVolumeInfo, NvmeHealthInfo,
-    PhysicalDiskInfo, ReadingStatus, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
+    BusType, DataSource, DiskHealthInfo, DriveType, HardwareCategory, LogicalVolumeInfo,
+    NvmeHealthInfo, PhysicalDiskInfo, ReadingStatus, SensorReading, SensorUnit, SensorValue,
+    StorageSnapshot,
 };
 
-const MAX_PHYSICAL_DRIVES: u32 = 16;
+const MAX_PHYSICAL_DRIVES: u32 = 64;
+const EARLY_STOP_INDEX: u32 = 16;
+const MAX_CONSECUTIVE_MISSES: u32 = 8;
 
 struct KnownInternalDisk {
     index: u32,
@@ -47,7 +50,7 @@ pub struct WindowsStorageProvider {
     health_refresh_interval: Option<Duration>,
     cached_disks: Vec<PhysicalDiskInfo>,
     disk_wide_paths: HashMap<u32, HSTRING>,
-    volume_meta_cache: HashMap<String, (String, String, String)>,
+    volume_meta_cache: HashMap<String, (DriveType, String, String)>,
     known_internal_disks: Vec<KnownInternalDisk>,
     last_topology_scan: Option<Instant>,
     last_health_scan: Option<Instant>,
@@ -173,7 +176,9 @@ impl StorageProvider for WindowsStorageProvider {
             for (d, &is_removable) in self.cached_disks.iter().zip(&internal_flags) {
                 self.disk_wide_paths
                     .insert(d.index, HSTRING::from(&d.device_path));
-                if !is_removable && matches!(d.bus_type.as_str(), "SATA" | "NVMe" | "ATA") {
+                if !is_removable
+                    && matches!(d.bus_type, BusType::Sata | BusType::Nvme | BusType::Ata)
+                {
                     let serial = d.serial.as_deref().unwrap_or("");
                     if let Some(existing) = self.known_internal_disks.iter_mut().find(|k| {
                         if !serial.is_empty() && !k.serial.is_empty() {
@@ -220,7 +225,7 @@ impl StorageProvider for WindowsStorageProvider {
         {
             for disk in &mut self.cached_disks {
                 if let Some(wide_path) = self.disk_wide_paths.get(&disk.index) {
-                    disk.health = refresh_disk_health(wide_path, disk.bus_type == "NVMe");
+                    disk.health = refresh_disk_health(wide_path, disk.bus_type == BusType::Nvme);
                 }
             }
             self.last_health_scan = Some(Instant::now());
@@ -521,7 +526,7 @@ impl StorageProvider for WindowsStorageProvider {
 }
 
 fn enumerate_logical_volumes(
-    meta_cache: &mut HashMap<String, (String, String, String)>,
+    meta_cache: &mut HashMap<String, (DriveType, String, String)>,
 ) -> Vec<LogicalVolumeInfo> {
     let mut buf = [0u16; 512];
     // SAFETY: `buf` is writable for `buf.len()` UTF-16 code units.
@@ -580,14 +585,13 @@ fn enumerate_logical_volumes(
             cached.clone()
         } else {
             let drive_type = match drive_code {
-                2 => "Removable",
-                3 => "Fixed",
-                4 => "Network",
-                5 => "CD-ROM",
-                6 => "RAM Disk",
-                _ => "Unknown",
-            }
-            .to_owned();
+                2 => DriveType::Removable,
+                3 => DriveType::Fixed,
+                4 => DriveType::Network,
+                5 => DriveType::CdRom,
+                6 => DriveType::RamDisk,
+                _ => DriveType::Unknown,
+            };
 
             let mut label_buf = [0u16; 260];
             let mut fs_buf = [0u16; 64];
@@ -609,10 +613,10 @@ fn enumerate_logical_volumes(
             } else {
                 (String::new(), String::new())
             };
-            if drive_type == "Fixed" {
+            if drive_type == DriveType::Fixed {
                 meta_cache.insert(
                     mount_point.clone(),
-                    (drive_type.clone(), label.clone(), filesystem.clone()),
+                    (drive_type, label.clone(), filesystem.clone()),
                 );
             }
             (drive_type, label, filesystem)
@@ -641,6 +645,7 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> (Vec<PhysicalDiskInfo>,
     let mut disks = Vec::new();
     let mut is_removable_flags = Vec::new();
 
+    let mut consecutive_misses: u32 = 0;
     for index in 0..MAX_PHYSICAL_DRIVES {
         let device_path = format!(r"\\.\PhysicalDrive{index}");
         let wide_path = HSTRING::from(&device_path);
@@ -661,10 +666,25 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> (Vec<PhysicalDiskInfo>,
 
         let handle = match handle_res {
             Ok(h) => match OwnedWinHandle::new(h) {
-                Some(owned) => owned,
-                None => continue,
+                Some(owned) => {
+                    consecutive_misses = 0;
+                    owned
+                }
+                None => {
+                    consecutive_misses = consecutive_misses.saturating_add(1);
+                    if index >= EARLY_STOP_INDEX && consecutive_misses >= MAX_CONSECUTIVE_MISSES {
+                        break;
+                    }
+                    continue;
+                }
             },
-            Err(_) => continue,
+            Err(_) => {
+                consecutive_misses = consecutive_misses.saturating_add(1);
+                if index >= EARLY_STOP_INDEX && consecutive_misses >= MAX_CONSECUTIVE_MISSES {
+                    break;
+                }
+                continue;
+            }
         };
 
         let (vendor, model, firmware, serial, bus_type, is_removable) =
@@ -674,7 +694,7 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> (Vec<PhysicalDiskInfo>,
                     format!("PhysicalDrive{index}"),
                     None,
                     None,
-                    "Unknown".to_owned(),
+                    BusType::Unknown,
                     false,
                 )
             });
@@ -682,7 +702,7 @@ fn enumerate_physical_disks(enable_smart_probe: bool) -> (Vec<PhysicalDiskInfo>,
         let capacity_bytes = query_disk_capacity(&handle);
 
         let health = if enable_smart_probe {
-            probe_disk_health(&handle, &wide_path, bus_type == "NVMe")
+            probe_disk_health(&handle, &wide_path, bus_type == BusType::Nvme)
         } else {
             DiskHealthInfo {
                 predict_failure: None,
@@ -725,7 +745,7 @@ fn query_device_descriptor(
     String,
     Option<String>,
     Option<String>,
-    String,
+    BusType,
     bool,
 )> {
     let query = STORAGE_PROPERTY_QUERY {
@@ -768,7 +788,7 @@ pub(crate) fn parse_storage_device_descriptor_full(
     String,
     Option<String>,
     Option<String>,
-    String,
+    BusType,
     bool,
 )> {
     if buf.len() < size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
@@ -845,7 +865,7 @@ pub(crate) fn parse_storage_device_descriptor(
     String,
     Option<String>,
     Option<String>,
-    String,
+    BusType,
 )> {
     let (v, m, r, s, b, _) = parse_storage_device_descriptor_full(buf)?;
     Some((v, m, r, s, b))
@@ -861,25 +881,21 @@ fn extract_cstr_at(buf: &[u8], offset: usize) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-fn format_bus_type(bus: STORAGE_BUS_TYPE) -> String {
+fn format_bus_type(bus: STORAGE_BUS_TYPE) -> BusType {
     match bus.0 {
-        1 => "SCSI",
-        2 => "ATAPI",
-        3 => "ATA",
-        7 => "USB",
-        8 => "RAID",
-        10 => "SAS",
-        11 => "SATA",
-        12 => "SD",
-        13 => "MMC",
-        14 => "Virtual",
-        15 => "FileBackedVirtual",
-        16 => "Spaces",
-        17 => "NVMe",
-        19 => "UFS",
-        _ => "Unknown",
+        1 => BusType::Scsi,
+        2 | 3 => BusType::Ata,
+        7 => BusType::Usb,
+        8 | 16 => BusType::Raid,
+        10 => BusType::Sas,
+        11 => BusType::Sata,
+        12 => BusType::Sd,
+        13 => BusType::Mmc,
+        14 => BusType::Virtual,
+        15 => BusType::FileBackedVirtual,
+        17 => BusType::Nvme,
+        _ => BusType::Unknown,
     }
-    .to_owned()
 }
 
 fn query_disk_capacity(handle: &OwnedWinHandle) -> Option<u64> {
@@ -1271,7 +1287,13 @@ fn query_predict_failure(handle: &OwnedWinHandle) -> Result<bool, u32> {
     };
 
     match res {
-        Ok(()) => Ok(out.PredictFailure != 0),
+        Ok(()) => {
+            if (bytes_returned as usize) < size_of::<STORAGE_PREDICT_FAILURE>() {
+                Err(13) // ERROR_INVALID_DATA
+            } else {
+                Ok(out.PredictFailure != 0)
+            }
+        }
         Err(e) => Err(e.code().0 as u32 & 0xFFFF),
     }
 }

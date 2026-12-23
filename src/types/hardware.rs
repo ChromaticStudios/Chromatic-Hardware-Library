@@ -1,10 +1,231 @@
 //! Strongly typed hardware snapshots returned by [`crate::HardwareMonitor`].
 
+use std::fmt;
 #[cfg(feature = "prometheus")]
 use std::fmt::Write as _;
 use std::time::SystemTime;
 
 use super::sensor::{DataFreshness, HardwareCategory, ReadingStatus, SensorReading};
+
+/// Platform-specific stable identifier for a GPU or network adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AdapterId {
+    /// Windows LUID (`DXGI` adapter LUID or `NET_LUID`) packed into `u64`.
+    WindowsLuid(u64),
+    /// PCI domain/bus/device/function packed into `u64`.
+    PciBdf(u64),
+    /// OS network interface index (`ifindex`).
+    InterfaceIndex(u32),
+    /// Zero-based local enumeration index when no persistent OS ID is exposed.
+    LocalIndex(u32),
+    /// Adapter identifier unavailable or unspecified.
+    #[default]
+    Unknown,
+}
+
+impl AdapterId {
+    /// Returns the raw packed `u64` value if this variant carries a numeric identifier.
+    #[must_use]
+    pub fn as_raw_u64(&self) -> Option<u64> {
+        match *self {
+            Self::WindowsLuid(v) | Self::PciBdf(v) => Some(v),
+            Self::InterfaceIndex(v) | Self::LocalIndex(v) => Some(u64::from(v)),
+            Self::Unknown => None,
+        }
+    }
+}
+
+impl fmt::Display for AdapterId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::WindowsLuid(v) => write!(f, "luid:0x{v:016x}"),
+            Self::PciBdf(v) => write!(f, "pci:0x{v:016x}"),
+            Self::InterfaceIndex(v) => write!(f, "ifindex:{v}"),
+            Self::LocalIndex(v) => write!(f, "idx:{v}"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+
+/// Physical storage interconnect bus classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum BusType {
+    Nvme,
+    Sata,
+    Sas,
+    Scsi,
+    Usb,
+    Sd,
+    Mmc,
+    Raid,
+    Virtual,
+    FileBackedVirtual,
+    Virtio,
+    Ata,
+    #[default]
+    Unknown,
+}
+
+impl BusType {
+    #[allow(dead_code)]
+    pub(crate) fn from_label(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "nvme" => Self::Nvme,
+            "sata" => Self::Sata,
+            "sas" => Self::Sas,
+            "scsi" => Self::Scsi,
+            "usb" => Self::Usb,
+            "sd" => Self::Sd,
+            "mmc" => Self::Mmc,
+            "raid" => Self::Raid,
+            "virtual" => Self::Virtual,
+            "filebackedvirtual" | "file-backed virtual" => Self::FileBackedVirtual,
+            "virtio" => Self::Virtio,
+            "ata" | "atapi" => Self::Ata,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl fmt::Display for BusType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Nvme => "NVMe",
+            Self::Sata => "SATA",
+            Self::Sas => "SAS",
+            Self::Scsi => "SCSI",
+            Self::Usb => "USB",
+            Self::Sd => "SD",
+            Self::Mmc => "MMC",
+            Self::Raid => "RAID",
+            Self::Virtual => "Virtual",
+            Self::FileBackedVirtual => "FileBackedVirtual",
+            Self::Virtio => "VirtIO",
+            Self::Ata => "ATA",
+            Self::Unknown => "Unknown",
+        };
+        f.write_str(label)
+    }
+}
+
+/// Logical volume / drive classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum DriveType {
+    Fixed,
+    Removable,
+    Network,
+    CdRom,
+    RamDisk,
+    #[default]
+    Unknown,
+}
+
+impl fmt::Display for DriveType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Fixed => "Fixed",
+            Self::Removable => "Removable",
+            Self::Network => "Network",
+            Self::CdRom => "CD-ROM",
+            Self::RamDisk => "RAMDisk",
+            Self::Unknown => "Unknown",
+        };
+        f.write_str(label)
+    }
+}
+
+/// Network interface media/type classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum NetworkInterfaceType {
+    Ethernet,
+    WiFi,
+    Loopback,
+    Tunnel,
+    Bridge,
+    Virtual,
+    Cellular,
+    Bluetooth,
+    #[default]
+    Unknown,
+}
+
+impl fmt::Display for NetworkInterfaceType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Ethernet => "Ethernet",
+            Self::WiFi => "Wi-Fi",
+            Self::Loopback => "Loopback",
+            Self::Tunnel => "Tunnel",
+            Self::Bridge => "Bridge",
+            Self::Virtual => "Virtual",
+            Self::Cellular => "Cellular",
+            Self::Bluetooth => "Bluetooth",
+            Self::Unknown => "Unknown",
+        };
+        f.write_str(label)
+    }
+}
+
+/// Battery charge state reported by the operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum BatteryChargeState {
+    #[default]
+    Unknown,
+    Charging,
+    Discharging,
+    NotCharging,
+    Full,
+}
+
+impl fmt::Display for BatteryChargeState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Unknown => "Unknown",
+            Self::Charging => "Charging",
+            Self::Discharging => "Discharging",
+            Self::NotCharging => "Not Charging",
+            Self::Full => "Full",
+        };
+        f.write_str(label)
+    }
+}
+
+/// Summary of platform and build-time telemetry capabilities exposed by a monitor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct HardwareCapabilities {
+    /// Target operating system (`std::env::consts::OS`).
+    pub os: String,
+    /// Target CPU architecture (`std::env::consts::ARCH`).
+    pub arch: String,
+    /// Whether native CPU package temperature reporting is supported on this build/OS.
+    pub cpu_temperature: bool,
+    /// Whether native CPU package power reporting (RAPL) is supported on this build/OS.
+    pub cpu_power_watts: bool,
+    /// Whether vendor GPU telemetry (NVML/ADL2/DRM hwmon) is supported on this build/OS.
+    pub gpu_vendor_telemetry: bool,
+    /// Whether per-process GPU VRAM enumeration is supported on this build/OS.
+    pub gpu_process_memory: bool,
+    /// Whether NVMe SMART / health log probing is supported on this build/OS.
+    pub nvme_smart_health: bool,
+    /// Whether battery telemetry is supported on this build/OS.
+    pub battery_telemetry: bool,
+    /// Whether the opt-in `experimental-pawnio` feature is compiled in.
+    pub pawnio_compiled: bool,
+    /// Whether the `prometheus` exporter feature is compiled in.
+    pub prometheus_enabled: bool,
+}
 
 /// Type of processor cache reported by the operating system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -73,8 +294,8 @@ pub struct CpuSnapshot {
     pub current_frequency_mhz: Option<u32>,
     /// Nominal maximum frequency in MHz reported by OS power tables.
     pub max_frequency_mhz: Option<u32>,
-    /// Per-logical-processor OS-reported frequency in MHz (subject to HWP nominal reporting).
-    pub per_core_frequency_mhz: Vec<u32>,
+    /// Per-logical-processor OS-reported frequency in MHz (`None` when unavailable for that core).
+    pub per_core_frequency_mhz: Vec<Option<u32>>,
     /// CPU package temperature in Celsius (Linux `hwmon`, or Windows `experimental-pawnio` + PawnIO).
     pub package_temperature_celsius: Option<f64>,
     /// CPU package power draw in Watts (Linux `powercap` RAPL, or Windows `experimental-pawnio` + PawnIO).
@@ -96,25 +317,25 @@ pub struct MemorySnapshot {
     pub used_physical_bytes: u64,
     /// Physical RAM utilization percentage (`0.0..=100.0`).
     pub utilization_percent: f64,
-    /// Total pagefile commit limit in bytes (from `GlobalMemoryStatusEx`).
-    pub total_pagefile_bytes: u64,
-    /// Available pagefile bytes.
-    pub available_pagefile_bytes: u64,
-    /// Total virtual address space bytes.
-    pub total_virtual_bytes: u64,
-    /// Available virtual address space bytes.
-    pub available_virtual_bytes: u64,
-    /// System commit total in bytes (from `GetPerformanceInfo`), if available.
+    /// Total swap space in bytes (e.g., Linux `SwapTotal`), when reported separately by the OS.
+    pub swap_total_bytes: Option<u64>,
+    /// Available swap space in bytes (e.g., Linux `SwapFree`), when reported separately by the OS.
+    pub swap_available_bytes: Option<u64>,
+    /// Total virtual address space of the current process in bytes (e.g., Windows `ullTotalVirtual`), if available.
+    pub process_virtual_total_bytes: Option<u64>,
+    /// Available virtual address space of the current process in bytes (e.g., Windows `ullAvailVirtual`), if available.
+    pub process_virtual_available_bytes: Option<u64>,
+    /// System commit total in bytes (Windows `CommitTotal` / Linux `Committed_AS`), if available.
     pub commit_total_bytes: Option<u64>,
-    /// System commit limit in bytes (from `GetPerformanceInfo`), if available.
+    /// System commit limit in bytes (Windows `CommitLimit` / Linux `CommitLimit`), if available.
     pub commit_limit_bytes: Option<u64>,
-    /// Kernel paged pool size in bytes (RAMMap-style breakdown from `GetPerformanceInfo`).
+    /// Kernel paged pool size in bytes, if exposed by the OS.
     pub kernel_paged_bytes: Option<u64>,
-    /// Kernel nonpaged pool size in bytes (elevated values indicate driver pool leaks).
+    /// Kernel nonpaged pool / slab unreclaimable size in bytes, if exposed by the OS.
     pub kernel_nonpaged_bytes: Option<u64>,
-    /// Total kernel memory in bytes (`KernelTotal * PageSize`).
+    /// Total kernel memory in bytes, if exposed by the OS.
     pub kernel_total_bytes: Option<u64>,
-    /// Windows system file cache in bytes (`SystemCache * PageSize`).
+    /// OS page/file cache size in bytes, if exposed by the OS.
     pub system_cache_bytes: Option<u64>,
     /// System-wide open handle count (`HandleCount`).
     pub handle_count: Option<u32>,
@@ -144,25 +365,25 @@ pub struct GpuAdapterInfo {
     pub index: u32,
     /// Adapter description/name.
     pub name: String,
-    /// PCI vendor ID.
-    pub vendor_id: u32,
-    /// PCI device ID.
-    pub device_id: u32,
-    /// Windows adapter LUID packed into `u64` (`((high as u32 as u64) << 32) | (low as u64)`).
-    pub luid: u64,
-    /// True if the adapter is a software/virtual renderer (e.g., WARP / Microsoft Basic Render Driver).
+    /// PCI vendor ID, if reported (`None` on non-PCI SoC/ARM adapters).
+    pub vendor_id: Option<u32>,
+    /// PCI device ID, if reported (`None` on non-PCI SoC/ARM adapters).
+    pub device_id: Option<u32>,
+    /// Platform-specific stable adapter identifier.
+    pub id: AdapterId,
+    /// True if the adapter is a software/virtual renderer.
     pub is_software: bool,
     /// Total dedicated video memory in bytes, if reported by the OS/driver.
     pub dedicated_vram_total_bytes: Option<u64>,
-    /// Global dedicated video memory used across all processes in bytes (WDDM PDH).
+    /// Global dedicated video memory used across all processes in bytes, if available.
     pub dedicated_vram_used_bytes: Option<u64>,
-    /// Total shared system GPU memory in bytes.
-    pub shared_memory_total_bytes: u64,
-    /// Global shared system GPU memory used across all processes in bytes (WDDM PDH).
+    /// Total shared system GPU memory in bytes, if reported by the OS/driver.
+    pub shared_memory_total_bytes: Option<u64>,
+    /// Global shared system GPU memory used across all processes in bytes, if available.
     pub shared_memory_used_bytes: Option<u64>,
-    /// Current-process dedicated video memory usage in bytes (DXGI `QueryVideoMemoryInfo`).
+    /// Current-process dedicated video memory usage in bytes, if available.
     pub process_dedicated_vram_used_bytes: Option<u64>,
-    /// Current-process shared system GPU memory usage in bytes (DXGI `QueryVideoMemoryInfo`).
+    /// Current-process shared system GPU memory usage in bytes, if available.
     pub process_shared_memory_used_bytes: Option<u64>,
     /// Aggregate adapter utilization percentage (max across active engines), if available.
     pub utilization_percent: Option<f64>,
@@ -206,13 +427,16 @@ pub struct GpuSnapshot {
 }
 
 impl GpuSnapshot {
-    /// Returns the primary physical GPU adapter (falling back to the first adapter if only
-    /// software/virtual adapters exist).
+    /// Returns the primary physical GPU adapter, preferring discrete/high-VRAM physical GPUs
+    /// over integrated GPUs on hybrid systems (e.g., Optimus), falling back to the first
+    /// non-software adapter and then the first adapter overall.
     #[must_use]
     pub fn primary_adapter(&self) -> Option<&GpuAdapterInfo> {
         self.adapters
             .iter()
-            .find(|a| !a.is_software)
+            .filter(|a| !a.is_software && a.dedicated_vram_total_bytes.unwrap_or(0) > 0)
+            .max_by_key(|a| a.dedicated_vram_total_bytes.unwrap_or(0))
+            .or_else(|| self.adapters.iter().find(|a| !a.is_software))
             .or_else(|| self.adapters.first())
     }
 
@@ -251,8 +475,8 @@ impl GpuSnapshot {
     }
 }
 
-/// NVMe SMART / Health Log telemetry read via `StorageAdapterProtocolSpecificProperty`.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// NVMe SMART / Health Log telemetry.
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NvmeHealthInfo {
@@ -268,6 +492,28 @@ pub struct NvmeHealthInfo {
     pub percentage_used: u8,
     /// Total unrecovered data integrity / media errors recorded by controller.
     pub media_errors: u128,
+}
+
+impl NvmeHealthInfo {
+    /// Constructs a validated [`NvmeHealthInfo`] log record.
+    #[must_use]
+    pub fn new(
+        critical_warning: u8,
+        temperature_celsius: Option<f64>,
+        available_spare_percent: u8,
+        available_spare_threshold_percent: u8,
+        percentage_used: u8,
+        media_errors: u128,
+    ) -> Self {
+        Self {
+            critical_warning,
+            temperature_celsius,
+            available_spare_percent,
+            available_spare_threshold_percent,
+            percentage_used,
+            media_errors,
+        }
+    }
 }
 
 /// SMART failure-prediction and storage temperature summary for a physical disk.
@@ -323,8 +569,8 @@ pub struct PhysicalDiskInfo {
     pub serial: Option<String>,
     /// Firmware revision string, if reported.
     pub firmware: Option<String>,
-    /// Storage bus type (e.g., `"NVMe"`, `"SATA"`, `"USB"`).
-    pub bus_type: String,
+    /// Storage bus interconnect classification.
+    pub bus_type: BusType,
     /// Disk capacity in bytes, if accessible.
     pub capacity_bytes: Option<u64>,
     /// Live read throughput in bytes/sec (from PDH `\PhysicalDisk(*)\Disk Read Bytes/sec`).
@@ -354,8 +600,8 @@ pub struct LogicalVolumeInfo {
     pub label: String,
     /// Filesystem name (e.g., `"NTFS"`, `"FAT32"`, `"exFAT"`).
     pub filesystem: String,
-    /// Drive classification (e.g., `"Fixed"`, `"Removable"`, `"Network"`).
-    pub drive_type: String,
+    /// Logical drive classification.
+    pub drive_type: DriveType,
     /// Total volume capacity in bytes.
     pub total_bytes: u64,
     /// Free bytes available to the caller.
@@ -432,34 +678,42 @@ pub struct ProcessInfo {
     pub memory_bytes: Option<u64>,
 }
 
-/// Per-process dedicated GPU memory usage reported by WDDM PDH (`\GPU Process Memory(*)`).
+/// Per-process dedicated GPU memory usage.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GpuProcessMemory {
     /// Process ID (`PID`).
     pub pid: u32,
-    /// Adapter LUID packed into `u64`.
-    pub luid: u64,
+    /// Platform-specific identifier of the GPU adapter.
+    pub adapter_id: AdapterId,
     /// Dedicated GPU video memory used by this process in bytes.
     pub dedicated_vram_bytes: u64,
 }
 
-/// System battery and AC power summary (`GetSystemPowerStatus`).
+/// System battery and AC power summary.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BatteryInfo {
-    /// `true` if the system has a battery installed (laptop/UPS).
-    pub has_battery: bool,
+    /// `Some(true)` if a battery is installed, `Some(false)` if absent, `None` if unknown/query failed.
+    pub has_battery: Option<bool>,
     /// `Some(true)` when connected to AC mains, `Some(false)` on battery, `None` if unknown.
     pub ac_online: Option<bool>,
     /// Battery charge percentage (`0..=100`), if present.
     pub charge_percent: Option<u8>,
-    /// `true` when actively charging.
-    pub is_charging: bool,
-    /// Estimated remaining battery runtime in seconds, if reported by Windows.
+    /// Current battery charge state.
+    pub charge_state: BatteryChargeState,
+    /// Estimated remaining battery runtime in seconds, if reported by the OS.
     pub remaining_seconds: Option<u32>,
+}
+
+impl BatteryInfo {
+    /// Returns `true` when the battery is actively charging.
+    #[must_use]
+    pub fn is_charging(&self) -> bool {
+        self.charge_state == BatteryChargeState::Charging
+    }
 }
 
 /// General system snapshot.
@@ -488,14 +742,14 @@ pub struct SystemSnapshot {
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NetworkInterfaceInfo {
-    /// Persistent `NET_LUID` integer value.
-    pub luid: u64,
+    /// Platform-specific persistent interface identifier (Windows `NET_LUID`, Linux `ifindex`).
+    pub id: AdapterId,
     /// Friendly OS interface alias (e.g., `"Ethernet"`, `"Wi-Fi"`).
     pub alias: String,
     /// Hardware adapter description.
     pub description: String,
-    /// Interface media type classification (e.g., `"Ethernet"`, `"Wi-Fi"`).
-    pub interface_type: String,
+    /// Interface media/type classification.
+    pub interface_type: NetworkInterfaceType,
     /// Whether the operational link state is Up.
     pub is_up: bool,
     /// True when backed by a physical hardware adapter (excludes virtual/software adapters).
@@ -978,13 +1232,12 @@ impl HardwareSnapshot {
         }
     }
 
-    /// Formats snapshot health, provider status, and available telemetry in Prometheus exposition format.
+    /// Formats snapshot health, provider status, and available telemetry in Prometheus exposition
+    /// format, appending into `out` so callers can reuse an existing buffer.
     ///
     /// Unavailable metrics are omitted instead of emitting fabricated zero values.
     #[cfg(feature = "prometheus")]
-    #[must_use]
-    pub fn to_prometheus(&self) -> String {
-        let mut out = String::with_capacity(1024);
+    pub fn to_prometheus_into(&self, out: &mut String) {
         let degraded = u8::from(self.is_degraded());
         let _ = writeln!(
             out,
@@ -1054,91 +1307,101 @@ impl HardwareSnapshot {
         }
 
         push_prom_opt(
-            &mut out,
+            out,
             "chl_cpu_utilization_percent",
             "Total CPU utilization percentage.",
             self.cpu_usage_percent(),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_cpu_temperature_celsius",
             "CPU package temperature in Celsius.",
             self.cpu_temp_celsius(),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_cpu_power_watts",
             "CPU package power draw in Watts.",
             self.cpu_power_watts(),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_memory_utilization_percent",
             "Physical RAM utilization percentage.",
             self.memory_usage_percent(),
         );
         if self.memory.is_ok() && self.memory.total_physical_bytes > 0 {
             push_prom_opt(
-                &mut out,
+                out,
                 "chl_memory_used_bytes",
                 "Used physical RAM in bytes.",
                 Some(self.memory.used_physical_bytes as f64),
             );
             push_prom_opt(
-                &mut out,
+                out,
                 "chl_memory_total_bytes",
                 "Total installed physical RAM in bytes.",
                 Some(self.memory.total_physical_bytes as f64),
             );
         }
         push_prom_opt(
-            &mut out,
+            out,
             "chl_memory_kernel_nonpaged_bytes",
             "Kernel nonpaged pool size in bytes.",
             self.memory.kernel_nonpaged_bytes.map(|v| v as f64),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_gpu_utilization_percent",
             "Primary physical GPU utilization percentage.",
             self.gpu_usage_percent(),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_gpu_temperature_celsius",
             "Primary physical GPU temperature in Celsius.",
             self.gpu_temp_celsius(),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_gpu_power_watts",
             "Primary physical GPU power draw in Watts.",
             self.gpu_power_watts(),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_gpu_total_power_watts",
             "Combined power draw across physical GPUs in Watts.",
             self.total_gpu_power_watts(),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_measured_power_watts",
             "Combined directly measured CPU + GPU power draw in Watts.",
             self.measured_power_watts(),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_network_download_bytes_per_sec",
             "Aggregate network download throughput in bytes/sec.",
             self.network.total_download_bytes_per_sec.map(|v| v as f64),
         );
         push_prom_opt(
-            &mut out,
+            out,
             "chl_network_upload_bytes_per_sec",
             "Aggregate network upload throughput in bytes/sec.",
             self.network.total_upload_bytes_per_sec.map(|v| v as f64),
         );
+    }
+
+    /// Formats snapshot health, provider status, and available telemetry in Prometheus exposition format.
+    ///
+    /// Unavailable metrics are omitted instead of emitting fabricated zero values.
+    #[cfg(feature = "prometheus")]
+    #[must_use]
+    pub fn to_prometheus(&self) -> String {
+        let mut out = String::with_capacity(1024);
+        self.to_prometheus_into(&mut out);
         out
     }
 }

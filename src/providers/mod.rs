@@ -36,8 +36,8 @@ pub trait GpuProvider: Send {
     fn read(&mut self) -> Result<GpuSnapshot, ChlError>;
 
     /// Queries per-process dedicated GPU VRAM usage on demand (sorted descending by VRAM).
-    fn read_gpu_processes(&mut self) -> Vec<GpuProcessMemory> {
-        Vec::new()
+    fn read_gpu_processes(&mut self) -> Result<Vec<GpuProcessMemory>, ChlError> {
+        Ok(Vec::new())
     }
 
     /// Clears internal provider caches and refreshes adapter state.
@@ -99,6 +99,12 @@ pub struct ProviderSet {
 }
 
 impl ProviderSet {
+    /// Returns a builder for constructing a [`ProviderSet`] without positional arguments.
+    #[must_use]
+    pub fn builder() -> ProviderSetBuilder {
+        ProviderSetBuilder::default()
+    }
+
     /// Constructs a [`ProviderSet`] from all seven domain providers.
     #[must_use]
     pub fn new(
@@ -119,5 +125,86 @@ impl ProviderSet {
             system,
             thermal,
         }
+    }
+}
+
+/// Fluent builder for constructing a [`ProviderSet`].
+#[derive(Default)]
+pub struct ProviderSetBuilder {
+    cpu: Option<Box<dyn CpuProvider>>,
+    memory: Option<Box<dyn MemoryProvider>>,
+    gpu: Option<Box<dyn GpuProvider>>,
+    storage: Option<Box<dyn StorageProvider>>,
+    network: Option<Box<dyn NetworkProvider>>,
+    system: Option<Box<dyn SystemProvider>>,
+    thermal: Option<Box<dyn ThermalProvider>>,
+}
+
+impl ProviderSetBuilder {
+    /// Sets the CPU provider.
+    #[must_use]
+    pub fn cpu(mut self, provider: Box<dyn CpuProvider>) -> Self {
+        self.cpu = Some(provider);
+        self
+    }
+
+    /// Sets the memory provider.
+    #[must_use]
+    pub fn memory(mut self, provider: Box<dyn MemoryProvider>) -> Self {
+        self.memory = Some(provider);
+        self
+    }
+
+    /// Sets the GPU provider.
+    #[must_use]
+    pub fn gpu(mut self, provider: Box<dyn GpuProvider>) -> Self {
+        self.gpu = Some(provider);
+        self
+    }
+
+    /// Sets the storage provider.
+    #[must_use]
+    pub fn storage(mut self, provider: Box<dyn StorageProvider>) -> Self {
+        self.storage = Some(provider);
+        self
+    }
+
+    /// Sets the network provider.
+    #[must_use]
+    pub fn network(mut self, provider: Box<dyn NetworkProvider>) -> Self {
+        self.network = Some(provider);
+        self
+    }
+
+    /// Sets the system provider.
+    #[must_use]
+    pub fn system(mut self, provider: Box<dyn SystemProvider>) -> Self {
+        self.system = Some(provider);
+        self
+    }
+
+    /// Sets the thermal provider.
+    #[must_use]
+    pub fn thermal(mut self, provider: Box<dyn ThermalProvider>) -> Self {
+        self.thermal = Some(provider);
+        self
+    }
+
+    /// Builds a [`ProviderSet`], returning [`ChlError::InvalidConfig`] if any provider is missing.
+    pub fn build(self) -> Result<ProviderSet, ChlError> {
+        let missing = |name: &str| {
+            ChlError::InvalidConfig(format!(
+                "ProviderSetBuilder missing required {name} provider"
+            ))
+        };
+        Ok(ProviderSet {
+            cpu: self.cpu.ok_or_else(|| missing("cpu"))?,
+            memory: self.memory.ok_or_else(|| missing("memory"))?,
+            gpu: self.gpu.ok_or_else(|| missing("gpu"))?,
+            storage: self.storage.ok_or_else(|| missing("storage"))?,
+            network: self.network.ok_or_else(|| missing("network"))?,
+            system: self.system.ok_or_else(|| missing("system"))?,
+            thermal: self.thermal.ok_or_else(|| missing("thermal"))?,
+        })
     }
 }

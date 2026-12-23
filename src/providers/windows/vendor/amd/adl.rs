@@ -246,7 +246,7 @@ static ADL_LOCK: Mutex<()> = Mutex::new(());
 /// Returns the number of tracked `adl_malloc` allocations currently pending deallocation.
 #[cfg(test)]
 pub(crate) fn pending_adl_allocations() -> usize {
-    ADL_ALLOCS.lock().map(|g| g.len()).unwrap_or(0)
+    ADL_ALLOCS.lock().unwrap_or_else(|e| e.into_inner()).len()
 }
 
 unsafe extern "C" fn adl_malloc(size: c_int) -> *mut c_void {
@@ -258,18 +258,18 @@ unsafe extern "C" fn adl_malloc(size: c_int) -> *mut c_void {
     };
     // SAFETY: `layout` has non-zero size and power-of-two alignment 16.
     let ptr = unsafe { alloc_zeroed(layout) };
-    if !ptr.is_null()
-        && let Ok(mut guard) = ADL_ALLOCS.lock()
-    {
-        guard.push((ptr as usize, layout));
+    if !ptr.is_null() {
+        ADL_ALLOCS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((ptr as usize, layout));
     }
     ptr.cast()
 }
 
 fn free_adl_allocs_if_idle() {
-    if ACTIVE_SESSIONS.load(Ordering::SeqCst) == 0
-        && let Ok(mut guard) = ADL_ALLOCS.lock()
-    {
+    if ACTIVE_SESSIONS.load(Ordering::SeqCst) == 0 {
+        let mut guard = ADL_ALLOCS.lock().unwrap_or_else(|e| e.into_inner());
         for (addr, layout) in guard.drain(..) {
             // SAFETY: Every `(addr, layout)` was allocated by `adl_malloc` with `alloc_zeroed(layout)`
             // and is freed only after all `AdlSession` contexts have been destroyed.
@@ -816,8 +816,11 @@ mod tests {
         );
     }
 
+    static ADL_TEST_MUTEX: Mutex<()> = Mutex::new(());
+
     #[test]
     fn adl_1000_polls_same_session_has_no_allocation_growth() {
+        let _test_guard = ADL_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut session) = AdlSession::open() else {
             return;
         };
@@ -842,6 +845,7 @@ mod tests {
 
     #[test]
     fn adl_repeated_adapter_refresh_has_no_allocation_growth() {
+        let _test_guard = ADL_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut session) = AdlSession::open() else {
             return;
         };

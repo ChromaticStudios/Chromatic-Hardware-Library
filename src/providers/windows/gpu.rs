@@ -18,7 +18,7 @@ use crate::providers::windows::vendor::nvidia::NvidiaVendorProvider;
 use crate::providers::windows::vendor::{VendorGpuBackend, match_vendor_telemetry_batch};
 use crate::sensors::gpu as gpu_sensors;
 use crate::types::{
-    DataSource, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory, GpuSnapshot,
+    AdapterId, DataSource, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory, GpuSnapshot,
     HardwareCategory, ReadingStatus, SensorReading, SensorUnit, SensorValue,
 };
 
@@ -178,8 +178,9 @@ impl GpuProvider for WindowsGpuProvider {
         {
             if let Some(counter) = self.dedicated_counter {
                 let _ = pdh.for_each_double_array(counter, |instance_name, value| {
-                    if let Some(idx) = parse_pdh_luid(instance_name)
-                        .and_then(|luid| adapter_index_by_luid(&self.adapters, luid))
+                    if value.is_finite()
+                        && let Some(idx) = parse_pdh_luid(instance_name)
+                            .and_then(|luid| adapter_index_by_luid(&self.adapters, luid))
                     {
                         let slot = &mut pdh_dedicated[idx];
                         *slot = Some(slot.unwrap_or(0).saturating_add(value.max(0.0) as u64));
@@ -189,8 +190,9 @@ impl GpuProvider for WindowsGpuProvider {
 
             if let Some(counter) = self.shared_counter {
                 let _ = pdh.for_each_double_array(counter, |instance_name, value| {
-                    if let Some(idx) = parse_pdh_luid(instance_name)
-                        .and_then(|luid| adapter_index_by_luid(&self.adapters, luid))
+                    if value.is_finite()
+                        && let Some(idx) = parse_pdh_luid(instance_name)
+                            .and_then(|luid| adapter_index_by_luid(&self.adapters, luid))
                     {
                         let slot = &mut pdh_shared[idx];
                         *slot = Some(slot.unwrap_or(0).saturating_add(value.max(0.0) as u64));
@@ -209,9 +211,9 @@ impl GpuProvider for WindowsGpuProvider {
         if engine_scan_due
             && let (Some(eng_pdh), Some(counter)) = (self.engine_pdh.as_mut(), self.engine_counter)
         {
-            self.last_engine_scan = Some(Instant::now());
             if eng_pdh.collect().is_ok() {
                 if eng_pdh.samples_collected() >= 2 {
+                    self.last_engine_scan = Some(Instant::now());
                     for list in &mut self.cached_engines {
                         list.clear();
                     }
@@ -219,7 +221,9 @@ impl GpuProvider for WindowsGpuProvider {
                     let cached = &mut self.cached_engines;
                     let read_res =
                         eng_pdh.for_each_double_array(counter, |instance_name, value| {
-                            if let Some((luid, eng_type)) = parse_pdh_gpu_engine_str(instance_name)
+                            if value.is_finite()
+                                && let Some((luid, eng_type)) =
+                                    parse_pdh_gpu_engine_str(instance_name)
                                 && let Some(idx) = adapter_index_by_luid(adapters, luid)
                             {
                                 accumulate_gpu_engine(&mut cached[idx], eng_type, value.max(0.0));
@@ -235,6 +239,7 @@ impl GpuProvider for WindowsGpuProvider {
                     }
                 }
             } else {
+                self.last_engine_scan = Some(Instant::now());
                 for list in &mut self.cached_engines {
                     list.clear();
                 }
@@ -368,12 +373,10 @@ impl GpuProvider for WindowsGpuProvider {
                 ));
             }
 
-            sensors.push(SensorReading::ok(
+            sensors.push(gpu_sensors::bytes_reading(
                 gpu_sensors::vram_total_id(index),
                 format!("GPU {index} Dedicated VRAM Total"),
-                HardwareCategory::Gpu,
-                SensorValue::Unsigned(item.dedicated_vram_total_bytes),
-                SensorUnit::Bytes,
+                (item.dedicated_vram_total_bytes > 0).then_some(item.dedicated_vram_total_bytes),
                 DataSource::Dxgi,
             ));
             sensors.push(gpu_sensors::bytes_reading(
@@ -382,12 +385,10 @@ impl GpuProvider for WindowsGpuProvider {
                 dedicated_used,
                 DataSource::Pdh,
             ));
-            sensors.push(SensorReading::ok(
+            sensors.push(gpu_sensors::bytes_reading(
                 gpu_sensors::shared_total_id(index),
                 format!("GPU {index} Shared Memory Total"),
-                HardwareCategory::Gpu,
-                SensorValue::Unsigned(item.shared_memory_total_bytes),
-                SensorUnit::Bytes,
+                (item.shared_memory_total_bytes > 0).then_some(item.shared_memory_total_bytes),
                 DataSource::Dxgi,
             ));
             sensors.push(gpu_sensors::bytes_reading(
@@ -565,14 +566,15 @@ impl GpuProvider for WindowsGpuProvider {
             adapter_infos.push(GpuAdapterInfo {
                 index,
                 name: item.name.clone(),
-                vendor_id: item.vendor_id,
-                device_id: item.device_id,
-                luid: item.luid,
+                vendor_id: (item.vendor_id != 0).then_some(item.vendor_id),
+                device_id: (item.device_id != 0).then_some(item.device_id),
+                id: AdapterId::WindowsLuid(item.luid),
                 is_software: item.is_software,
                 dedicated_vram_total_bytes: (item.dedicated_vram_total_bytes > 0)
                     .then_some(item.dedicated_vram_total_bytes),
                 dedicated_vram_used_bytes: dedicated_used,
-                shared_memory_total_bytes: item.shared_memory_total_bytes,
+                shared_memory_total_bytes: (item.shared_memory_total_bytes > 0)
+                    .then_some(item.shared_memory_total_bytes),
                 shared_memory_used_bytes: shared_used,
                 process_dedicated_vram_used_bytes: process_dedicated_used,
                 process_shared_memory_used_bytes: process_shared_used,
@@ -599,48 +601,58 @@ impl GpuProvider for WindowsGpuProvider {
         })
     }
 
-    fn read_gpu_processes(&mut self) -> Vec<GpuProcessMemory> {
-        if self.proc_pdh.is_none()
-            && let Ok(mut q) = PdhQuery::open()
-            && let Ok(c) = q.add_english_counter(r"\GPU Process Memory(*)\Dedicated Usage")
-        {
+    fn read_gpu_processes(&mut self) -> Result<Vec<GpuProcessMemory>, ChlError> {
+        if self.proc_pdh.is_none() {
+            let mut q = PdhQuery::open().map_err(|e| ChlError::ProviderFailed {
+                provider: "gpu",
+                message: format!("PDH open failed for GPU process memory: {e}"),
+            })?;
+            let c = q
+                .add_english_counter(r"\GPU Process Memory(*)\Dedicated Usage")
+                .map_err(|e| ChlError::ProviderFailed {
+                    provider: "gpu",
+                    message: format!("PDH counter failed for GPU process memory: {e}"),
+                })?;
             self.proc_pdh = Some(q);
             self.proc_vram_counter = Some(c);
         }
 
         let (Some(pdh), Some(counter)) = (self.proc_pdh.as_mut(), self.proc_vram_counter) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        if pdh.collect().is_err() {
-            return Vec::new();
+        if let Err(e) = pdh.collect() {
+            return Err(ChlError::ProviderFailed {
+                provider: "gpu",
+                message: format!("PDH collect failed for GPU process memory: {e}"),
+            });
         }
         let mut by_key: HashMap<(u32, u64), u64> = HashMap::new();
-        if pdh
-            .for_each_double_array(counter, |instance_name, value| {
-                if let (Some(pid), Some(luid)) =
+        pdh.for_each_double_array(counter, |instance_name, value| {
+            if value.is_finite()
+                && let (Some(pid), Some(luid)) =
                     (parse_pdh_pid(instance_name), parse_pdh_luid(instance_name))
-                {
-                    let bytes = value.max(0.0) as u64;
-                    if bytes > 0 {
-                        *by_key.entry((pid, luid)).or_insert(0) += bytes;
-                    }
+            {
+                let bytes = value.max(0.0) as u64;
+                if bytes > 0 {
+                    *by_key.entry((pid, luid)).or_insert(0) += bytes;
                 }
-            })
-            .is_err()
-        {
-            return Vec::new();
-        }
+            }
+        })
+        .map_err(|e| ChlError::ProviderFailed {
+            provider: "gpu",
+            message: format!("PDH read failed for GPU process memory: {e}"),
+        })?;
 
         let mut list: Vec<GpuProcessMemory> = by_key
             .into_iter()
             .map(|((pid, luid), dedicated_vram_bytes)| GpuProcessMemory {
                 pid,
-                luid,
+                adapter_id: AdapterId::WindowsLuid(luid),
                 dedicated_vram_bytes,
             })
             .collect();
         list.sort_by_key(|a| std::cmp::Reverse(a.dedicated_vram_bytes));
-        list
+        Ok(list)
     }
 }
 

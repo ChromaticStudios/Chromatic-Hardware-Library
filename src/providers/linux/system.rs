@@ -188,7 +188,7 @@ fn read_linux_battery() -> BatteryInfo {
 
 pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
     let Ok(entries) = fs::read_dir(root) else {
-        return parse_battery_info(false, None, None, None);
+        return parse_battery_info(None, None, None, None);
     };
     let mut has_battery = false;
     let mut battery_count: u32 = 0;
@@ -202,6 +202,9 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
     let mut charge_full_sum: u128 = 0;
     let mut charge_count: u32 = 0;
     let mut any_charging = false;
+    let mut any_discharging = false;
+    let mut any_full = false;
+    let mut any_not_charging = false;
 
     for entry in entries.flatten() {
         let dir = entry.path();
@@ -246,10 +249,14 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
                 capacity_sum = capacity_sum.saturating_add(u32::from(cap.min(100)));
                 capacity_count = capacity_count.saturating_add(1);
             }
-            if read_trimmed(&dir.join("status"))
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("Charging"))
-            {
-                any_charging = true;
+            if let Some(st) = read_trimmed(&dir.join("status")) {
+                match st.trim().to_ascii_lowercase().as_str() {
+                    "charging" => any_charging = true,
+                    "discharging" => any_discharging = true,
+                    "full" => any_full = true,
+                    "not charging" => any_not_charging = true,
+                    _ => {}
+                }
             }
         }
     }
@@ -273,6 +280,16 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
     } else {
         capacity_sum.checked_div(capacity_count).map(|v| v as u8)
     };
-    let status = any_charging.then_some("Charging");
-    parse_battery_info(has_battery, ac_online, capacity, status)
+    let status = if any_charging {
+        Some("Charging")
+    } else if any_discharging {
+        Some("Discharging")
+    } else if any_full {
+        Some("Full")
+    } else if any_not_charging {
+        Some("Not charging")
+    } else {
+        None
+    };
+    parse_battery_info(Some(has_battery), ac_online, capacity, status)
 }

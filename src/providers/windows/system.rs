@@ -25,8 +25,8 @@ use crate::providers::SystemProvider;
 use crate::providers::windows::{OwnedWinHandle, utf16_z_to_string};
 use crate::sensors::system as sys_sensors;
 use crate::types::{
-    BatteryInfo, DataSource, HardwareCategory, HardwareIdentity, OsInfo, ProcessInfo,
-    SensorReading, SensorUnit, SensorValue, SystemSnapshot,
+    BatteryChargeState, BatteryInfo, DataSource, HardwareCategory, HardwareIdentity, OsInfo,
+    ProcessInfo, SensorReading, SensorUnit, SensorValue, SystemSnapshot,
 };
 
 /// Native Windows system information provider.
@@ -399,31 +399,48 @@ fn query_battery_info() -> BatteryInfo {
     // SAFETY: `sps` is an initialized out-struct for `GetSystemPowerStatus`.
     if unsafe { GetSystemPowerStatus(&mut sps) }.is_err() {
         return BatteryInfo {
-            has_battery: false,
+            has_battery: None,
             ac_online: None,
             charge_percent: None,
-            is_charging: false,
+            charge_state: BatteryChargeState::Unknown,
             remaining_seconds: None,
         };
     }
 
-    let has_battery = sps.BatteryFlag != 128 && sps.BatteryFlag != 255;
+    let has_battery = match sps.BatteryFlag {
+        255 => None,
+        128 => Some(false),
+        _ => Some(true),
+    };
+    let present = has_battery == Some(true);
     let ac_online = match sps.ACLineStatus {
         0 => Some(false),
         1 => Some(true),
         _ => None,
     };
     let charge_percent =
-        (has_battery && sps.BatteryLifePercent <= 100).then_some(sps.BatteryLifePercent);
-    let is_charging = has_battery && (sps.BatteryFlag & 8) != 0;
+        (present && sps.BatteryLifePercent <= 100).then_some(sps.BatteryLifePercent);
+    let charge_state = if !present {
+        BatteryChargeState::Unknown
+    } else if (sps.BatteryFlag & 8) != 0 {
+        BatteryChargeState::Charging
+    } else if ac_online == Some(false) {
+        BatteryChargeState::Discharging
+    } else if ac_online == Some(true) && charge_percent == Some(100) {
+        BatteryChargeState::Full
+    } else if ac_online == Some(true) {
+        BatteryChargeState::NotCharging
+    } else {
+        BatteryChargeState::Unknown
+    };
     let remaining_seconds =
-        (has_battery && sps.BatteryLifeTime != u32::MAX).then_some(sps.BatteryLifeTime);
+        (present && sps.BatteryLifeTime != u32::MAX).then_some(sps.BatteryLifeTime);
 
     BatteryInfo {
         has_battery,
         ac_online,
         charge_percent,
-        is_charging,
+        charge_state,
         remaining_seconds,
     }
 }

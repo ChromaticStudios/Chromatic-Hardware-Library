@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::types::BatteryInfo;
+use crate::types::{BatteryChargeState, BatteryInfo};
 
 /// Raw cumulative CPU jiffy counters from `/proc/stat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -498,21 +498,28 @@ pub(crate) fn compute_rapl_power_watts(
 /// Normalizes `/sys/class/power_supply/*` inputs into CHL [`BatteryInfo`].
 #[must_use]
 pub(crate) fn parse_battery_info(
-    has_battery: bool,
+    has_battery: Option<bool>,
     ac_online: Option<bool>,
     capacity: Option<u8>,
     status: Option<&str>,
 ) -> BatteryInfo {
     let charge_percent = capacity.map(|c| c.min(100));
-    let is_charging = has_battery
-        && status
-            .map(|s| s.trim().eq_ignore_ascii_case("Charging"))
-            .unwrap_or(false);
+    let charge_state = if has_battery != Some(true) {
+        BatteryChargeState::Unknown
+    } else {
+        match status.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("charging") => BatteryChargeState::Charging,
+            Some("discharging") => BatteryChargeState::Discharging,
+            Some("full") => BatteryChargeState::Full,
+            Some("not charging") => BatteryChargeState::NotCharging,
+            _ => BatteryChargeState::Unknown,
+        }
+    };
     BatteryInfo {
         has_battery,
         ac_online,
         charge_percent,
-        is_charging,
+        charge_state,
         remaining_seconds: None,
     }
 }

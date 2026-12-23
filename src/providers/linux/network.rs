@@ -11,8 +11,8 @@ use crate::providers::linux::parsers::{compute_rate_delta, parse_proc_net_dev};
 use crate::providers::linux::read_trimmed;
 use crate::sensors::network as net_sensors;
 use crate::types::{
-    DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkSnapshot, SensorReading, SensorUnit,
-    SensorValue,
+    AdapterId, DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkInterfaceType,
+    NetworkSnapshot, SensorReading, SensorUnit, SensorValue,
 };
 
 const MIN_RATE_SAMPLE_SECS: f64 = 0.05;
@@ -96,15 +96,21 @@ impl NetworkProvider for LinuxNetworkProvider {
             let is_bond = sys_dir.join("bonding").exists();
             let has_tun_flags = sys_dir.join("tun_flags").exists();
             let arp_type = read_trimmed(&sys_dir.join("type")).and_then(|s| s.parse::<u32>().ok());
-            let interface_type = classify_linux_interface_type(
+            let interface_type = match classify_linux_interface_type(
                 is_wifi,
                 is_bridge,
                 is_bond,
                 has_tun_flags,
                 arp_type,
                 is_physical,
-            )
-            .to_owned();
+            ) {
+                "Wi-Fi" => NetworkInterfaceType::WiFi,
+                "Bridge" => NetworkInterfaceType::Bridge,
+                "Tunnel" => NetworkInterfaceType::Tunnel,
+                "Virtual" | "Bond" => NetworkInterfaceType::Virtual,
+                "Ethernet" => NetworkInterfaceType::Ethernet,
+                _ => NetworkInterfaceType::Unknown,
+            };
 
             let (dl_bps, ul_bps) = if is_up {
                 if is_physical {
@@ -199,7 +205,7 @@ impl NetworkProvider for LinuxNetworkProvider {
             }
 
             interfaces.push(NetworkInterfaceInfo {
-                luid,
+                id: AdapterId::InterfaceIndex(luid as u32),
                 alias: e.name.clone(),
                 description: e.name,
                 interface_type,

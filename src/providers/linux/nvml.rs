@@ -149,24 +149,39 @@ impl LinuxNvmlSession {
             return None;
         }
 
-        // SAFETY: Optional symbols match their documented NVML C ABI signatures.
-        let get_name_fn = load_sym(&handle, c"nvmlDeviceGetName")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetNameFn>(p) });
+        let get_name_fn = load_sym(&handle, c"nvmlDeviceGetName").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetNameFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetNameFn>(p) }
+        });
         let get_pci_fn = load_sym(&handle, c"nvmlDeviceGetPciInfo_v3")
             .or_else(|| load_sym(&handle, c"nvmlDeviceGetPciInfo"))
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPciInfoFn>(p) });
-        let get_memory_fn = load_sym(&handle, c"nvmlDeviceGetMemoryInfo")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetMemoryInfoFn>(p) });
-        let get_temp_fn = load_sym(&handle, c"nvmlDeviceGetTemperature")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetTemperatureFn>(p) });
-        let get_fan_fn = load_sym(&handle, c"nvmlDeviceGetFanSpeed")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetFanSpeedFn>(p) });
-        let get_clock_fn = load_sym(&handle, c"nvmlDeviceGetClockInfo")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetClockInfoFn>(p) });
-        let get_power_fn = load_sym(&handle, c"nvmlDeviceGetPowerUsage")
-            .map(|p| unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPowerUsageFn>(p) });
-        let get_util_fn = load_sym(&handle, c"nvmlDeviceGetUtilizationRates").map(|p| unsafe {
-            core::mem::transmute::<*mut c_void, NvmlDeviceGetUtilizationRatesFn>(p)
+            .map(|p| {
+                // SAFETY: Symbol matches `NvmlDeviceGetPciInfoFn` C ABI signature.
+                unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPciInfoFn>(p) }
+            });
+        let get_memory_fn = load_sym(&handle, c"nvmlDeviceGetMemoryInfo").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetMemoryInfoFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetMemoryInfoFn>(p) }
+        });
+        let get_temp_fn = load_sym(&handle, c"nvmlDeviceGetTemperature").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetTemperatureFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetTemperatureFn>(p) }
+        });
+        let get_fan_fn = load_sym(&handle, c"nvmlDeviceGetFanSpeed").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetFanSpeedFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetFanSpeedFn>(p) }
+        });
+        let get_clock_fn = load_sym(&handle, c"nvmlDeviceGetClockInfo").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetClockInfoFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetClockInfoFn>(p) }
+        });
+        let get_power_fn = load_sym(&handle, c"nvmlDeviceGetPowerUsage").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetPowerUsageFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetPowerUsageFn>(p) }
+        });
+        let get_util_fn = load_sym(&handle, c"nvmlDeviceGetUtilizationRates").map(|p| {
+            // SAFETY: Symbol matches `NvmlDeviceGetUtilizationRatesFn` C ABI signature.
+            unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetUtilizationRatesFn>(p) }
         });
 
         Some(Self {

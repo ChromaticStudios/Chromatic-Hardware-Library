@@ -43,16 +43,17 @@ pub use history::{MetricHistory, RingBuffer};
 pub use metrics::{MonitorMetrics, ProviderMetrics};
 pub use monitor::{HardwareMonitor, SharedMonitor};
 pub use providers::{
-    CpuProvider, GpuProvider, MemoryProvider, NetworkProvider, ProviderSet, StorageProvider,
-    SystemProvider, ThermalProvider,
+    CpuProvider, GpuProvider, MemoryProvider, NetworkProvider, ProviderSet, ProviderSetBuilder,
+    StorageProvider, SystemProvider, ThermalProvider,
 };
 pub use types::{
-    AlertEvidence, AlertSeverity, Availability, BatteryInfo, CacheInfo, CacheType, CpuInfo,
-    CpuSnapshot, DataFreshness, DataSource, DiskHealthInfo, GpuAdapterInfo, GpuEngineUtilization,
-    GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCategory, HardwareIdentity,
-    HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot, NetworkInterfaceInfo, NetworkSnapshot,
-    NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo, QuickSummary, ReadingStatus, SensorId,
-    SensorReading, SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    AdapterId, AlertEvidence, AlertSeverity, Availability, BatteryChargeState, BatteryInfo,
+    BusType, CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataFreshness, DataSource, DiskHealthInfo,
+    DriveType, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory, GpuSnapshot, HardwareAlert,
+    HardwareCapabilities, HardwareCategory, HardwareIdentity, HardwareSnapshot, LogicalVolumeInfo,
+    MemorySnapshot, NetworkInterfaceInfo, NetworkInterfaceType, NetworkSnapshot, NvmeHealthInfo,
+    OsInfo, PhysicalDiskInfo, ProcessInfo, QuickSummary, ReadingStatus, SensorId, SensorReading,
+    SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
 
 /// Ergonomic 1-line import prelude for common CHL types.

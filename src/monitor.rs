@@ -11,9 +11,9 @@ use crate::providers::ProviderSet;
 use crate::types::hardware::{ALL_CATEGORIES_MASK, sum_opt_watts};
 use crate::types::{
     AlertEvidence, AlertSeverity, CpuSnapshot, DataFreshness, DataSource, GpuProcessMemory,
-    GpuSnapshot, HardwareAlert, HardwareCategory, HardwareSnapshot, MemorySnapshot,
-    NetworkSnapshot, ProcessInfo, QuickSummary, ReadingStatus, SensorReading, SensorUnit,
-    StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    GpuSnapshot, HardwareAlert, HardwareCapabilities, HardwareCategory, HardwareSnapshot,
+    MemorySnapshot, NetworkSnapshot, ProcessInfo, QuickSummary, ReadingStatus, SensorReading,
+    SensorUnit, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
 };
 
 /// Main entry point for querying hardware telemetry in CHL.
@@ -114,29 +114,44 @@ impl HardwareMonitor {
         }
     }
 
-    /// Creates a [`HardwareMonitor`] from an explicit [`ProviderSet`].
+    /// Creates a validated [`HardwareMonitor`] from an explicit [`ProviderSet`].
     ///
     /// Useful for dependency injection, custom providers, and deterministic unit tests.
-    /// Note: for backwards compatibility in `0.5.x`, this infallible constructor does **not** call
-    /// [`AlertThresholds::validate`]. Prefer [`HardwareMonitor::try_with_providers`] when validating
-    /// untrusted configurations.
-    #[must_use]
-    pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
-        Self::with_providers_internal(config, providers, false, MonitorState::Active)
-    }
-
-    /// Validated variant of [`HardwareMonitor::with_providers`] that checks [`AlertThresholds::validate`].
-    pub fn try_with_providers(
-        config: MonitorConfig,
-        providers: ProviderSet,
-    ) -> Result<Self, ChlError> {
+    /// Returns [`ChlError::InvalidConfig`] if `alert_thresholds` are invalid or if
+    /// `config.initial_state` is [`MonitorState::Inactive`].
+    pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Result<Self, ChlError> {
         config.alert_thresholds.validate()?;
         if config.initial_state == MonitorState::Inactive {
             return Err(ChlError::InvalidConfig(
                 "cannot initialize a custom-provider monitor in Inactive state".to_owned(),
             ));
         }
-        Ok(Self::with_providers(config, providers))
+        Ok(Self::with_providers_internal(
+            config,
+            providers,
+            false,
+            MonitorState::Active,
+        ))
+    }
+
+    /// Returns static platform and build-time telemetry capabilities for this monitor.
+    #[must_use]
+    pub fn capabilities(&self) -> HardwareCapabilities {
+        let is_win = cfg!(windows);
+        let is_linux = cfg!(target_os = "linux");
+        let pawnio = cfg!(feature = "experimental-pawnio");
+        HardwareCapabilities {
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            cpu_temperature: is_linux || (is_win && pawnio),
+            cpu_power_watts: is_linux || (is_win && pawnio),
+            gpu_vendor_telemetry: is_win || is_linux,
+            gpu_process_memory: is_win || is_linux,
+            nvme_smart_health: is_win,
+            battery_telemetry: is_win || is_linux,
+            pawnio_compiled: pawnio,
+            prometheus_enabled: cfg!(feature = "prometheus"),
+        }
     }
 
     fn with_providers_internal(
@@ -910,13 +925,11 @@ impl HardwareMonitor {
     }
 
     /// Returns the top `limit` processes sorted by dedicated GPU VRAM usage descending (on demand).
-    pub fn top_gpu_processes(&mut self, limit: usize) -> Vec<GpuProcessMemory> {
-        let Ok(providers) = self.ensure_providers_ready() else {
-            return Vec::new();
-        };
-        let mut list = providers.gpu.read_gpu_processes();
+    pub fn top_gpu_processes(&mut self, limit: usize) -> Result<Vec<GpuProcessMemory>, ChlError> {
+        let providers = self.ensure_providers_ready()?;
+        let mut list = providers.gpu.read_gpu_processes()?;
         list.truncate(limit);
-        list
+        Ok(list)
     }
 
     /// 1-liner: queries only the GPU subsystem and returns primary GPU power draw in Watts.
@@ -1092,23 +1105,17 @@ impl SharedMonitor {
         Ok(Self::from_monitor(HardwareMonitor::with_config(config)?))
     }
 
-    /// Creates a [`SharedMonitor`] from an explicit [`ProviderSet`].
-    ///
-    /// Note: does not validate [`AlertThresholds`] for backwards compatibility; use
-    /// [`SharedMonitor::try_with_providers`] for validated construction.
-    #[must_use]
-    pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
-        Self::from_monitor(HardwareMonitor::with_providers(config, providers))
-    }
-
-    /// Validated variant of [`SharedMonitor::with_providers`].
-    pub fn try_with_providers(
-        config: MonitorConfig,
-        providers: ProviderSet,
-    ) -> Result<Self, ChlError> {
-        Ok(Self::from_monitor(HardwareMonitor::try_with_providers(
+    /// Creates a validated [`SharedMonitor`] from an explicit [`ProviderSet`].
+    pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Result<Self, ChlError> {
+        Ok(Self::from_monitor(HardwareMonitor::with_providers(
             config, providers,
         )?))
+    }
+
+    /// Returns static platform and build-time telemetry capabilities for this monitor.
+    #[must_use]
+    pub fn capabilities(&self) -> HardwareCapabilities {
+        self.lock().capabilities()
     }
 
     fn lock(&self) -> MutexGuard<'_, HardwareMonitor> {
@@ -1263,16 +1270,23 @@ impl SharedMonitor {
         self.fast_path_hits.swap(0, Ordering::AcqRel);
     }
 
-    /// Clears internal snapshot caches and published `latest_snapshot()` while keeping providers
-    /// initialized and open circuit breakers intact. Does **not** call `EmptyWorkingSet`.
-    pub fn clear_caches(&self) {
-        let mut inner = self.lock();
-        inner.clear_caches();
+    /// Consistently clears published snapshot and summary caches under a single lock order
+    /// (`latest_snapshot` -> `latest_summary`).
+    fn clear_published_caches(&self) -> Option<PublishedSnapshot> {
         let old = self.write_latest().take();
         *self
             .latest_summary
             .write()
             .unwrap_or_else(|e| e.into_inner()) = None;
+        old
+    }
+
+    /// Clears internal snapshot caches and published `latest_snapshot()` while keeping providers
+    /// initialized and open circuit breakers intact. Does **not** call `EmptyWorkingSet`.
+    pub fn clear_caches(&self) {
+        let mut inner = self.lock();
+        inner.clear_caches();
+        let old = self.clear_published_caches();
         drop(inner);
         drop(old);
     }
@@ -1288,11 +1302,7 @@ impl SharedMonitor {
     pub fn trim_memory(&self) {
         let mut inner = self.lock();
         inner.trim_memory();
-        let old = self.write_latest().take();
-        *self
-            .latest_summary
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        let old = self.clear_published_caches();
         drop(inner);
         drop(old);
     }
@@ -1308,11 +1318,7 @@ impl SharedMonitor {
         let mut inner = self.lock();
         let res = inner.set_state(state);
         let old = if res.is_ok() && matches!(state, MonitorState::Inactive) {
-            *self
-                .latest_summary
-                .write()
-                .unwrap_or_else(|e| e.into_inner()) = None;
-            self.write_latest().take()
+            self.clear_published_caches()
         } else {
             None
         };
@@ -1389,6 +1395,7 @@ impl SharedMonitor {
             if let Some(pub_snap) = self.read_latest().as_ref()
                 && pub_snap.captured_at.elapsed() < interval
             {
+                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
                 return pub_snap.latest.quick_summary();
             }
             if let Some((captured_at, summary)) = self
@@ -1398,6 +1405,7 @@ impl SharedMonitor {
                 .as_ref()
                 && captured_at.elapsed() < interval
             {
+                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
                 return summary.clone();
             }
         }
@@ -1406,6 +1414,7 @@ impl SharedMonitor {
             if let Some(pub_snap) = self.read_latest().as_ref()
                 && pub_snap.captured_at.elapsed() < interval
             {
+                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
                 return pub_snap.latest.quick_summary();
             }
             if let Some((captured_at, summary)) = self
@@ -1415,6 +1424,7 @@ impl SharedMonitor {
                 .as_ref()
                 && captured_at.elapsed() < interval
             {
+                self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
                 return summary.clone();
             }
         }

@@ -158,7 +158,7 @@ fn network_fast_path_preserves_interfaces_across_polls() {
         let iface1 = first
             .interfaces
             .iter()
-            .find(|i| i.luid == iface2.luid)
+            .find(|i| i.id == iface2.id)
             .expect("interface LUID from 2nd poll must match 1st poll");
         assert_eq!(iface1.alias, iface2.alias);
         assert_eq!(iface1.is_physical, iface2.is_physical);

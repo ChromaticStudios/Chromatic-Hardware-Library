@@ -7,7 +7,7 @@ use std::time::SystemTime;
 /// Stable dot-separated identifier for a sensor (e.g., `cpu.utilization.total`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct SensorId(pub Cow<'static, str>);
+pub struct SensorId(Cow<'static, str>);
 
 impl SensorId {
     /// Creates a new [`SensorId`] without allocating when given a `'static` string slice.
@@ -20,6 +20,12 @@ impl SensorId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         self.0.as_ref()
+    }
+}
+
+impl AsRef<str> for SensorId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }
 
