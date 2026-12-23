@@ -2,6 +2,31 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.9.0] — Pre-1.0 API Freeze, Concurrency Hardening & Cross-Platform Parity (`stable` branch)
+
+Consolidated promotion of `v0.9.0-beta.1` through `v0.9.0-beta.6` into `stable` (`default = ["prometheus"]`, pure user-mode, zero new dependencies, zero `experimental-pawnio` enabled by default).
+
+### Breaking Changes (`0.8.0` → `0.9.0`)
+- **`MemorySnapshot`**: Replaced ambiguous pagefile/virtual fields with explicit `swap_total_bytes`, `swap_available_bytes`, `process_virtual_total_bytes`, and `process_virtual_available_bytes` (all `Option<u64>`). Linux returns `ChlError::ProviderFailed` if `/proc/meminfo` is missing or reports `MemTotal: 0`.
+- **Strong `#[non_exhaustive]` enums & identifiers**: Added `AdapterId` (`WindowsLuid`, `PciBdf`, `InterfaceIndex`, `LocalIndex`, `Unknown`), `BusType` (incl. `Spaces`, `Ufs`), `DriveType`, `NetworkInterfaceType` (incl. `Ppp`, `Bond`, `Bridge`, `Cellular`), `BatteryChargeState`, and `ThrottleReason` (incl. `HardwareSlowdown`). `SensorId.0` is now private (`AsRef<str>` + `Borrow<str>`).
+- **Removed sentinel `0`/`false` fields**: `CpuSnapshot::per_core_frequency_mhz: Vec<Option<u32>>`, `CpuInfo::topology_available: bool` (no fabricated 1-core fallback), `GpuAdapterInfo::{vendor_id, device_id, shared_memory_total_bytes}` as `Option<_>`, `BatteryInfo::has_battery: Option<bool>` + `charge_state`, and `NvmeHealthInfo::try_new(...)` (removed `Default`).
+- **Providers & constructors**: Replaced 7-argument `ProviderSet::new(...)` with `ProviderSet::builder()`; unified `HardwareMonitor::with_providers` and `SharedMonitor::with_providers` to return `Result<Self, ChlError>`; `GpuProvider::read_gpu_processes` and `top_gpu_processes` return `Result<Vec<GpuProcessMemory>, ChlError>`.
+- **`MonitorLoop::spawn` / `SharedMonitor::spawn_loop`**: Return `Result<MonitorLoop, ChlError>`.
+
+### Added & Hardened
+- **`MonitorLoop` & `MonitorSubscription` (`monitor/loop_runner.rs`)**: Managed background polling thread with bounded `sync_channel` subscriptions, reentrancy-safe `on_alert`/`on_error` callbacks wrapped in `catch_unwind`, `poll_error_count()`, clean `stop()` (unblocks `recv()` and preserves handle on callback self-stop), and immediate `Disconnected` return when subscribing after `stop()`.
+- **`SharedMonitor` (`monitor/shared.rs`)**: Mutex poison recovery now clears both internal provider caches and published snapshot/summary caches (`clear_published_caches()`); unified lock order (`inner` → `latest_snapshot` → `latest_summary`); `quick_summary()` cache hits do not inflate `metrics.read_all`; immutable lock-free `capabilities()`.
+- **Pre-1.0 telemetry & alerts**:
+  - Extended battery stats (`power_watts`, `voltage_volts`, `cycle_count`, `health_percent`) with single-pass Linux sysfs parsing separating µWh (`energy_full`) and µAh (`charge_full`), and `cycle_count == 0` mapped to `None`.
+  - CPU & GPU throttling (`CpuSnapshot::thermal_throttle_count` with cached `physical_package_id` / `thermal_throttle_supported` and pre-open `pkg_seen` dedup; `GpuAdapterInfo::throttle_reasons` via unified Win/Linux `decode_nvml_throttle_reasons` with `0x08` → `HardwareSlowdown`; confirmed `Warning` alerts on GPU thermal throttling).
+  - Container limits (`ContainerLimits`, `SystemSnapshot`) from cgroup v2 (ancestor walk up to `/sys/fs/cgroup`, max 32 levels; returns `None` without real limits) and cgroup v1 fallback (`cpu` only, preserving `memory_current_bytes`).
+  - Linux `hwmon` chassis fans (`RPM`) and voltages (`V`) on `ThermalSnapshot`, included in `flatten_category_sensors()`, `HardwareSnapshot::sensor()`, and `has_sensor_errors()`.
+- **Ergonomics, hygiene & MSRV**: Added `GpuSnapshot::primary_adapter()`, `to_prometheus_into(&mut String)`, `QuickSummary::to_prometheus_into(&mut String)`, Windows MSRV 1.88 `__cpuid` fix, `cargo-semver-checks` CI matrix, and monolith splits (`hardware/`, `monitor/`, `storage/`, `tests/`).
+
+### User-Mode Scope & Platform Limits
+- **Linux RAPL (`/sys/class/powercap`)**: Reading `energy_uj` typically requires root/read permissions; without them CHL reports `AccessDenied` instead of fabricating `0 W`.
+- **Windows CPU frequency & thermals**: Under default user-mode (no Ring-0 driver), HWP/boost live frequencies are OS-nominal only, and Super-I/O / motherboard VRM / chassis fan RPMs are not exposed without a kernel driver.
+
 ## [0.9.0-beta.6] — Stabilization Patch: `MonitorLoop::stop()`, Cgroups Edge Cases & Docs (`beta` branch)
 
 Stabilization release with **zero breaking changes**, closing the remaining bug and edge cases from the `v0.9.0-beta.5` external audits. (`stable` remains at `v0.8.0`.)

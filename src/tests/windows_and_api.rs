@@ -325,5 +325,10 @@ fn v090_beta6_monitor_loop_stop_unblocks_subscription_recv() {
             }
         }
     }
+    let post_stop_sub = monitor_loop.subscribe(1);
+    assert_eq!(
+        post_stop_sub.recv_timeout(Duration::from_millis(100)),
+        Err(RecvTimeoutError::Disconnected)
+    );
     drop(monitor_loop);
 }

@@ -157,14 +157,26 @@ impl MonitorLoop {
     }
 
     /// Creates a bounded [`MonitorSubscription`] that receives newly polled snapshots.
+    ///
+    /// If [`Self::stop`] has already been called, the returned subscription is immediately
+    /// disconnected so [`MonitorSubscription::recv`] will not block.
     #[must_use]
     pub fn subscribe(&self, capacity: usize) -> MonitorSubscription {
         let (tx, rx) = mpsc::sync_channel(capacity.max(1));
-        self.shared
+        let mut subscribers = self
+            .shared
             .subscribers
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(tx);
+            .unwrap_or_else(|e| e.into_inner());
+        let stopped = *self
+            .shared
+            .stop_state
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !stopped {
+            subscribers.push(tx);
+        }
         MonitorSubscription { rx }
     }
 
