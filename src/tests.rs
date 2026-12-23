@@ -945,7 +945,17 @@ fn linux_providers_graceful_fallback_without_proc_sys() {
     assert!(providers.cpu.read().is_ok());
     assert!(providers.gpu.read().is_ok());
     assert!(providers.storage.read().is_ok());
-    assert!(providers.network.read().is_ok());
+    if std::path::Path::new("/proc/net/dev").exists() {
+        assert!(providers.network.read().is_ok());
+    } else {
+        assert!(matches!(
+            providers.network.read(),
+            Err(ChlError::ProviderFailed {
+                provider: "network",
+                ..
+            })
+        ));
+    }
     assert!(providers.system.read(false).is_ok());
     assert!(providers.thermal.read().is_ok());
 }
@@ -2783,4 +2793,58 @@ fn linux_dual_battery_and_missing_uptime_never_fabricates_zero() {
     assert_eq!(read_uptime_from(&uptime_file), Some(12345));
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn unescape_proc_mount_path_decodes_octal_escapes() {
+    use crate::providers::linux::storage::unescape_proc_mount_path;
+
+    assert_eq!(
+        unescape_proc_mount_path("/mnt/my\\040drive"),
+        "/mnt/my drive"
+    );
+    assert_eq!(unescape_proc_mount_path("/mnt/a\\011b"), "/mnt/a\tb");
+    assert_eq!(unescape_proc_mount_path("/mnt/a\\134b"), "/mnt/a\\b");
+    assert_eq!(unescape_proc_mount_path("/"), "/");
+    assert_eq!(unescape_proc_mount_path("/home/user"), "/home/user");
+}
+
+#[cfg(windows)]
+#[test]
+fn ambiguous_identical_physical_gpus_do_not_cross_assign_vendor_telemetry() {
+    use crate::providers::windows::vendor::{VendorGpuTelemetry, match_vendor_telemetry_batch};
+
+    let mut entry = VendorGpuTelemetry::empty(
+        0x1002,
+        Some(0x67DF),
+        "RX 570".to_owned(),
+        DataSource::AmdAdl,
+    );
+    entry.temperature_celsius = Some(62.0);
+    entry.temperature_status = ReadingStatus::Ok;
+    let mut entries = vec![entry];
+
+    // Two identical physical GPUs sharing (0x1002, 0x67DF) must NOT receive ambiguous telemetry.
+    let adapters = [
+        (0x1002, 0x67DF, "Radeon RX 570", false, true),
+        (0x1002, 0x67DF, "Radeon RX 570", false, true),
+    ];
+    let matched = match_vendor_telemetry_batch(&adapters, &mut entries);
+    assert!(matched[0].is_none());
+    assert!(matched[1].is_none());
+    assert_eq!(entries.len(), 1);
+
+    // One physical GPU + one software clone: physical GPU gets the telemetry.
+    let single = [
+        (0x1002, 0x67DF, "Radeon RX 570", false, true),
+        (0x1002, 0x67DF, "Virtual Adapter", true, false),
+    ];
+    let matched_single = match_vendor_telemetry_batch(&single, &mut entries);
+    assert_eq!(
+        matched_single[0]
+            .as_ref()
+            .and_then(|v| v.temperature_celsius),
+        Some(62.0)
+    );
+    assert!(matched_single[1].is_none());
 }

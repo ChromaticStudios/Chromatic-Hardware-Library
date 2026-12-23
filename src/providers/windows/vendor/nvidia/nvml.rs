@@ -206,11 +206,14 @@ impl NvmlSession {
 
         let capped_count = count.min(256);
         let mut results = Vec::with_capacity(capped_count as usize);
+        let mut last_handle_err: Option<c_uint> = None;
 
         for idx in 0..capped_count {
             let mut dev: NvmlDevice = core::ptr::null_mut();
             // SAFETY: `idx < count` and `dev` is a valid out-pointer.
-            if unsafe { (self.get_handle_fn)(idx, &mut dev) } != NVML_SUCCESS || dev.is_null() {
+            let handle_status = unsafe { (self.get_handle_fn)(idx, &mut dev) };
+            if handle_status != NVML_SUCCESS || dev.is_null() {
+                last_handle_err = Some(handle_status);
                 continue;
             }
 
@@ -356,6 +359,12 @@ impl NvmlSession {
             results.push(entry);
         }
 
+        if capped_count > 0
+            && results.is_empty()
+            && let Some(err) = last_handle_err
+        {
+            return Err(map_nvml_error(err));
+        }
         Ok(results)
     }
 }

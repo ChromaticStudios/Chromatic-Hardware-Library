@@ -14,6 +14,7 @@ use crate::providers::windows::vendor::{VendorGpuTelemetry, parse_pci_device_id}
 use crate::types::{DataSource, ReadingStatus};
 
 const ADL_OK: c_int = 0;
+const ADL_ERR_NOT_SUPPORTED: c_int = -8;
 const ADL_MAX_PATH: usize = 256;
 // AMD ADL reports `iVendorID` as decimal `1002` (0x3EA) on Windows drivers; PCI ID is `0x1002`.
 const ADL_AMD_VENDOR_ID_DEC: i32 = 1002;
@@ -293,6 +294,7 @@ struct CachedAdlAdapter {
     device_id: Option<u32>,
     name: String,
     pmlog_supported: Option<bool>,
+    pmlog_failures: u8,
     od5_fan_percent_supported: Option<bool>,
     vram_type: Option<String>,
     vram_bandwidth_mbps: Option<u64>,
@@ -493,6 +495,7 @@ impl AdlSession {
                 device_id,
                 name,
                 pmlog_supported: None,
+                pmlog_failures: 0,
                 od5_fan_percent_supported: None,
                 vram_type,
                 vram_bandwidth_mbps,
@@ -529,6 +532,7 @@ impl AdlSession {
                 context,
                 adapter.adapter_index,
                 &mut adapter.pmlog_supported,
+                &mut adapter.pmlog_failures,
                 &mut adapter.od5_fan_percent_supported,
                 &mut entry,
             );
@@ -544,6 +548,7 @@ fn populate_adapter_telemetry(
     context: AdlContextHandle,
     idx: c_int,
     pmlog_supported: &mut Option<bool>,
+    pmlog_failures: &mut u8,
     od5_fan_percent_supported: &mut Option<bool>,
     out: &mut VendorGpuTelemetry,
 ) {
@@ -556,6 +561,7 @@ fn populate_adapter_telemetry(
         let res = unsafe { pmlog_fn(context, idx, &mut data) };
         if res == ADL_OK {
             *pmlog_supported = Some(true);
+            *pmlog_failures = 0;
             if let Some(edge) = read_pmlog_sensor(&data, PMLOG_TEMPERATURE_EDGE) {
                 out.temperature_celsius = Some(f64::from(edge));
                 out.temperature_status = ReadingStatus::Ok;
@@ -605,7 +611,10 @@ fn populate_adapter_telemetry(
                 out.power_status = ReadingStatus::Ok;
             }
         } else {
-            *pmlog_supported = Some(false);
+            *pmlog_failures = pmlog_failures.saturating_add(1);
+            if res == ADL_ERR_NOT_SUPPORTED || *pmlog_failures >= 3 {
+                *pmlog_supported = Some(false);
+            }
         }
     }
 

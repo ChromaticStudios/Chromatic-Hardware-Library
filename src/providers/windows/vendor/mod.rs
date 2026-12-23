@@ -118,3 +118,41 @@ pub(crate) fn take_matching_vendor_telemetry(
 
     None
 }
+
+/// Matches physical DXGI adapters `(vendor_id, device_id, name, is_software, has_pdh)` against
+/// vendor telemetry entries, refusing to cross-assign telemetry when two or more physical adapters
+/// share the same `(vendor_id, device_id)`.
+pub(crate) fn match_vendor_telemetry_batch(
+    adapters: &[(u32, u32, &str, bool, bool)],
+    vendor_entries: &mut Vec<VendorGpuTelemetry>,
+) -> Vec<Option<VendorGpuTelemetry>> {
+    let mut device_counts: std::collections::HashMap<(u32, u32), usize> =
+        std::collections::HashMap::new();
+    for &(vendor_id, device_id, _, is_software, _) in adapters {
+        if !is_software {
+            *device_counts.entry((vendor_id, device_id)).or_insert(0) += 1;
+        }
+    }
+
+    let mut matched: Vec<Option<VendorGpuTelemetry>> = vec![None; adapters.len()];
+    for pass_pdh in [true, false] {
+        for (idx, &(vendor_id, device_id, name, is_software, has_pdh)) in
+            adapters.iter().enumerate()
+        {
+            if is_software
+                || matched[idx].is_some()
+                || (pass_pdh && !has_pdh)
+                || device_counts
+                    .get(&(vendor_id, device_id))
+                    .copied()
+                    .unwrap_or(0)
+                    > 1
+            {
+                continue;
+            }
+            matched[idx] =
+                take_matching_vendor_telemetry(vendor_entries, vendor_id, device_id, name);
+        }
+    }
+    matched
+}

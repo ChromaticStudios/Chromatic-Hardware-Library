@@ -1,6 +1,9 @@
 //! Windows CPU provider: CPUID/Registry identity, topology, utilization, and frequency.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+const MIN_RATE_SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
 
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Power::{
@@ -31,9 +34,16 @@ use crate::types::{
 };
 
 /// Native Windows CPU monitoring provider.
+///
+/// Note on utilization semantics: `total_utilization_percent` uses `GetSystemTimes`
+/// (kernel/user/idle time deltas, matching Task Manager's overall OS busy time), while
+/// `per_core_utilization_percent` uses PDH `\Processor Information(*)\% Processor Utility`
+/// (which accounts for processor performance scaling / turbo boost relative to nominal clock).
 pub struct WindowsCpuProvider {
     info: CpuInfo,
     prev_times: Option<(u64, u64, u64)>,
+    last_times_at: Option<Instant>,
+    last_total_util: Option<f64>,
     pdh: Option<PdhQuery>,
     per_core_counter: Option<PdhCounter>,
     #[cfg(feature = "experimental-pawnio")]
@@ -68,9 +78,12 @@ impl WindowsCpuProvider {
         #[cfg(feature = "experimental-pawnio")]
         let pawnio = PawnIoCpuSession::open(&info.vendor, config);
 
+        let prev_times = read_system_times();
         Ok(Self {
             info,
-            prev_times: read_system_times(),
+            last_times_at: prev_times.map(|_| Instant::now()),
+            last_total_util: None,
+            prev_times,
             pdh,
             per_core_counter,
             #[cfg(feature = "experimental-pawnio")]
@@ -272,8 +285,15 @@ fn pawnio_float_sensor(
 
 impl WindowsCpuProvider {
     fn sample_total_utilization(&mut self) -> Option<f64> {
+        let now = Instant::now();
+        if let Some(prev_at) = self.last_times_at
+            && now.duration_since(prev_at) < MIN_RATE_SAMPLE_INTERVAL
+        {
+            return self.last_total_util;
+        }
         let current = read_system_times()?;
         let prev = self.prev_times.replace(current);
+        self.last_times_at = Some(now);
         let (prev_idle, prev_kernel, prev_user) = prev?;
 
         let idle_delta = current.0.saturating_sub(prev_idle);
@@ -282,11 +302,13 @@ impl WindowsCpuProvider {
         let total_delta = kernel_delta.saturating_add(user_delta);
 
         if total_delta == 0 {
-            return None;
+            return self.last_total_util;
         }
         // On Windows, `kernel_time` includes `idle_time`.
         let busy_delta = total_delta.saturating_sub(idle_delta);
-        Some(((busy_delta as f64 / total_delta as f64) * 100.0).clamp(0.0, 100.0))
+        let util = ((busy_delta as f64 / total_delta as f64) * 100.0).clamp(0.0, 100.0);
+        self.last_total_util = Some(util);
+        Some(util)
     }
 
     fn sample_per_core_utilization(&mut self) -> Vec<Option<f64>> {

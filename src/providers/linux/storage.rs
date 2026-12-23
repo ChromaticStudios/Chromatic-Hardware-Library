@@ -131,6 +131,8 @@ impl StorageProvider for LinuxStorageProvider {
 
             let temp_c = if self.enable_smart_probe {
                 read_block_hwmon_temp(&dev_dir.join("hwmon"))
+                    .or_else(|| read_block_hwmon_temp(&block_dir.join("hwmon")))
+                    .or_else(|| read_block_hwmon_temp(&dev_dir.join("device").join("hwmon")))
             } else {
                 None
             };
@@ -229,6 +231,30 @@ fn read_block_hwmon_temp(hwmon_root: &Path) -> Option<f64> {
     None
 }
 
+/// Decodes octal escape sequences in `/proc/mounts` fields (e.g. `\040` -> `' '`).
+pub(crate) fn unescape_proc_mount_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && (b'0'..=b'3').contains(&bytes[i + 1])
+            && (b'0'..=b'7').contains(&bytes[i + 2])
+            && (b'0'..=b'7').contains(&bytes[i + 3])
+        {
+            let val =
+                ((bytes[i + 1] - b'0') << 6) | ((bytes[i + 2] - b'0') << 3) | (bytes[i + 3] - b'0');
+            out.push(val);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
     let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
         return Vec::new();
@@ -240,12 +266,12 @@ fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
             continue;
         }
         let source = parts[0];
-        let mount_point = parts[1];
+        let mount_point = unescape_proc_mount_path(parts[1]);
         let filesystem = parts[2];
         if !source.starts_with("/dev/") {
             continue;
         }
-        let Some((total_bytes, free_bytes)) = query_statvfs(mount_point) else {
+        let Some((total_bytes, free_bytes)) = query_statvfs(&mount_point) else {
             continue;
         };
         if total_bytes == 0 {
@@ -256,7 +282,7 @@ fn enumerate_mounted_volumes() -> Vec<LogicalVolumeInfo> {
             ((used_bytes as f64 / total_bytes as f64) * 100.0).clamp(0.0, 100.0);
 
         volumes.push(LogicalVolumeInfo {
-            mount_point: mount_point.to_owned(),
+            mount_point,
             label: String::new(),
             filesystem: filesystem.to_owned(),
             drive_type: "Fixed".to_owned(),

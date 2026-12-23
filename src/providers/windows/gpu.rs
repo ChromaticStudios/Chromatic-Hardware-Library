@@ -15,9 +15,7 @@ use crate::providers::GpuProvider;
 use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
 use crate::providers::windows::vendor::amd::AmdVendorProvider;
 use crate::providers::windows::vendor::nvidia::NvidiaVendorProvider;
-use crate::providers::windows::vendor::{
-    VendorGpuBackend, VendorGpuTelemetry, take_matching_vendor_telemetry,
-};
+use crate::providers::windows::vendor::{VendorGpuBackend, match_vendor_telemetry_batch};
 use crate::sensors::gpu as gpu_sensors;
 use crate::types::{
     DataSource, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory, GpuSnapshot,
@@ -39,6 +37,7 @@ struct StaticAdapter {
 
 /// Native Windows GPU monitoring provider using DXGI, WDDM PDH counters, and optional vendor DLLs.
 pub struct WindowsGpuProvider {
+    include_software_gpus: bool,
     adapters: Vec<StaticAdapter>,
     pdh: Option<PdhQuery>,
     dedicated_counter: Option<PdhCounter>,
@@ -114,6 +113,7 @@ impl WindowsGpuProvider {
             });
 
         Ok(Self {
+            include_software_gpus,
             adapters,
             pdh,
             dedicated_counter,
@@ -149,6 +149,19 @@ impl WindowsGpuProvider {
 }
 
 impl GpuProvider for WindowsGpuProvider {
+    fn clear_caches(&mut self) {
+        self.last_engine_scan = None;
+        self.engine_rate_ready = false;
+        if let Ok(fresh) = enumerate_dxgi_adapters(self.include_software_gpus) {
+            self.adapters = fresh;
+            self.cached_engines = vec![Vec::new(); self.adapters.len()];
+        } else {
+            for list in &mut self.cached_engines {
+                list.clear();
+            }
+        }
+    }
+
     fn read(&mut self) -> Result<GpuSnapshot, ChlError> {
         let adapter_count = self.adapters.len();
         let mut pdh_dedicated: Vec<Option<u64>> = vec![None; adapter_count];
@@ -191,20 +204,35 @@ impl GpuProvider for WindowsGpuProvider {
             && let (Some(eng_pdh), Some(counter)) = (self.engine_pdh.as_mut(), self.engine_counter)
         {
             self.last_engine_scan = Some(Instant::now());
-            if eng_pdh.collect().is_ok() && eng_pdh.samples_collected() >= 2 {
-                self.engine_rate_ready = true;
+            if eng_pdh.collect().is_ok() {
+                if eng_pdh.samples_collected() >= 2 {
+                    for list in &mut self.cached_engines {
+                        list.clear();
+                    }
+                    let adapters = &self.adapters;
+                    let cached = &mut self.cached_engines;
+                    let read_res =
+                        eng_pdh.for_each_double_array(counter, |instance_name, value| {
+                            if let Some((luid, eng_type)) = parse_pdh_gpu_engine_str(instance_name)
+                                && let Some(idx) = adapter_index_by_luid(adapters, luid)
+                            {
+                                accumulate_gpu_engine(&mut cached[idx], eng_type, value.max(0.0));
+                            }
+                        });
+                    if read_res.is_ok() {
+                        self.engine_rate_ready = true;
+                    } else {
+                        for list in &mut self.cached_engines {
+                            list.clear();
+                        }
+                        self.engine_rate_ready = false;
+                    }
+                }
+            } else {
                 for list in &mut self.cached_engines {
                     list.clear();
                 }
-                let adapters = &self.adapters;
-                let cached = &mut self.cached_engines;
-                let _ = eng_pdh.for_each_double_array(counter, |instance_name, value| {
-                    if let Some((luid, eng_type)) = parse_pdh_gpu_engine_str(instance_name)
-                        && let Some(idx) = adapter_index_by_luid(adapters, luid)
-                    {
-                        accumulate_gpu_engine(&mut cached[idx], eng_type, value.max(0.0));
-                    }
-                });
+                self.engine_rate_ready = false;
             }
         }
         let engine_rate_ready = self.engine_rate_ready;
@@ -232,8 +260,7 @@ impl GpuProvider for WindowsGpuProvider {
         }
 
         // Match adapters with active WDDM PDH presence first so virtual display clones do not steal
-        // physical hardware telemetry.
-        let mut matched_vendor: Vec<Option<VendorGpuTelemetry>> = vec![None; adapter_count];
+        // physical hardware telemetry; skip ambiguous identical physical `(vendor_id, device_id)` pairs.
         let pdh_flags: Vec<bool> = (0..adapter_count)
             .map(|idx| {
                 pdh_dedicated[idx].is_some()
@@ -241,27 +268,21 @@ impl GpuProvider for WindowsGpuProvider {
                     || !self.cached_engines[idx].is_empty()
             })
             .collect();
-
-        for (idx, item) in self.adapters.iter().enumerate() {
-            if pdh_flags[idx] && !item.is_software {
-                matched_vendor[idx] = take_matching_vendor_telemetry(
-                    &mut vendor_entries,
+        let adapter_keys: Vec<(u32, u32, &str, bool, bool)> = self
+            .adapters
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                (
                     item.vendor_id,
                     item.device_id,
-                    &item.name,
-                );
-            }
-        }
-        for (idx, item) in self.adapters.iter().enumerate() {
-            if matched_vendor[idx].is_none() && !item.is_software {
-                matched_vendor[idx] = take_matching_vendor_telemetry(
-                    &mut vendor_entries,
-                    item.vendor_id,
-                    item.device_id,
-                    &item.name,
-                );
-            }
-        }
+                    item.name.as_str(),
+                    item.is_software,
+                    pdh_flags[idx],
+                )
+            })
+            .collect();
+        let mut matched_vendor = match_vendor_telemetry_batch(&adapter_keys, &mut vendor_entries);
 
         let mut adapter_infos = Vec::with_capacity(self.adapters.len());
         let mut sensors = Vec::new();

@@ -74,8 +74,7 @@ impl GpuProvider for LinuxGpuProvider {
                 .and_then(|s| s.parse::<f64>().ok())
                 .filter(|v| v.is_finite() && (0.0..=100.0).contains(v));
             let vram_total = read_trimmed(&dev_dir.join("mem_info_vram_total"))
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
+                .and_then(|s| s.parse::<u64>().ok());
             let vram_used = read_trimmed(&dev_dir.join("mem_info_vram_used"))
                 .and_then(|s| s.parse::<u64>().ok());
 
@@ -84,7 +83,7 @@ impl GpuProvider for LinuxGpuProvider {
             sensors.push(gpu_sensors::bytes_reading(
                 gpu_sensors::vram_total_id(idx),
                 format!("{name} Dedicated VRAM Total"),
-                Some(vram_total),
+                vram_total,
                 DataSource::Drm,
             ));
             sensors.push(gpu_sensors::bytes_reading(
@@ -151,7 +150,7 @@ impl GpuProvider for LinuxGpuProvider {
                 device_id,
                 luid: u64::from(idx),
                 is_software: is_virtual_pci_vendor(vendor_id),
-                dedicated_vram_total_bytes: vram_total,
+                dedicated_vram_total_bytes: vram_total.unwrap_or(0),
                 dedicated_vram_used_bytes: vram_used,
                 shared_memory_total_bytes: 0,
                 shared_memory_used_bytes: None,

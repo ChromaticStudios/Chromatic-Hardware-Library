@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.7.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.7.0`, próximo: `v0.8.0` paridad Linux) | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.7.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.7.1-beta.1` correcciones de auditoría) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -20,7 +20,7 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
 | **Estable** | `stable` | `0.7.0` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = ["prometheus"]`, cero drivers kernel ni PawnIO activo por defecto): congelamiento de API y SemVer previo a `v1.0.0` — `#[non_exhaustive]` + `Default` en todos los structs públicos restantes, módulos de OS `pub(crate)`, `ProviderSet::new()`, eliminación de `MonitorState::Waiting` (reemplazado por `pub clear_caches()`), eliminación de `ThermalSamplingMode`/`Exact2` y `DataSource::AmdAdlx`, feature `prometheus` activa por defecto, `OnceLock` perezoso y `SharedMonitor::quick_summary()` no bloqueante, rechazo de `Inactive` en monitores con providers custom, y CI `--no-default-features`. |
-| **Beta / Desarrollo** | `beta` | `0.7.0` | Sincronizada con `v0.7.0`; rama de desarrollo para el próximo ciclo (`v0.8.0` paridad Linux). |
+| **Beta / Desarrollo** | `beta` | `0.7.1-beta.1` | Correcciones no-breaking de la auditoría `v0.7.0` (`storage`, `gpu`, `network`, `cpu`, `thermal`, caché de `SharedMonitor::quick_summary()`, `queried_mask` en Prometheus, unescape de `/proc/mounts`, propagación de errores y `clear_caches()`). |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust

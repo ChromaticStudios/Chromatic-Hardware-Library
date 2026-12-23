@@ -10,6 +10,7 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 
 const TOPOLOGY_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+const MIN_RATE_SAMPLE_SECS: f64 = 0.05;
 
 use crate::error::ChlError;
 use crate::providers::NetworkProvider;
@@ -42,6 +43,8 @@ impl Drop for OwnedMibTable {
 struct PrevNetCounters {
     in_octets: u64,
     out_octets: u64,
+    last_dl: Option<u64>,
+    last_ul: Option<u64>,
     at: Instant,
     seq: u64,
 }
@@ -113,6 +116,11 @@ fn clean_link_speed(bps: u64) -> Option<u64> {
 }
 
 impl NetworkProvider for WindowsNetworkProvider {
+    fn clear_caches(&mut self) {
+        self.last_topology_scan = None;
+        self.cached_luids.clear();
+    }
+
     fn read(&mut self) -> Result<NetworkSnapshot, ChlError> {
         if !self.enabled {
             return Ok(NetworkSnapshot::default());
@@ -203,22 +211,34 @@ impl NetworkProvider for WindowsNetworkProvider {
             let (dl_bps, ul_bps) = if is_up {
                 if let Some(prev) = self.prev.get_mut(&luid) {
                     let elapsed = now.duration_since(prev.at).as_secs_f64();
-                    let dl = compute_throughput_delta(prev.in_octets, bytes_received, elapsed);
-                    let ul = compute_throughput_delta(prev.out_octets, bytes_sent, elapsed);
-                    if dl.is_some() || ul.is_some() {
-                        any_delta = true;
+                    if elapsed < MIN_RATE_SAMPLE_SECS {
+                        prev.seq = seq;
+                        if is_physical && (prev.last_dl.is_some() || prev.last_ul.is_some()) {
+                            any_delta = true;
+                        }
+                        (prev.last_dl, prev.last_ul)
+                    } else {
+                        let dl = compute_throughput_delta(prev.in_octets, bytes_received, elapsed);
+                        let ul = compute_throughput_delta(prev.out_octets, bytes_sent, elapsed);
+                        if is_physical && (dl.is_some() || ul.is_some()) {
+                            any_delta = true;
+                        }
+                        prev.in_octets = bytes_received;
+                        prev.out_octets = bytes_sent;
+                        prev.last_dl = dl;
+                        prev.last_ul = ul;
+                        prev.at = now;
+                        prev.seq = seq;
+                        (dl, ul)
                     }
-                    prev.in_octets = bytes_received;
-                    prev.out_octets = bytes_sent;
-                    prev.at = now;
-                    prev.seq = seq;
-                    (dl, ul)
                 } else {
                     self.prev.insert(
                         luid,
                         PrevNetCounters {
                             in_octets: bytes_received,
                             out_octets: bytes_sent,
+                            last_dl: None,
+                            last_ul: None,
                             at: now,
                             seq,
                         },
@@ -233,7 +253,9 @@ impl NetworkProvider for WindowsNetworkProvider {
 
             if is_up {
                 if let Some(dl) = dl_bps {
-                    total_rx_bps = total_rx_bps.saturating_add(dl);
+                    if is_physical {
+                        total_rx_bps = total_rx_bps.saturating_add(dl);
+                    }
                     sensors.push(SensorReading::ok(
                         net_sensors::iface_download_bps_id(luid),
                         format!("Network {alias} Download"),
@@ -253,7 +275,9 @@ impl NetworkProvider for WindowsNetworkProvider {
                 }
 
                 if let Some(ul) = ul_bps {
-                    total_tx_bps = total_tx_bps.saturating_add(ul);
+                    if is_physical {
+                        total_tx_bps = total_tx_bps.saturating_add(ul);
+                    }
                     sensors.push(SensorReading::ok(
                         net_sensors::iface_upload_bps_id(luid),
                         format!("Network {alias} Upload"),

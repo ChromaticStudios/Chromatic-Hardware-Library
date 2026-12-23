@@ -2,6 +2,33 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.7.1-beta.1] — Audit Bugfix & Reliability Release (`beta` branch)
+
+Fixes every non-breaking correctness, concurrency, error-surfacing, and caching defect identified by the external static audit of `v0.7.0` (`862b72e`). No breaking public API changes.
+
+### Fixed
+- **Windows storage hot-unplug & transient link alerts (`windows/storage.rs`)**: Tracked `KnownInternalDisk` by serial (fallback `(index, model)`) with a `miss_count` debounce; `storage.disk.{idx}.link` is now emitted only after 2 consecutive missed topology scans, preventing false critical alerts on transient `CreateFileW` failures.
+- **Windows mapped network drive stall (`windows/storage.rs`)**: Checked `GetDriveTypeW` before `GetDiskFreeSpaceExW` and skipped `DRIVE_REMOTE` (`4`) drives so disconnected SMB/network shares cannot stall `SharedMonitor`'s mutex.
+- **Windows GPU engine errors & stale readings (`windows/gpu.rs`)**: Cleared `cached_engines` and reset `engine_rate_ready = false` whenever PDH `collect()` or `for_each_double_array()` fails (instead of serving stale engines or discarding errors and fabricating `Some(0.0)`).
+- **Windows GPU hot-plug / driver reset (`windows/gpu.rs`)**: Implemented `GpuProvider::clear_caches()` to re-enumerate DXGI adapters and reset engine state.
+- **Ambiguous identical multi-GPU matching (`windows/gpu.rs`, `vendor/mod.rs`)**: Added `match_vendor_telemetry_batch()` to refuse cross-assigning vendor telemetry when two or more physical DXGI adapters share the same `(vendor_id, device_id)`.
+- **Prometheus unqueried category health (`types/hardware.rs`, `monitor.rs`)**: Added internal `queried_mask` to `HardwareSnapshot` so `read_selected()` + `to_prometheus()` omits `chl_provider_ok` for categories that were never queried (falls back to non-empty `.sensors` when `queried_mask == 0`).
+- **`SharedMonitor::quick_summary()` interval cache (`monitor.rs`)**: Added `latest_summary` cache honoring `min_refresh_interval` even when callers never invoke `read_all()`, cleared atomically under `inner` lock on `clear_caches()`, `trim_memory()`, and `set_state(Inactive)`.
+- **`SharedMonitor::read_all()` DCL lock release (`monitor.rs`)**: Dropped `inner` mutex before calling `pub_snap.cached_arc()` on the double-checked locking hit path so zero snapshot cloning occurs under the polling mutex.
+- **Failed provider cache pinning (`monitor.rs`)**: Set `cacheable = false` on `PollOutcome::Failed` across all 7 categories so transient failures are not pinned for up to 30 s under `smart_defaults()`.
+- **`HardwareMonitor::try_with_providers()` (`monitor.rs`)**: Rejects `config.initial_state == MonitorState::Inactive` with `Err(ChlError::InvalidConfig(_))` instead of silently forcing `Active`.
+- **Rate baseline minimum window (`windows/cpu.rs`, `linux/cpu.rs`, `windows/network.rs`, `linux/network.rs`)**: Enforced a 50 ms minimum sampling window before overwriting CPU/network baselines so rapid back-to-back calls return the last valid rate instead of resetting the delta window to `None`.
+- **Physical-only aggregate network totals (`windows/network.rs`, `linux/network.rs`)**: Summed only `is_physical` interfaces into `total_download_bytes_per_sec` / `total_upload_bytes_per_sec` to avoid double-counting bridges, Docker, and VPNs (per-interface metrics still report for all up interfaces).
+- **Linux GPU VRAM availability (`linux/gpu.rs`)**: Reported `Unavailable` instead of `Ok(0)` when `mem_info_vram_total` is missing.
+- **Linux thermal `read_dir` scan (`linux/thermal.rs`)**: Replaced fixed `temp1..=16` loop with numeric-sorted `fs::read_dir` scanning so high-core-count CPUs are not truncated.
+- **Disguised errors (`linux/network.rs`, `vendor/nvidia/nvml.rs`, `vendor/amd/adl.rs`)**: Propagated `/proc/net/dev` read errors as `ChlError::ProviderFailed`; returned NVML handle errors when `capped_count > 0 && results.is_empty()`; disabled ADL2 PMLog only on `ADL_ERR_NOT_SUPPORTED` (`-8`) or after 3 consecutive failures.
+- **Provider cache propagation (`providers/mod.rs`, `monitor.rs`, `windows/network.rs`)**: Added default no-op `clear_caches(&mut self)` to all 7 provider traits and invoked it from `HardwareMonitor::clear_caches()`.
+- **Linux `/proc/mounts` octal unescaping & NVMe hwmon paths (`linux/storage.rs`)**: Added `unescape_proc_mount_path()` for `\040`/`\011`/`\134` escapes and probed `dev_dir/hwmon`, `block_dir/hwmon`, and `dev_dir/device/hwmon` for disk temperatures.
+- **Docs**: Removed stale `AmdAdlx` entry from `docs/ARCHITECTURE.md` and documented Windows `GetSystemTimes` vs `% Processor Utility` semantics on `WindowsCpuProvider`.
+
+### Tests
+- Added 7 targeted tests covering `read_selected()` Prometheus health filtering, `SharedMonitor::quick_summary()` interval caching, `try_with_providers()` rejecting `Inactive`, uncached failed provider snapshots, `clear_caches()` propagation, `/proc/mounts` octal unescaping, and ambiguous multi-GPU vendor matching.
+
 ## [0.7.0] — API & SemVer Freeze Release (`stable` branch)
 
 Consolidates `v0.7.0-beta.1` cleanly into `stable` (verified green on GitHub Actions `windows-latest` + `ubuntu-latest`, run `51214263726`). Pure user-mode by default (`default = ["prometheus"]`, zero custom drivers or PawnIO active by default).
