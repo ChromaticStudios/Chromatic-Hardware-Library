@@ -253,9 +253,21 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
     }
 
     let capacity = if battery_count > 0 && energy_count == battery_count && energy_full_sum > 0 {
-        Some(((energy_now_sum.saturating_mul(100)) / energy_full_sum).min(100) as u8)
+        Some(
+            ((energy_now_sum
+                .saturating_mul(100)
+                .saturating_add(energy_full_sum / 2))
+                / energy_full_sum)
+                .min(100) as u8,
+        )
     } else if battery_count > 0 && charge_count == battery_count && charge_full_sum > 0 {
-        Some(((charge_now_sum.saturating_mul(100)) / charge_full_sum).min(100) as u8)
+        Some(
+            ((charge_now_sum
+                .saturating_mul(100)
+                .saturating_add(charge_full_sum / 2))
+                / charge_full_sum)
+                .min(100) as u8,
+        )
     } else {
         capacity_sum.checked_div(capacity_count).map(|v| v as u8)
     };

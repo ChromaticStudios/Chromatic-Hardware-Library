@@ -2,6 +2,20 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.1] — Hardening & Accuracy Patch Release (`stable` branch)
+
+Consolidates `v0.6.1-beta.1`..`v0.6.1-beta.3` cleanly into `stable` (zero breaking API changes, `default = []` pure user-mode).
+
+### Fixed & Hardened
+- **Trusted `ProgramFilesDir` Lookup (`src/providers/windows/vendor/{loader.rs,pawnio.rs,nvidia/nvml.rs}`)**: Registry-backed `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\ProgramFilesDir` lookup (`RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ`) rejecting `Component::ParentDir` (`..`).
+- **PDH Error & Retry Hygiene (`src/providers/windows/pdh.rs`)**: Tolerates `item_count == 0` strictly for `PDH_NO_DATA` / `PDH_CSTATUS_NO_INSTANCE` (surfacing real errors as `Err(status)`), with a bounded 3-attempt retry loop on `PDH_MORE_DATA`.
+- **AMD ADL2 Safety & Rescan Verification (`src/providers/windows/vendor/amd/adl.rs`)**: Explicit per-symbol `// SAFETY:` comments on every `core::mem::transmute` plus `adl_repeated_adapter_refresh_has_no_allocation_growth` verifying 0 new allocations across 20 rescans on Radeon RX 570 (and 0 pending on drop).
+- **Linux `powercap` RAPL & `hwmon` (`src/providers/linux/{cpu.rs,parsers.rs}`)**: `CLOCK_BOOTTIME` vs `CLOCK_MONOTONIC` suspend guard, atomic multi-socket baselines, `500 W` wrap ceiling (`120 s` when `max_range_uj` is `None`), numeric `hwmon*` ordering, `Tdie`/`Package id` label priority, and `fs::read_dir`-based discovery of existing `temp<N>_input` files (no 64 blind `openat` syscalls).
+- **Linux Battery, Uptime & Virtual GPUs (`src/providers/linux/{system.rs,gpu.rs}`)**:
+  - Skips peripheral batteries (`scope = Device`) and weights multi-battery charge by `energy_now`/`energy_full` (or `charge_now`/`charge_full`) with **symmetric rounding** (`+ full / 2` before dividing).
+  - Emits `ReadingStatus::Unavailable` when `/proc/uptime` is unreadable and adds cross-platform `read_uptime_from(path)` with zero warnings on Linux and Windows.
+  - Marks known virtual PCI vendors (`0x1414` Hyper-V, `0x1234` QEMU/Bochs, `0x1AF4` virtio-gpu, `0x15AD` VMware, `0x80EE` VirtualBox, `0x1B36` Red Hat QXL) as `is_software: true`.
+
 ## [0.6.1-beta.3] — Battery Scope/Weighting, `hwmon` `read_dir` & Zero-Warning Linux Tests (`beta` branch)
 
 Fixes the 3 P0 blockers and minor polish items identified in the 6-page `v0.6.1-beta.2` re-audit PDF (zero breaking API changes).

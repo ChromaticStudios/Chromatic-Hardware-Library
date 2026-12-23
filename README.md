@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.6.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.6.1-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.6.0` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.6.1-beta.3`) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.6.1` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -19,8 +19,8 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 
 | Track | Branch | Version | Scope |
 |---|---|---|---|
-| **Stable** | `stable` | `0.6.0` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): non-blocking `SharedMonitor::latest_snapshot()` with double-checked locking & atomic fast-path metrics, `#[non_exhaustive]` + `Default` snapshots & `QuickSummary`, hardened Linux `powercap` RAPL (multi-socket, suspend guard, `AccessDenied`, root-enable check), prioritized `hwmon` CPU temp, circuit-breaker metric/freshness hygiene, plus all `v0.5.1` hardening. |
-| **Beta / Development** | `beta` | `0.6.1-beta.3` | Hardening patch cycle from `v0.6.0`/`beta.2` audits: Linux battery `scope = Device` filter & energy/charge weighting, `read_dir`-based `hwmon` temp discovery (no 64 blind syscalls), cross-platform `read_uptime_from()` (0 Linux warnings), VirtualBox/QXL virtual GPU IDs, `REG_EXPAND_SZ` support, plus all `v0.6.1-beta.1`/`.2` fixes. |
+| **Stable** | `stable` | `0.6.1` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): hardening & accuracy patch release consolidating `v0.6.1-beta.1`..`beta.3` (registry-backed `ProgramFilesDir` with `REG_EXPAND_SZ` & `..` guard, explicit `PDH_NO_DATA`/`PDH_CSTATUS_NO_INSTANCE` + bounded `PDH_MORE_DATA` retry, ADL2 `// SAFETY:` & rescan verification, Linux `CLOCK_BOOTTIME` RAPL suspend guard, atomic multi-socket baselines, `500 W` wrap ceiling, `read_dir` `hwmon` discovery & `Tdie`/`Package id` labels, `scope = Device` peripheral battery filtering with weighted symmetric rounding, `Unavailable` uptime, virtual PCI GPU IDs, and zero-warning Linux tests). |
+| **Beta / Development** | `beta` | `0.6.1` | Staging branch synced with `v0.6.1`; next cycle (`v0.7.0`) will open here. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
@@ -105,7 +105,7 @@ You can also query individual subsystems, performance metrics, historical percen
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capabilities (`v0.6.0`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capabilities (`v0.6.1`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Domain | Supported Metrics | Interfaces Used |
 |---|---|---|
