@@ -2,6 +2,23 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.8.0] — Linux Parity & Production Fixes (`stable` branch)
+
+Consolidates `v0.8.0-beta.1` and `v0.8.0-beta.2` into `stable`. Zero breaking public API changes; verified on Windows and Ubuntu 24.04.5 LTS Linux (GitHub Codespaces).
+
+### Added & Fixed (Linux Production & Parity)
+- **Snap `/dev/loop*` & bind-mount filtering (`linux/storage.rs`)**: `filter_proc_mount_entries()` excludes `/dev/loop*`, `squashfs`, and duplicate bind-mounts of the same block device.
+- **USB-C PD `ac_online` OR-accumulation (`linux/system.rs`)**: Multiple `Mains` entries (`AC` + `ucsi-source-psy-USBC*`) accumulate with logical OR so unplugged USB-C ports never overwrite an active charger.
+- **`LinuxStorageProvider` hot-plug pruning, 50 ms window, bus types, latency & sort (`linux/storage.rs`, `linux/parsers.rs`)**: Added `poll_seq`-based `prev_stats.retain(...)`, 50 ms rate window, `NVMe`/`MMC`/`VirtIO`/`SATA`/`SAS`/`USB` detection, `health.status = Ok` when temperature exists, `avg_latency_ms` from `/proc/diskstats`, and natural sort (`natural_cmp`).
+- **Proprietary NVIDIA NVML on Linux (`linux/nvml.rs`, `linux/gpu.rs`)**: Pure-Rust `libc::dlopen("libnvidia-ml.so.1")` loader with RAII `DlHandle` (`dlclose` on every exit path), explicit turbofish `transmute` annotations, and `pci.bus_id` parsing for SR-IOV/VF `func != 0`.
+- **Full `amdgpu` hwmon, PCI BDF `luid` & deduplicated GPU processes (`linux/gpu.rs`)**: Added `temp2_input` (hotspot), `temp3_input` (memory), `pwm1`/`pwm1_max` (`fan_speed_percent`), `freq1_input` (`core_clock_mhz`), `freq2_input` (`memory_clock_mhz`); natural numeric sort of `card<N>`; packed PCI BDF `luid`; and `read_gpu_processes()` filtering `/proc/<pid>/fd/*` to `/dev/dri` and deduplicating by `drm-client-id:` via `aggregate_drm_fdinfo_vram()`.
+- **Error propagation (`linux/cpu.rs`, `linux/system.rs`)**: Propagated `/proc/stat` and `/proc` directory read failures as `ChlError::ProviderFailed`.
+- **Virtual network interface classification (`linux/network.rs`)**: Classified `Wi-Fi`, `Bridge`, `Bond`, `Tunnel` (`tun_flags` / ARP `65534`), `Virtual`, and `Ethernet`.
+- **CPU multicore caches, `efficiency_classes`, live fallback freq & cached `hwmon` (`linux/cpu.rs`)**: Grouped `cpu*/cache/index*` by distinct `shared_cpu_list` entries; populated `efficiency_classes` from `cpu_capacity`; re-read live `/proc/cpuinfo` `"cpu MHz"` when `cpufreq` is absent; cached CPU package temp `hwmon` path; gated test-only `read_cpu_package_temp_hwmon_in` under `#[cfg(test)]`.
+- **Linux `handle_count` & `thread_count` (`linux/memory.rs`, `linux/parsers.rs`)**: Parsed `/proc/sys/fs/file-nr` and `/proc/loadavg`.
+- **Thermal cached topology & natural sort (`linux/thermal.rs`)**: Cached discovered sensor descriptors and naturally sorted `hwmon<N>` / `thermal_zone<N>`.
+- **Linux `clear_caches(&mut self)`**: Implemented on `LinuxCpuProvider`, `LinuxGpuProvider`, `LinuxStorageProvider`, `LinuxNetworkProvider`, and `LinuxThermalProvider`.
+
 ## [0.8.0-beta.2] — Linux CI, RAII `dlopen` & `fdinfo` Dedup Fixes (`beta` branch)
 
 Fixes the 5 Linux `clippy -D warnings` errors, `dlopen` handle leak, DRM `fdinfo` double-counting/overhead, SR-IOV BDF `func != 0` matching, and multicore cache instance counts reported on `v0.8.0-beta.1` (`ca9bf53`). (`stable` remains at `v0.7.1`.)

@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.7.1-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.8.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.7.1` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.8.0-beta.2` paridad Linux) | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.8.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.8.0`, próximo: `v0.9.0` hardening pre-1.0) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -19,8 +19,8 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
-| **Estable** | `stable` | `0.7.1` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = ["prometheus"]`, cero drivers kernel ni PawnIO activo por defecto): consolida el freeze de API/SemVer de `v0.7.0` y todas las correcciones de auditoría `v0.7.1` (`storage`, `gpu`, `network`, `cpu`, `thermal`, caché de `SharedMonitor::quick_summary()`, `queried_mask` en Prometheus, `PartialEq` manual, unescape de `/proc/mounts`, propagación de errores y `clear_caches()`). |
-| **Beta / Desarrollo** | `beta` | `0.8.0-beta.2` | Paridad Linux y fixes P0/P1 (NVML `libnvidia-ml.so.1` con `DlHandle` RAII y BDF `func`, `amdgpu` hwmon completo + `/proc/<pid>/fdinfo` deduplicado, filtro `/dev/loop` de Snap, OR lógico USB-C PD `ac_online`, latencia/bus de discos, clasificación de NICs virtuales, caches multicore/efficiency classes CPU, `file-nr`/`loadavg`, caché térmica y `clear_caches()` en Linux). |
+| **Estable** | `stable` | `0.8.0` | **User-mode puro en Windows 10/11 + paridad Linux nativa** (`default = ["prometheus"]`, cero drivers kernel ni PawnIO activo por defecto): NVML `libnvidia-ml.so.1` (`DlHandle` RAII y BDF `func`), `amdgpu` hwmon completo + `/proc/<pid>/fdinfo` deduplicado, filtro `/dev/loop` de Snap, OR lógico USB-C PD `ac_online`, latencia/bus de discos, clasificación de NICs virtuales, caches multicore/efficiency classes CPU, `file-nr`/`loadavg`, caché térmica y `clear_caches()` en Linux. |
+| **Beta / Desarrollo** | `beta` | `0.8.0` | Sincronizada con `v0.8.0`; rama de desarrollo para `v0.9.0` hardening pre-1.0. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust
@@ -34,7 +34,7 @@ O directamente desde un repositorio o workspace local:
 ```toml
 [dependencies]
 chromatic-hardware = { path = "../Chromatic Hardware Monitor" }
-# features opcionales (`prometheus` viene activa por defecto en `0.7.1`):
+# features opcionales (`prometheus` viene activa por defecto en `0.8.0`):
 # chromatic-hardware = { path = "../Chromatic Hardware Monitor", default-features = false }
 # chromatic-hardware = { path = "../Chromatic Hardware Monitor", features = ["serde", "experimental-pawnio"] }
 ```
@@ -115,7 +115,7 @@ También podés consultar subsistemas por separado, métricas internas, percenti
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capacidades (`v0.7.1`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capacidades (`v0.8.0`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Dominio | Métricas soportadas | Interfaces utilizadas |
 |---|---|---|
