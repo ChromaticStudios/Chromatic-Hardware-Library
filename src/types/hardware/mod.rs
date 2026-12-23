@@ -475,8 +475,8 @@ pub struct MemoryModuleInfo {
     pub locator: Option<String>,
     /// Module capacity in bytes, if reported.
     pub size_bytes: Option<u64>,
-    /// Memory technology string (e.g., `"DDR4"`, `"DDR5"`, `"LPDDR5"`).
-    pub memory_type: Option<String>,
+    /// Memory technology classification from SMBIOS Type 17.
+    pub memory_type: MemoryType,
     /// Configured (or rated fallback) memory transfer speed in MT/s.
     pub speed_mts: Option<u32>,
     /// Module manufacturer string, if exposed by firmware.
@@ -507,8 +507,8 @@ pub struct PowerSupplyInfo {
 pub struct CoolingDeviceInfo {
     /// Optional firmware description of the cooling device.
     pub description: Option<String>,
-    /// Cooling device classification (e.g., `"Fan"`, `"Heat Pipe"`, `"Active Cooling"`).
-    pub device_type: String,
+    /// Cooling device classification from SMBIOS Type 27.
+    pub device_type: CoolingDeviceType,
     /// Nominal rotational speed in RPM, if reported.
     pub nominal_rpm: Option<u32>,
 }
@@ -530,11 +530,14 @@ pub struct HardwareIdentity {
     pub bios_vendor: Option<String>,
     /// BIOS version (SMBIOS Type 0), if exposed.
     pub bios_version: Option<String>,
-    /// Populated memory modules (SMBIOS Type 17), when exposed by firmware.
+    /// Populated memory modules (SMBIOS Type 17 on Windows; empty on unprivileged Linux user-mode
+    /// because `/sys/firmware/dmi/tables/DMI` requires root).
     pub memory_modules: Vec<MemoryModuleInfo>,
-    /// System power supply descriptors (SMBIOS Type 39), when exposed by firmware.
+    /// System power supply descriptors (SMBIOS Type 39 on Windows; empty on unprivileged Linux user-mode
+    /// because `/sys/firmware/dmi/tables/DMI` requires root).
     pub power_supplies: Vec<PowerSupplyInfo>,
-    /// System cooling device descriptors (SMBIOS Type 27), when exposed by firmware.
+    /// System cooling device descriptors (SMBIOS Type 27 on Windows; empty on unprivileged Linux user-mode
+    /// because `/sys/firmware/dmi/tables/DMI` requires root).
     pub cooling_devices: Vec<CoolingDeviceInfo>,
 }
 

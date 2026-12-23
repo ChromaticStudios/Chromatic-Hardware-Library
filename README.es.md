@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.9.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama RC:** `beta` (`v1.0.0-rc.1`) | **Rama PawnIO:** `CHL-PIO` (sincronizada con `v0.9.0`)  
+> **Versión actual:** `v0.9.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama RC:** `beta` (`v1.0.0-rc.2`) | **Rama PawnIO:** `CHL-PIO` (sincronizada con `v0.9.0`)  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -20,7 +20,7 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
 | **Estable** | `stable` | `0.9.0` | **Congelación de API pre-1.0, concurrencia endurecida y paridad multiplataforma** (`default = ["prometheus"]`, user-mode puro, cero drivers ni PawnIO activo por defecto): `MonitorLoop`/`MonitorSubscription` + callbacks `on_alert`/`on_error` seguros ante reentrancia y desconexión post-`stop()`, limpieza de cachés ante poison en `SharedMonitor`, enums `#[non_exhaustive]` + `AdapterId`, `ProviderSet::builder()`, batería extendida en Linux (W/V/ciclos/salud), decodificador NVML unificado (`HardwareSlowdown`), `ContainerLimits` cgroups v1/v2 con recorrido de ancestros, ventiladores/voltajes `hwmon` en Linux y caché de `thermal_throttle`. |
-| **Beta / Desarrollo** | `beta` | `1.0.0-rc.1` | API de 1 línea (`quick()`, `snapshot()`, `watch()`), SMBIOS Type 17/27/39 (DIMMs RAM, refrigeración y fuente PSU), `power_sensors` `hwmon` en Linux (ej. `corsair-psu`) y kit de marketing (`docs/LAUNCH_AND_MARKETING.md`). |
+| **Beta / Desarrollo** | `beta` | `1.0.0-rc.2` | API de 1 línea (`quick()`, `snapshot()`, `watch()` con fast path lock-free), SMBIOS Type 17/27/39 tipados (`MemoryType`, `CoolingDeviceType`, `PowerSupplyInfo`), `power_sensors` `hwmon` en Linux (fix CI `#[cfg(test)]`) y kit de marketing (`docs/LAUNCH_AND_MARKETING.md`). |
 | **PawnIO Experimental** | `CHL-PIO` | `0.9.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`), sincronizada con `v0.9.0`. |
 
 ### Alcance User-Mode y Límites por Plataforma
@@ -68,7 +68,7 @@ Para apps donde buscás optimización extrema de memoria cuando CHL todavía no 
 
 ## Inicio Rápido (1 línea o Snapshot completo)
 
-En `v1.0.0-rc.1` (`beta`), obtener métricas es literalmente una sola línea:
+En `v1.0.0-rc.2` (`beta`), obtener métricas es literalmente una sola línea:
 
 ```rust
 let q = chromatic_hardware::quick()?;

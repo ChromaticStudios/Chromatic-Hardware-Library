@@ -50,14 +50,14 @@ pub use providers::{
 };
 pub use types::{
     AdapterId, AlertEvidence, AlertSeverity, Availability, BatteryChargeState, BatteryInfo,
-    BusType, CacheInfo, CacheType, ContainerLimits, CoolingDeviceInfo, CpuInfo, CpuSnapshot,
-    DataFreshness, DataSource, DiskHealthInfo, DriveType, GpuAdapterInfo, GpuEngineUtilization,
-    GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCapabilities, HardwareCategory,
-    HardwareIdentity, HardwareSnapshot, LogicalVolumeInfo, MemoryModuleInfo, MemorySnapshot,
-    NetworkInterfaceInfo, NetworkInterfaceType, NetworkSnapshot, NvmeHealthInfo, OsInfo,
-    PhysicalDiskInfo, PowerSupplyInfo, ProcessInfo, QuickSummary, ReadingStatus, SensorId,
-    SensorReading, SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
-    ThrottleReason,
+    BusType, CacheInfo, CacheType, ContainerLimits, CoolingDeviceInfo, CoolingDeviceType, CpuInfo,
+    CpuSnapshot, DataFreshness, DataSource, DiskHealthInfo, DriveType, GpuAdapterInfo,
+    GpuEngineUtilization, GpuProcessMemory, GpuSnapshot, HardwareAlert, HardwareCapabilities,
+    HardwareCategory, HardwareIdentity, HardwareSnapshot, LogicalVolumeInfo, MemoryModuleInfo,
+    MemorySnapshot, MemoryType, NetworkInterfaceInfo, NetworkInterfaceType, NetworkSnapshot,
+    NvmeHealthInfo, OsInfo, PhysicalDiskInfo, PowerSupplyInfo, ProcessInfo, QuickSummary,
+    ReadingStatus, SensorId, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
+    SystemSnapshot, ThermalSnapshot, ThrottleReason,
 };
 
 /// Ergonomic 1-line import prelude for common CHL types.
@@ -76,7 +76,7 @@ pub mod prelude {
     pub use crate::error::ChlError;
     pub use crate::monitor::{HardwareMonitor, MonitorLoop, MonitorSubscription, SharedMonitor};
     pub use crate::types::{
-        DataFreshness, HardwareCategory, HardwareSnapshot, QuickSummary, ReadingStatus,
-        ThrottleReason,
+        CoolingDeviceType, DataFreshness, HardwareCategory, HardwareSnapshot, MemoryType,
+        QuickSummary, ReadingStatus, ThrottleReason,
     };
 }

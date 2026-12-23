@@ -2,6 +2,22 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [1.0.0-rc.2] — Linux CI Fix, Typed SMBIOS Enums & Lock-Free `easy` Fast Path (`beta` branch)
+
+Fixes the Linux `dead_code` blocker from `v1.0.0-rc.1`, replaces the last two stringly-typed SMBIOS fields with `#[non_exhaustive]` enums before `v1.0.0`, tightens SMBIOS Type 17/39 parsing, and removes per-call mutex locking from `easy::quick()` / `snapshot()`. (`stable` remains at `v0.9.0`; `CHL-PIO` is synced with `v0.9.0`.)
+
+### Breaking Changes (`1.0.0-rc.1` → `1.0.0-rc.2`)
+- **`MemoryModuleInfo::memory_type`**: Changed from `Option<String>` to `MemoryType` (`#[non_exhaustive]`, `Display`, `Default`, optional `serde`).
+- **`CoolingDeviceInfo::device_type`**: Changed from `String` to `CoolingDeviceType` (`#[non_exhaustive]`, `Display`, `Default`, optional `serde`).
+
+### Fixed & Improved
+- **Linux CI (`linux/thermal.rs`)**: Marked `read_hwmon_power_sensors_in` as `#[cfg(test)]` (resolves `clippy -D warnings` `dead_code` error on Linux).
+- **SMBIOS parsing (`windows/system.rs`, `types/hardware/mod.rs`)**:
+  - Type 17 `size_raw == 0x7FFF` returns `None` when `formatted_len < 0x20` and masks reserved bit 31 (`& 0x7FFF_FFFF`) on Extended Size.
+  - Type 39 skips empty firmware stubs where all four fields are `None`.
+  - Documented on `HardwareIdentity::{memory_modules, power_supplies, cooling_devices}` that these are populated on Windows SMBIOS and remain empty on unprivileged Linux user-mode.
+- **Lock-free fast path (`src/easy.rs`)**: Switched `GLOBAL_MONITOR` to `OnceLock<Arc<SharedMonitor>>` + `INIT_LOCK: Mutex<()>` so calls after initialization take zero locks while transient init errors remain uncached.
+
 ## [1.0.0-rc.1] — 1-Line API, SMBIOS RAM/PSU/Cooling, `hwmon` Power & Launch Kit (`beta` branch)
 
 Release candidate for `v1.0.0`, keeping `default = ["prometheus"]` pure user-mode with zero new crate dependencies. (`stable` remains at `v0.9.0`; `CHL-PIO` is synced with `v0.9.0`.)

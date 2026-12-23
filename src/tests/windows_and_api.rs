@@ -417,14 +417,14 @@ fn v100_rc1_smbios_type_17_27_39_parsing() {
     let dimm = &parsed.memory_modules[0];
     assert_eq!(dimm.locator.as_deref(), Some("DIMM_A1"));
     assert_eq!(dimm.size_bytes, Some(16 * 1024 * 1024 * 1024));
-    assert_eq!(dimm.memory_type.as_deref(), Some("DDR5"));
+    assert_eq!(dimm.memory_type, crate::types::MemoryType::Ddr5);
     assert_eq!(dimm.speed_mts, Some(6000));
     assert_eq!(dimm.manufacturer.as_deref(), Some("Corsair"));
     assert_eq!(dimm.part_number.as_deref(), Some("CMK32GX5M2"));
 
     assert_eq!(parsed.cooling_devices.len(), 1);
     let cool = &parsed.cooling_devices[0];
-    assert_eq!(cool.device_type, "Fan");
+    assert_eq!(cool.device_type, crate::types::CoolingDeviceType::Fan);
     assert_eq!(cool.nominal_rpm, Some(1800));
     assert_eq!(cool.description.as_deref(), Some("CPU Cooler Fan"));
 
@@ -434,4 +434,53 @@ fn v100_rc1_smbios_type_17_27_39_parsing() {
     assert_eq!(psu.manufacturer.as_deref(), Some("Corsair"));
     assert_eq!(psu.model_part_number.as_deref(), Some("CP-9020200"));
     assert_eq!(psu.max_power_watts, Some(850));
+}
+
+#[cfg(windows)]
+#[test]
+fn v100_rc2_smbios_edge_cases_extended_size_and_empty_psu_stub() {
+    let mut buf = vec![0u8, 3, 2, 0, 0, 0, 0, 0];
+
+    // Type 17 truncated (`formatted_len = 0x15 < 0x20`) with `size_raw = 0x7FFF` -> `size_bytes = None`.
+    let mut t17_trunc = vec![0u8; 0x15];
+    t17_trunc[0] = 17;
+    t17_trunc[1] = 0x15;
+    t17_trunc[0x0C..0x0E].copy_from_slice(&0x7FFFu16.to_le_bytes());
+    buf.extend_from_slice(&t17_trunc);
+    buf.extend_from_slice(&[0, 0]);
+
+    // Type 17 with Extended Size bit 31 reserved bit set (`0x8000_8000` -> 32768 MiB).
+    let mut t17_ext = vec![0u8; 0x22];
+    t17_ext[0] = 17;
+    t17_ext[1] = 0x22;
+    t17_ext[0x0C..0x0E].copy_from_slice(&0x7FFFu16.to_le_bytes());
+    t17_ext[0x1C..0x20].copy_from_slice(&0x8000_8000u32.to_le_bytes());
+    t17_ext[0x12] = 0x1A; // DDR4
+    buf.extend_from_slice(&t17_ext);
+    buf.extend_from_slice(&[0, 0]);
+
+    // Type 39 empty stub (all fields None / 0x8000) -> must be skipped.
+    let mut t39_stub = vec![0u8; 0x10];
+    t39_stub[0] = 39;
+    t39_stub[1] = 0x10;
+    t39_stub[0x0C..0x0E].copy_from_slice(&0x8000u16.to_le_bytes());
+    buf.extend_from_slice(&t39_stub);
+    buf.extend_from_slice(&[0, 0]);
+
+    buf.extend_from_slice(&[127, 4, 0, 0, 0, 0]);
+    let table_len = (buf.len() - 8) as u32;
+    buf[4..8].copy_from_slice(&table_len.to_le_bytes());
+
+    let parsed = crate::providers::windows::system::parse_smbios_rsmb(&buf);
+    assert_eq!(parsed.memory_modules.len(), 2);
+    assert_eq!(parsed.memory_modules[0].size_bytes, None);
+    assert_eq!(
+        parsed.memory_modules[1].size_bytes,
+        Some(32_768u64 * 1024 * 1024)
+    );
+    assert_eq!(
+        parsed.memory_modules[1].memory_type,
+        crate::types::MemoryType::Ddr4
+    );
+    assert!(parsed.power_supplies.is_empty());
 }

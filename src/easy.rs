@@ -18,16 +18,19 @@ use crate::error::ChlError;
 use crate::monitor::{MonitorLoop, SharedMonitor};
 use crate::types::{HardwareSnapshot, QuickSummary};
 
-static GLOBAL_MONITOR: OnceLock<Mutex<Option<Arc<SharedMonitor>>>> = OnceLock::new();
+static GLOBAL_MONITOR: OnceLock<Arc<SharedMonitor>> = OnceLock::new();
+static INIT_LOCK: Mutex<()> = Mutex::new(());
 
 fn global_monitor() -> Result<Arc<SharedMonitor>, ChlError> {
-    let cell = GLOBAL_MONITOR.get_or_init(|| Mutex::new(None));
-    let mut slot = cell.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(monitor) = slot.as_ref() {
+    if let Some(monitor) = GLOBAL_MONITOR.get() {
+        return Ok(Arc::clone(monitor));
+    }
+    let _guard = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(monitor) = GLOBAL_MONITOR.get() {
         return Ok(Arc::clone(monitor));
     }
     let monitor = Arc::new(SharedMonitor::new()?);
-    *slot = Some(Arc::clone(&monitor));
+    let _ = GLOBAL_MONITOR.set(Arc::clone(&monitor));
     Ok(monitor)
 }
 

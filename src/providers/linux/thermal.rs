@@ -234,7 +234,7 @@ pub(crate) fn read_hwmon_fans_and_voltages_in(
     )
 }
 
-#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn read_hwmon_power_sensors_in(root: &Path) -> Vec<SensorReading> {
     let discovered = discover_hwmon_sensors_in(root);
     read_power_readings(&discovered.power_sensors)
