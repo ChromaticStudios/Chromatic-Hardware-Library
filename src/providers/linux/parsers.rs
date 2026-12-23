@@ -424,16 +424,17 @@ pub(crate) fn parse_rapl_energy_uj(raw: &str) -> Option<u64> {
 
 /// Returns the safe single-wrap elapsed ceiling in seconds for a RAPL energy counter.
 ///
-/// For real hardware-scale counters (`>= 1 kJ`), caps elapsed time assuming up to `300 W`
-/// draw (at most `3600.0 s`) so 32-bit counters (~65 kJ) reject multi-wrap gaps instead of
-/// silently under-reporting power.
+/// For real hardware-scale counters (`>= 1 kJ`), caps elapsed time assuming up to `500 W`
+/// draw per socket (at most `3600.0 s`) so 32-bit counters (~65 kJ) reject multi-wrap gaps
+/// on modern high-TDP CPUs instead of silently under-reporting power. When `max_range_uj`
+/// is unknown, caps at a conservative `120.0 s`.
 #[must_use]
 pub(crate) fn rapl_max_safe_elapsed_secs(max_range_uj: Option<u64>) -> f64 {
     match max_range_uj {
         Some(max_range) if max_range >= 1_000_000_000 => {
-            ((max_range as f64) / 1_000_000.0 / 300.0).clamp(1.0, 3600.0)
+            ((max_range as f64) / 1_000_000.0 / 500.0).clamp(1.0, 3600.0)
         }
-        _ => 3600.0,
+        _ => 120.0,
     }
 }
 

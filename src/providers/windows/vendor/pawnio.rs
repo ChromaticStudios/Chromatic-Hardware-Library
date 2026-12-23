@@ -384,20 +384,19 @@ impl PawnIoCpuSession {
 }
 
 fn default_pawnio_dll_path() -> PathBuf {
-    let base = std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    base.join("PawnIO").join("PawnIOLib.dll")
+    super::loader::trusted_program_files_dir()
+        .join("PawnIO")
+        .join("PawnIOLib.dll")
 }
 
 fn resolve_module_blob(explicit: Option<&Path>, file_name: &str) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return p.is_file().then(|| p.to_path_buf());
     }
-    let base = std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    let default_blob = base.join("PawnIO").join("modules").join(file_name);
+    let default_blob = super::loader::trusted_program_files_dir()
+        .join("PawnIO")
+        .join("modules")
+        .join(file_name);
     default_blob.is_file().then_some(default_blob)
 }
 

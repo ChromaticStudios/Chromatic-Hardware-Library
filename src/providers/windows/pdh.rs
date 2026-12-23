@@ -4,9 +4,10 @@ use std::ptr;
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Performance::{
-    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE,
-    PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
-    PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+    PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_NO_INSTANCE, PDH_CSTATUS_VALID_DATA,
+    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+    PDH_NO_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterArrayW, PdhOpenQueryW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -113,7 +114,10 @@ impl PdhQuery {
             )
         };
 
-        if status == PDH_MORE_DATA {
+        for _ in 0..3 {
+            if status != PDH_MORE_DATA {
+                break;
+            }
             if buffer_size == 0 {
                 return Ok(());
             }
@@ -136,7 +140,8 @@ impl PdhQuery {
         }
 
         if status != ERROR_SUCCESS.0 {
-            return if item_count == 0 && status != PDH_MORE_DATA {
+            let no_instances = status == PDH_NO_DATA || status == PDH_CSTATUS_NO_INSTANCE;
+            return if item_count == 0 && no_instances {
                 Ok(())
             } else {
                 Err(status)

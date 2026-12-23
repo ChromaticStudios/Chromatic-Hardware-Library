@@ -2,6 +2,59 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.6.1] — Hardening & Accuracy Patch Release (`stable` branch)
+
+Consolidates `v0.6.1-beta.1`..`v0.6.1-beta.3` cleanly into `stable` (zero breaking API changes, `default = []` pure user-mode).
+
+### Fixed & Hardened
+- **Trusted `ProgramFilesDir` Lookup (`src/providers/windows/vendor/{loader.rs,pawnio.rs,nvidia/nvml.rs}`)**: Registry-backed `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\ProgramFilesDir` lookup (`RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ`) rejecting `Component::ParentDir` (`..`).
+- **PDH Error & Retry Hygiene (`src/providers/windows/pdh.rs`)**: Tolerates `item_count == 0` strictly for `PDH_NO_DATA` / `PDH_CSTATUS_NO_INSTANCE` (surfacing real errors as `Err(status)`), with a bounded 3-attempt retry loop on `PDH_MORE_DATA`.
+- **AMD ADL2 Safety & Rescan Verification (`src/providers/windows/vendor/amd/adl.rs`)**: Explicit per-symbol `// SAFETY:` comments on every `core::mem::transmute` plus `adl_repeated_adapter_refresh_has_no_allocation_growth` verifying 0 new allocations across 20 rescans on Radeon RX 570 (and 0 pending on drop).
+- **Linux `powercap` RAPL & `hwmon` (`src/providers/linux/{cpu.rs,parsers.rs}`)**: `CLOCK_BOOTTIME` vs `CLOCK_MONOTONIC` suspend guard, atomic multi-socket baselines, `500 W` wrap ceiling (`120 s` when `max_range_uj` is `None`), numeric `hwmon*` ordering, `Tdie`/`Package id` label priority, and `fs::read_dir`-based discovery of existing `temp<N>_input` files (no 64 blind `openat` syscalls).
+- **Linux Battery, Uptime & Virtual GPUs (`src/providers/linux/{system.rs,gpu.rs}`)**:
+  - Skips peripheral batteries (`scope = Device`) and weights multi-battery charge by `energy_now`/`energy_full` (or `charge_now`/`charge_full`) with **symmetric rounding** (`+ full / 2` before dividing).
+  - Emits `ReadingStatus::Unavailable` when `/proc/uptime` is unreadable and adds cross-platform `read_uptime_from(path)` with zero warnings on Linux and Windows.
+  - Marks known virtual PCI vendors (`0x1414` Hyper-V, `0x1234` QEMU/Bochs, `0x1AF4` virtio-gpu, `0x15AD` VMware, `0x80EE` VirtualBox, `0x1B36` Red Hat QXL) as `is_software: true`.
+
+## [0.6.1-beta.3] — Battery Scope/Weighting, `hwmon` `read_dir` & Zero-Warning Linux Tests (`beta` branch)
+
+Fixes the 3 P0 blockers and minor polish items identified in the 6-page `v0.6.1-beta.2` re-audit PDF (zero breaking API changes).
+
+### Fixed & Hardened
+- **Linux Battery Peripheral Filtering & Energy/Charge Weighting ([src/providers/linux/system.rs](src/providers/linux/system.rs))**:
+  - Skips `/sys/class/power_supply/*` entries with `scope = Device` (mice, headsets, gamepads) so desktops never report `has_battery: true` and laptops never average peripheral batteries.
+  - Weights multi-battery charge percentage by `energy_now`/`energy_full` (or `charge_now`/`charge_full`), falling back to simple average of `capacity` when unavailable.
+- **No More 64 Blind `openat` Syscalls in `read_labeled_cpu_temp()` ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs))**: Replaced `for idx in 1..=64` with `fs::read_dir(dir)` scanning only existing `temp<N>_input` files sorted numerically, and reading `temp<N>_label` only for files that exist.
+- **Zero-Warning Linux Tests & Cross-Platform `read_uptime_from()` ([src/providers/linux/system.rs](src/providers/linux/system.rs), [src/tests.rs](src/tests.rs))**: Removed the Linux `unused_imports` warning (`LinuxSystemProvider`), added `read_uptime_from(path)` tested on both Linux and Windows, and added tests for `scope = Device` exclusion and energy-weighted dual-battery math.
+- **Minor Polish ([src/providers/linux/gpu.rs](src/providers/linux/gpu.rs), [src/providers/windows/vendor/loader.rs](src/providers/windows/vendor/loader.rs))**: Added VirtualBox (`0x80EE`) and Red Hat QXL (`0x1B36`) to `is_virtual_pci_vendor()`, and enabled `RRF_RT_REG_EXPAND_SZ` alongside `RRF_RT_REG_SZ` in `trusted_program_files_dir()`.
+
+## [0.6.1-beta.2] — P0 Audit Fixes (`beta` branch)
+
+Fixes the verified P0 findings from the 11-page `v0.6.0` PDF audit and the `omni-router` review pass (zero breaking API changes).
+
+### Fixed & Hardened
+- **No More Swallowed PDH Errors ([src/providers/windows/pdh.rs](src/providers/windows/pdh.rs))**: `for_each_double_array()` now tolerates `item_count == 0` **only** when `status` is explicitly `PDH_NO_DATA` or `PDH_CSTATUS_NO_INSTANCE`, surfacing real errors (`PDH_INVALID_HANDLE`, access denied, etc.) as `Err(status)`.
+- **Linux Missing `/proc/uptime` & Dual-Battery Aggregation ([src/providers/linux/system.rs](src/providers/linux/system.rs))**:
+  - Emits `ReadingStatus::Unavailable` (instead of fabricated `SensorReading::ok(..., Unsigned(0))`) when `/proc/uptime` cannot be read.
+  - Refactored `read_linux_battery()` into `read_linux_battery_in(root)` to aggregate all `"Battery"` entries (averaged capacity capped at `100`, `is_charging` if any battery is `"Charging"`).
+- **AMD ADL2 Safety Comments & Rescan Allocation Verification ([src/providers/windows/vendor/amd/adl.rs](src/providers/windows/vendor/amd/adl.rs))**: Added explicit per-symbol `// SAFETY:` comments on every `core::mem::transmute` and added `adl_repeated_adapter_refresh_has_no_allocation_growth` verifying 0 new `adl_malloc` allocations across 20 consecutive `refresh_adapters()` rescans on Radeon RX 570 (and 0 pending allocations on drop).
+- **Minor Hardening ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/windows/vendor/loader.rs](src/providers/windows/vendor/loader.rs))**: Raised `read_labeled_cpu_temp()` sensor scan limit from `1..=16` to `1..=64` and rejected `Component::ParentDir` (`..`) in `trusted_program_files_dir()`.
+- **Tests ([src/tests.rs](src/tests.rs))**: Added `linux_dual_battery_and_missing_uptime_never_fabricates_zero`.
+
+## [0.6.1-beta.1] — Hardening Patch Cycle (`beta` branch)
+
+Addresses concrete security, correctness, and accuracy findings from the external `v0.6.0` audits (Gemini & Grok) plus GitHub Codespaces Linux verification.
+
+### Fixed & Hardened
+- **Trusted `ProgramFilesDir` Lookup ([src/providers/windows/vendor/loader.rs](src/providers/windows/vendor/loader.rs), [pawnio.rs](src/providers/windows/vendor/pawnio.rs), [nvml.rs](src/providers/windows/vendor/nvidia/nvml.rs))**: Replaced mutable `std::env::var("ProgramFiles")` lookups with `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\ProgramFilesDir` via `RegGetValueW` (zero extra dependencies/features), closing an env-var DLL/module hijacking vector.
+- **Bounded `PDH_MORE_DATA` Retry Loop ([src/providers/windows/pdh.rs](src/providers/windows/pdh.rs))**: Retries up to 3 times when dynamic instance lists (e.g., `\GPU Process Memory(*)`) grow between buffer probe and fetch.
+- **Linux RAPL `CLOCK_BOOTTIME` Suspend Guard & Atomic Multi-Socket Baseline ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs), [src/providers/linux/parsers.rs](src/providers/linux/parsers.rs))**:
+  - Switched suspend detection from `SystemTime` (NTP-sensitive, misses `< 5s` S3) to `CLOCK_BOOTTIME` vs `CLOCK_MONOTONIC` via `libc::clock_gettime`.
+  - Committed multi-socket `domain.prev` baselines atomically so a stalled/failing socket cannot desynchronize healthy sockets' delta windows.
+  - Raised single-wrap power ceiling from `300 W` to `500 W` for modern EPYC/Xeon/Threadripper CPUs, and tightened unknown `max_range_uj` ceiling from `3600 s` to `120 s`.
+- **Linux `hwmon` Numeric Ordering & Label Priority ([src/providers/linux/cpu.rs](src/providers/linux/cpu.rs))**: Sorted `hwmon*` numerically (`hwmon2` before `hwmon10`) and prioritized `Tdie` (AMD `k10temp`) and `Package id` (Intel `coretemp`) labels over unlabeled `temp1_input` (`Tctl` offset).
+- **Linux Virtual GPU Detection ([src/providers/linux/gpu.rs](src/providers/linux/gpu.rs))**: Marked known virtual PCI vendors (`0x1414` Microsoft Hyper-V caught in Codespaces, `0x1234` QEMU/Bochs, `0x1AF4` virtio-gpu, `0x15AD` VMware) as `is_software: true`.
+
 ## [0.6.0] — Non-Blocking `SharedMonitor`, `#[non_exhaustive]` Snapshots & Hardened Linux RAPL (`stable` branch)
 
 Consolidates `v0.6.0-beta.1`..`v0.6.0-beta.4` cleanly into `stable` (`default = []` pure user-mode, zero kernel drivers or PawnIO active by default). Unanimously approved (`GO`, zero `CRITICAL`/`HIGH` findings) by **Gemini Helium (XHigh)** and **Gemini Hydrogen (XHigh)** audits on `2458b7d`.

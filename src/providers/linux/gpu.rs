@@ -165,7 +165,7 @@ impl GpuProvider for LinuxGpuProvider {
                 vendor_id,
                 device_id,
                 luid: u64::from(idx),
-                is_software: false,
+                is_software: is_virtual_pci_vendor(vendor_id),
                 dedicated_vram_total_bytes: vram_total,
                 dedicated_vram_used_bytes: vram_used,
                 shared_memory_total_bytes: 0,
@@ -191,6 +191,13 @@ impl GpuProvider for LinuxGpuProvider {
 
         Ok(GpuSnapshot { adapters, sensors })
     }
+}
+
+pub(crate) const fn is_virtual_pci_vendor(vendor_id: u32) -> bool {
+    matches!(
+        vendor_id,
+        0x1414 | 0x1234 | 0x1AF4 | 0x15AD | 0x80EE | 0x1B36
+    )
 }
 
 fn parse_hex_id(path: &Path) -> Option<u32> {

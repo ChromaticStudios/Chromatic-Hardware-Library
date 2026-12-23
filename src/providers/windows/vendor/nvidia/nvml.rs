@@ -1,7 +1,6 @@
 //! Pure-Rust FFI bindings to NVIDIA Management Library (`nvml.dll`) for read-only telemetry.
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
-use std::path::PathBuf;
 
 use crate::providers::windows::vendor::VendorGpuTelemetry;
 use crate::providers::windows::vendor::loader::SafeDll;
@@ -372,14 +371,12 @@ fn load_nvml_dll() -> Option<SafeDll> {
     if let Ok(dll) = SafeDll::load_system32("nvml.dll") {
         return Some(dll);
     }
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        let candidate = PathBuf::from(pf)
-            .join("NVIDIA Corporation")
-            .join("NVSMI")
-            .join("nvml.dll");
-        if let Ok(dll) = SafeDll::load_absolute(&candidate) {
-            return Some(dll);
-        }
+    let candidate = crate::providers::windows::vendor::loader::trusted_program_files_dir()
+        .join("NVIDIA Corporation")
+        .join("NVSMI")
+        .join("nvml.dll");
+    if let Ok(dll) = SafeDll::load_absolute(&candidate) {
+        return Some(dll);
     }
     None
 }

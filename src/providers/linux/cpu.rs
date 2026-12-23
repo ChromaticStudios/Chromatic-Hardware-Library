@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use crate::config::{ThermalSamplingMode, average_exact2};
 use crate::error::ChlError;
@@ -23,7 +23,9 @@ pub(crate) struct RaplDomainState {
     pub(crate) energy_path: PathBuf,
     pub(crate) max_range_path: PathBuf,
     pub(crate) max_range_uj: Option<u64>,
-    pub(crate) prev: Option<(u64, Instant, SystemTime)>,
+    /// `(energy_uj, monotonic_instant, boottime_secs)` — `CLOCK_BOOTTIME` advances during
+    /// S3/s2idle suspend while `CLOCK_MONOTONIC` freezes, making suspend detection immune to NTP.
+    pub(crate) prev: Option<(u64, Instant, Option<f64>)>,
 }
 
 pub(crate) struct RaplSample {
@@ -309,8 +311,17 @@ pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
         .flatten()
         .map(|e| e.path())
         .collect();
-    dirs.sort();
+    // Numeric sort so `hwmon2` precedes `hwmon10`.
+    dirs.sort_by_key(|p| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let num = name
+            .strip_prefix("hwmon")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(u32::MAX);
+        (num, name.to_owned())
+    });
 
+    let mut cpu_fallback: Option<f64> = None;
     let mut acpi_fallback: Option<f64> = None;
     for dir in dirs {
         let Some(name) = read_trimmed(&dir.join("name")) else {
@@ -321,16 +332,79 @@ pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
         if (!is_cpu_sensor && !is_acpi) || (is_acpi && acpi_fallback.is_some()) {
             continue;
         }
-        if let Some(raw) = read_trimmed(&dir.join("temp1_input"))
+        if is_cpu_sensor {
+            if let Some((temp, preferred)) = read_labeled_cpu_temp(&dir) {
+                if preferred {
+                    return Some(temp);
+                }
+                if cpu_fallback.is_none() {
+                    cpu_fallback = Some(temp);
+                }
+            }
+        } else if let Some(raw) = read_trimmed(&dir.join("temp1_input"))
             && let Some(temp) = parse_hwmon_millidegrees(&raw)
         {
-            if is_cpu_sensor {
-                return Some(temp);
-            }
             acpi_fallback = Some(temp);
         }
     }
-    acpi_fallback
+    cpu_fallback.or(acpi_fallback)
+}
+
+/// Reads a CPU `hwmon` directory, preferring `Tdie` (AMD) or `Package id` (Intel) labels
+/// over unlabeled `temp1_input` (`Tctl` can carry +10/+20 °C offset on older Ryzen CPUs).
+fn read_labeled_cpu_temp(dir: &Path) -> Option<(f64, bool)> {
+    let mut inputs: Vec<(u32, PathBuf)> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let s = name.to_str()?;
+            let idx_str = s.strip_prefix("temp")?.strip_suffix("_input")?;
+            let idx = idx_str.parse::<u32>().ok()?;
+            Some((idx, e.path()))
+        })
+        .collect();
+    inputs.sort_by_key(|(idx, _)| *idx);
+
+    let mut first_valid: Option<f64> = None;
+    for (idx, input_path) in inputs {
+        let Some(raw) = read_trimmed(&input_path) else {
+            continue;
+        };
+        let Some(temp) = parse_hwmon_millidegrees(&raw) else {
+            continue;
+        };
+        if let Some(label) = read_trimmed(&dir.join(format!("temp{idx}_label")))
+            && (label.eq_ignore_ascii_case("tdie")
+                || label.to_ascii_lowercase().starts_with("package id"))
+        {
+            return Some((temp, true));
+        }
+        if first_valid.is_none() {
+            first_valid = Some(temp);
+        }
+    }
+    first_valid.map(|t| (t, false))
+}
+
+#[cfg(target_os = "linux")]
+fn read_boottime_secs() -> Option<f64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid writable `libc::timespec`.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+    if rc == 0 {
+        Some(ts.tv_sec as f64 + (ts.tv_nsec as f64) / 1_000_000_000.0)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_boottime_secs() -> Option<f64> {
+    None
 }
 
 fn discover_rapl_domains() -> Vec<RaplDomainState> {
@@ -383,7 +457,7 @@ pub(crate) fn discover_rapl_domains_in(roots: &[&Path]) -> Vec<RaplDomainState> 
             let max_range_uj = read_trimmed(&max_range_path).and_then(|s| parse_rapl_energy_uj(&s));
             let prev = read_trimmed(&energy_path)
                 .and_then(|s| parse_rapl_energy_uj(&s))
-                .map(|uj| (uj, Instant::now(), SystemTime::now()));
+                .map(|uj| (uj, Instant::now(), read_boottime_secs()));
             domains.push(RaplDomainState {
                 energy_path,
                 max_range_path,
@@ -399,6 +473,14 @@ pub(crate) fn discover_rapl_domains_in(roots: &[&Path]) -> Vec<RaplDomainState> 
 }
 
 pub(crate) fn sample_rapl_watts(domains: &mut [RaplDomainState]) -> RaplSample {
+    sample_rapl_watts_with_clock(domains, Instant::now(), read_boottime_secs())
+}
+
+pub(crate) fn sample_rapl_watts_with_clock(
+    domains: &mut [RaplDomainState],
+    now_mono: Instant,
+    now_boot: Option<f64>,
+) -> RaplSample {
     if domains.is_empty() {
         return RaplSample {
             watts: None,
@@ -411,8 +493,10 @@ pub(crate) fn sample_rapl_watts(domains: &mut [RaplDomainState]) -> RaplSample {
     let mut valid_count = 0usize;
     let mut any_denied = false;
     let mut first_io_error: Option<String> = None;
+    let mut pending_updates: Vec<(usize, u64)> = Vec::with_capacity(domains.len());
+    let mut rebaseline_indices: Vec<(usize, u64)> = Vec::new();
 
-    for domain in domains.iter_mut() {
+    for (idx, domain) in domains.iter_mut().enumerate() {
         if domain.max_range_uj.is_none() {
             domain.max_range_uj =
                 read_trimmed(&domain.max_range_path).and_then(|s| parse_rapl_energy_uj(&s));
@@ -420,18 +504,16 @@ pub(crate) fn sample_rapl_watts(domains: &mut [RaplDomainState]) -> RaplSample {
         match read_trimmed_checked(&domain.energy_path) {
             Ok(Some(raw)) => {
                 if let Some(curr_uj) = parse_rapl_energy_uj(&raw) {
-                    let now_mono = Instant::now();
-                    let now_wall = SystemTime::now();
-                    if let Some((prev_uj, prev_mono, prev_wall)) = domain.prev {
+                    if let Some((prev_uj, prev_mono, prev_boot)) = domain.prev {
                         let elapsed_mono = now_mono.duration_since(prev_mono).as_secs_f64();
-                        // Detect S3/s2idle suspend where CLOCK_MONOTONIC freezes while wall clock
-                        // advances (or jumps backward), invalidating the previous energy baseline.
-                        let wall_discontinuity = match now_wall.duration_since(prev_wall) {
-                            Ok(wall_delta) => wall_delta.as_secs_f64() > elapsed_mono + 5.0,
-                            Err(_) => true,
+                        // Detect S3/s2idle suspend where CLOCK_MONOTONIC freezes while
+                        // CLOCK_BOOTTIME advances (immune to NTP wall-clock steps).
+                        let suspended = match (prev_boot, now_boot) {
+                            (Some(pb), Some(nb)) => (nb - pb) > elapsed_mono + 0.5 || nb < pb,
+                            _ => false,
                         };
-                        if wall_discontinuity {
-                            domain.prev = Some((curr_uj, now_mono, now_wall));
+                        if suspended {
+                            rebaseline_indices.push((idx, curr_uj));
                             continue;
                         }
                         if let Some(watts) = compute_rapl_power_watts(
@@ -442,16 +524,16 @@ pub(crate) fn sample_rapl_watts(domains: &mut [RaplDomainState]) -> RaplSample {
                         ) {
                             total_watts += watts;
                             valid_count += 1;
-                            domain.prev = Some((curr_uj, now_mono, now_wall));
+                            pending_updates.push((idx, curr_uj));
                         } else if curr_uj != prev_uj
                             || elapsed_mono > rapl_max_safe_elapsed_secs(domain.max_range_uj)
                         {
                             // Re-baseline after wrap/range overflow, multi-wrap gap (even if
                             // curr_uj == prev_uj), or >2000 W spike.
-                            domain.prev = Some((curr_uj, now_mono, now_wall));
+                            rebaseline_indices.push((idx, curr_uj));
                         }
                     } else {
-                        domain.prev = Some((curr_uj, now_mono, now_wall));
+                        rebaseline_indices.push((idx, curr_uj));
                     }
                 }
             }
@@ -467,9 +549,16 @@ pub(crate) fn sample_rapl_watts(domains: &mut [RaplDomainState]) -> RaplSample {
         }
     }
 
+    for (idx, curr_uj) in rebaseline_indices {
+        domains[idx].prev = Some((curr_uj, now_mono, now_boot));
+    }
+
     // Require every discovered package domain to return a valid reading so multi-socket systems
-    // never silently report a partial single-socket total as full CPU package power.
+    // never silently report a partial single-socket total or desynchronize baseline windows.
     if valid_count == domains.len() {
+        for (idx, curr_uj) in pending_updates {
+            domains[idx].prev = Some((curr_uj, now_mono, now_boot));
+        }
         let rounded = (total_watts * 100.0).round() / 100.0;
         let watts = (rounded > 0.0).then_some(rounded);
         RaplSample {

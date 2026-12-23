@@ -35,8 +35,8 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 
 ## Branches & Versions
 
-- **`stable` (`v0.6.0`)**: Pure user-mode Windows 10/11 & native Linux monitoring (`default = []`, zero drivers or PawnIO active by default) — adds non-blocking `SharedMonitor::latest_snapshot()` with double-checked locking & atomic fast-path metrics, `#[non_exhaustive]` + `Default` snapshots & `QuickSummary`, hardened Linux `powercap` RAPL (multi-socket, suspend guard, `AccessDenied`, root-enable check), prioritized `hwmon` CPU temperature, circuit-breaker metric/freshness hygiene, and all `v0.5.1` hardening.
-- **`beta` (`v0.6.0`)**: Synced with `v0.6.0`; staging branch for the next cycle.
+- **`stable` (`v0.6.1`)**: Pure user-mode Windows 10/11 & native Linux monitoring (`default = []`, zero drivers or PawnIO active by default) — consolidates `v0.6.1-beta.1`..`beta.3` hardening (registry-backed `ProgramFilesDir` with `REG_EXPAND_SZ` & `..` guard, explicit `PDH_NO_DATA`/`PDH_CSTATUS_NO_INSTANCE` + bounded `PDH_MORE_DATA` retry, ADL2 `// SAFETY:` & rescan verification, Linux `CLOCK_BOOTTIME` suspend guard, atomic multi-socket RAPL baselines, `500 W` wrap ceiling, `read_dir` `hwmon` discovery & `Tdie`/`Package id` labels, `scope = Device` battery filtering with weighted symmetric rounding, `Unavailable` uptime, virtual PCI GPU IDs, and zero-warning Linux tests).
+- **`beta` (`v0.6.1`)**: Synced with `v0.6.1`; staging branch for the next cycle (`v0.7.0`).
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---
