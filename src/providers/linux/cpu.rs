@@ -11,13 +11,14 @@ use crate::error::ChlError;
 use crate::providers::CpuProvider;
 use crate::providers::linux::parsers::{
     CpuTimes, LinuxCpuInfo, compute_cpu_utilization, compute_rapl_power_watts,
-    parse_hwmon_millidegrees, parse_proc_cpuinfo, parse_proc_stat, parse_rapl_energy_uj,
-    rapl_max_safe_elapsed_secs,
+    parse_cache_size_bytes, parse_hwmon_millidegrees, parse_proc_cpuinfo, parse_proc_stat,
+    parse_rapl_energy_uj, rapl_max_safe_elapsed_secs,
 };
 use crate::providers::linux::{read_trimmed, read_trimmed_checked};
 use crate::sensors::cpu as cpu_sensors;
 use crate::types::{
-    CpuInfo, CpuSnapshot, DataSource, HardwareCategory, SensorReading, SensorUnit, SensorValue,
+    CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataSource, HardwareCategory, SensorReading,
+    SensorUnit, SensorValue,
 };
 
 pub(crate) struct RaplDomainState {
@@ -44,6 +45,8 @@ pub struct LinuxCpuProvider {
     last_total_util: Option<f64>,
     last_per_core_util: Vec<Option<f64>>,
     cpuinfo_fallback_mhz: Vec<u32>,
+    cached_temp_path: Option<PathBuf>,
+    temp_path_probed: bool,
     rapl_domains: Vec<RaplDomainState>,
 }
 
@@ -67,6 +70,8 @@ impl LinuxCpuProvider {
             .unwrap_or((None, Vec::new()));
 
         let rapl_domains = discover_rapl_domains();
+        let caches = read_linux_cpu_caches(parsed.logical_processors as usize);
+        let efficiency_classes = read_linux_efficiency_classes(parsed.logical_processors as usize);
 
         Self {
             info: CpuInfo {
@@ -75,8 +80,8 @@ impl LinuxCpuProvider {
                 physical_cores: parsed.physical_cores,
                 logical_processors: parsed.logical_processors,
                 packages: parsed.packages,
-                caches: Vec::new(),
-                efficiency_classes: Vec::new(),
+                caches,
+                efficiency_classes,
             },
             last_stat_at: prev_total.map(|_| Instant::now()),
             last_total_util: None,
@@ -84,6 +89,8 @@ impl LinuxCpuProvider {
             prev_total,
             prev_cores,
             cpuinfo_fallback_mhz: parsed.per_core_mhz,
+            cached_temp_path: None,
+            temp_path_probed: false,
             rapl_domains,
         }
     }
@@ -96,6 +103,17 @@ impl Default for LinuxCpuProvider {
 }
 
 impl CpuProvider for LinuxCpuProvider {
+    fn clear_caches(&mut self) {
+        self.prev_total = None;
+        self.prev_cores.clear();
+        self.last_stat_at = None;
+        self.last_total_util = None;
+        self.last_per_core_util.clear();
+        self.cached_temp_path = None;
+        self.temp_path_probed = false;
+        self.rapl_domains = discover_rapl_domains();
+    }
+
     fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
         let now = Instant::now();
         let reuse_util = self
@@ -110,9 +128,12 @@ impl CpuProvider for LinuxCpuProvider {
             per_core.resize(core_count, None);
             (self.last_total_util, per_core, core_count)
         } else {
-            let (curr_total, curr_cores) = fs::read_to_string("/proc/stat")
-                .map(|s| parse_proc_stat(&s))
-                .unwrap_or((None, Vec::new()));
+            let stat_content =
+                fs::read_to_string("/proc/stat").map_err(|e| ChlError::ProviderFailed {
+                    provider: "cpu",
+                    message: format!("failed to read /proc/stat: {e}"),
+                })?;
+            let (curr_total, curr_cores) = parse_proc_stat(&stat_content);
 
             let total_util = match (self.prev_total, curr_total) {
                 (Some(prev), Some(curr)) => compute_cpu_utilization(prev, curr),
@@ -149,9 +170,9 @@ impl CpuProvider for LinuxCpuProvider {
         };
 
         let (current_frequency_mhz, max_frequency_mhz, per_core_frequency_mhz) =
-            read_linux_frequencies(core_count, &self.cpuinfo_fallback_mhz);
+            read_linux_frequencies(core_count, &mut self.cpuinfo_fallback_mhz);
 
-        let package_temperature_celsius = read_cpu_package_temp_hwmon();
+        let package_temperature_celsius = self.read_package_temp_cached();
 
         let mut sensors = Vec::with_capacity(
             6 + per_core_utilization_percent.len() + per_core_frequency_mhz.len(),
@@ -279,20 +300,19 @@ impl CpuProvider for LinuxCpuProvider {
 
 fn read_linux_frequencies(
     core_count: usize,
-    fallback_mhz: &[u32],
+    fallback_mhz: &mut Vec<u32>,
 ) -> (Option<u32>, Option<u32>, Vec<u32>) {
     let mut per_core = Vec::with_capacity(core_count);
     let mut max_mhz: Option<u32> = None;
+    let mut any_cpufreq = false;
 
     for idx in 0..core_count {
         let base = format!("/sys/devices/system/cpu/cpu{idx}/cpufreq");
         let cur_khz = read_trimmed(Path::new(&format!("{base}/scaling_cur_freq")))
             .and_then(|s| s.parse::<u64>().ok());
-        let cur_mhz = cur_khz
-            .map(|k| (k / 1000) as u32)
-            .or_else(|| fallback_mhz.get(idx).copied());
-        if let Some(m) = cur_mhz {
-            per_core.push(m);
+        if let Some(k) = cur_khz {
+            any_cpufreq = true;
+            per_core.push((k / 1000) as u32);
         }
         if let Some(mkhz) = read_trimmed(Path::new(&format!("{base}/cpuinfo_max_freq")))
             .and_then(|s| s.parse::<u64>().ok())
@@ -300,6 +320,16 @@ fn read_linux_frequencies(
             let m = (mkhz / 1000) as u32;
             max_mhz = Some(max_mhz.map_or(m, |prev| prev.max(m)));
         }
+    }
+
+    if !any_cpufreq {
+        if let Ok(content) = fs::read_to_string("/proc/cpuinfo") {
+            let live = parse_proc_cpuinfo(&content).per_core_mhz;
+            if !live.is_empty() {
+                *fallback_mhz = live;
+            }
+        }
+        per_core.extend_from_slice(fallback_mhz);
     }
 
     let avg_cur = if per_core.is_empty() {
@@ -312,11 +342,112 @@ fn read_linux_frequencies(
     (avg_cur, max_mhz, per_core)
 }
 
-fn read_cpu_package_temp_hwmon() -> Option<f64> {
-    read_cpu_package_temp_hwmon_in(Path::new("/sys/class/hwmon"))
+impl LinuxCpuProvider {
+    fn read_package_temp_cached(&mut self) -> Option<f64> {
+        if let Some(path) = &self.cached_temp_path {
+            if let Some(raw) = read_trimmed(path)
+                && let Some(t) = parse_hwmon_millidegrees(&raw)
+            {
+                return Some(t);
+            }
+            self.cached_temp_path = None;
+            self.temp_path_probed = false;
+        }
+        if self.temp_path_probed {
+            return None;
+        }
+        self.temp_path_probed = true;
+        if let Some((path, temp)) = discover_cpu_package_temp_path(Path::new("/sys/class/hwmon")) {
+            self.cached_temp_path = Some(path);
+            return Some(temp);
+        }
+        None
+    }
 }
 
+fn read_linux_cpu_caches(logical_processors: usize) -> Vec<CacheInfo> {
+    type CacheKey = (u8, u8, u64);
+    type CacheGroup = (CacheType, std::collections::BTreeSet<String>, u32);
+    let mut grouped: std::collections::BTreeMap<CacheKey, CacheGroup> =
+        std::collections::BTreeMap::new();
+
+    for cpu_idx in 0..logical_processors.clamp(1, 1024) {
+        let cache_root = format!("/sys/devices/system/cpu/cpu{cpu_idx}/cache");
+        let Ok(entries) = fs::read_dir(&cache_root) else {
+            continue;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("index"))
+            })
+            .map(|e| e.path())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let Some(level) = read_trimmed(&dir.join("level")).and_then(|s| s.parse::<u8>().ok())
+            else {
+                continue;
+            };
+            let Some(size_bytes) =
+                read_trimmed(&dir.join("size")).and_then(|s| parse_cache_size_bytes(&s))
+            else {
+                continue;
+            };
+            let (type_key, cache_type) = match read_trimmed(&dir.join("type")).as_deref() {
+                Some("Unified") => (0u8, CacheType::Unified),
+                Some("Instruction") => (1u8, CacheType::Instruction),
+                Some("Data") => (2u8, CacheType::Data),
+                _ => (255u8, CacheType::Unknown),
+            };
+            let entry = grouped
+                .entry((level, type_key, size_bytes))
+                .or_insert_with(|| (cache_type, std::collections::BTreeSet::new(), 0));
+            if let Some(shared) = read_trimmed(&dir.join("shared_cpu_list")) {
+                entry.1.insert(shared);
+            } else {
+                entry.2 = entry.2.saturating_add(1);
+            }
+        }
+    }
+
+    grouped
+        .into_iter()
+        .map(|((level, _, size_bytes), (cache_type, shared, fallback))| {
+            let count = if !shared.is_empty() {
+                shared.len() as u32
+            } else {
+                fallback.max(1)
+            };
+            CacheInfo {
+                level,
+                size_bytes,
+                cache_type,
+                count,
+            }
+        })
+        .collect()
+}
+
+fn read_linux_efficiency_classes(logical_processors: usize) -> Vec<u8> {
+    let mut caps = std::collections::BTreeSet::new();
+    for idx in 0..logical_processors.min(4096) {
+        let path = format!("/sys/devices/system/cpu/cpu{idx}/cpu_capacity");
+        if let Some(cap) = read_trimmed(Path::new(&path)).and_then(|s| s.parse::<u32>().ok()) {
+            caps.insert(cap);
+        }
+    }
+    (0..caps.len().min(255) as u8).collect()
+}
+
+#[cfg(test)]
 pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
+    discover_cpu_package_temp_path(root).map(|(_, temp)| temp)
+}
+
+fn discover_cpu_package_temp_path(root: &Path) -> Option<(PathBuf, f64)> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(root)
         .ok()?
         .flatten()
@@ -332,8 +463,8 @@ pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
         (num, name.to_owned())
     });
 
-    let mut cpu_fallback: Option<f64> = None;
-    let mut acpi_fallback: Option<f64> = None;
+    let mut cpu_fallback: Option<(PathBuf, f64)> = None;
+    let mut acpi_fallback: Option<(PathBuf, f64)> = None;
     for dir in dirs {
         let Some(name) = read_trimmed(&dir.join("name")) else {
             continue;
@@ -344,18 +475,21 @@ pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
             continue;
         }
         if is_cpu_sensor {
-            if let Some((temp, preferred)) = read_labeled_cpu_temp(&dir) {
+            if let Some((path, temp, preferred)) = read_labeled_cpu_temp(&dir) {
                 if preferred {
-                    return Some(temp);
+                    return Some((path, temp));
                 }
                 if cpu_fallback.is_none() {
-                    cpu_fallback = Some(temp);
+                    cpu_fallback = Some((path, temp));
                 }
             }
-        } else if let Some(raw) = read_trimmed(&dir.join("temp1_input"))
-            && let Some(temp) = parse_hwmon_millidegrees(&raw)
-        {
-            acpi_fallback = Some(temp);
+        } else {
+            let p = dir.join("temp1_input");
+            if let Some(raw) = read_trimmed(&p)
+                && let Some(temp) = parse_hwmon_millidegrees(&raw)
+            {
+                acpi_fallback = Some((p, temp));
+            }
         }
     }
     cpu_fallback.or(acpi_fallback)
@@ -363,7 +497,7 @@ pub(crate) fn read_cpu_package_temp_hwmon_in(root: &Path) -> Option<f64> {
 
 /// Reads a CPU `hwmon` directory, preferring `Tdie` (AMD) or `Package id` (Intel) labels
 /// over unlabeled `temp1_input` (`Tctl` can carry +10/+20 °C offset on older Ryzen CPUs).
-fn read_labeled_cpu_temp(dir: &Path) -> Option<(f64, bool)> {
+fn read_labeled_cpu_temp(dir: &Path) -> Option<(PathBuf, f64, bool)> {
     let mut inputs: Vec<(u32, PathBuf)> = fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -377,7 +511,7 @@ fn read_labeled_cpu_temp(dir: &Path) -> Option<(f64, bool)> {
         .collect();
     inputs.sort_by_key(|(idx, _)| *idx);
 
-    let mut first_valid: Option<f64> = None;
+    let mut first_valid: Option<(PathBuf, f64)> = None;
     for (idx, input_path) in inputs {
         let Some(raw) = read_trimmed(&input_path) else {
             continue;
@@ -389,13 +523,13 @@ fn read_labeled_cpu_temp(dir: &Path) -> Option<(f64, bool)> {
             && (label.eq_ignore_ascii_case("tdie")
                 || label.to_ascii_lowercase().starts_with("package id"))
         {
-            return Some((temp, true));
+            return Some((input_path, temp, true));
         }
         if first_valid.is_none() {
-            first_valid = Some(temp);
+            first_valid = Some((input_path, temp));
         }
     }
-    first_valid.map(|t| (t, false))
+    first_valid.map(|(p, t)| (p, t, false))
 }
 
 #[cfg(target_os = "linux")]

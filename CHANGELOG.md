@@ -2,6 +2,60 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.8.0] — Linux Parity & Production Fixes (`stable` branch)
+
+Consolidates `v0.8.0-beta.1` and `v0.8.0-beta.2` into `stable`. Zero breaking public API changes; verified on Windows and Ubuntu 24.04.5 LTS Linux (GitHub Codespaces).
+
+### Added & Fixed (Linux Production & Parity)
+- **Snap `/dev/loop*` & bind-mount filtering (`linux/storage.rs`)**: `filter_proc_mount_entries()` excludes `/dev/loop*`, `squashfs`, and duplicate bind-mounts of the same block device.
+- **USB-C PD `ac_online` OR-accumulation (`linux/system.rs`)**: Multiple `Mains` entries (`AC` + `ucsi-source-psy-USBC*`) accumulate with logical OR so unplugged USB-C ports never overwrite an active charger.
+- **`LinuxStorageProvider` hot-plug pruning, 50 ms window, bus types, latency & sort (`linux/storage.rs`, `linux/parsers.rs`)**: Added `poll_seq`-based `prev_stats.retain(...)`, 50 ms rate window, `NVMe`/`MMC`/`VirtIO`/`SATA`/`SAS`/`USB` detection, `health.status = Ok` when temperature exists, `avg_latency_ms` from `/proc/diskstats`, and natural sort (`natural_cmp`).
+- **Proprietary NVIDIA NVML on Linux (`linux/nvml.rs`, `linux/gpu.rs`)**: Pure-Rust `libc::dlopen("libnvidia-ml.so.1")` loader with RAII `DlHandle` (`dlclose` on every exit path), explicit turbofish `transmute` annotations, and `pci.bus_id` parsing for SR-IOV/VF `func != 0`.
+- **Full `amdgpu` hwmon, PCI BDF `luid` & deduplicated GPU processes (`linux/gpu.rs`)**: Added `temp2_input` (hotspot), `temp3_input` (memory), `pwm1`/`pwm1_max` (`fan_speed_percent`), `freq1_input` (`core_clock_mhz`), `freq2_input` (`memory_clock_mhz`); natural numeric sort of `card<N>`; packed PCI BDF `luid`; and `read_gpu_processes()` filtering `/proc/<pid>/fd/*` to `/dev/dri` and deduplicating by `drm-client-id:` via `aggregate_drm_fdinfo_vram()`.
+- **Error propagation (`linux/cpu.rs`, `linux/system.rs`)**: Propagated `/proc/stat` and `/proc` directory read failures as `ChlError::ProviderFailed`.
+- **Virtual network interface classification (`linux/network.rs`)**: Classified `Wi-Fi`, `Bridge`, `Bond`, `Tunnel` (`tun_flags` / ARP `65534`), `Virtual`, and `Ethernet`.
+- **CPU multicore caches, `efficiency_classes`, live fallback freq & cached `hwmon` (`linux/cpu.rs`)**: Grouped `cpu*/cache/index*` by distinct `shared_cpu_list` entries; populated `efficiency_classes` from `cpu_capacity`; re-read live `/proc/cpuinfo` `"cpu MHz"` when `cpufreq` is absent; cached CPU package temp `hwmon` path; gated test-only `read_cpu_package_temp_hwmon_in` under `#[cfg(test)]`.
+- **Linux `handle_count` & `thread_count` (`linux/memory.rs`, `linux/parsers.rs`)**: Parsed `/proc/sys/fs/file-nr` and `/proc/loadavg`.
+- **Thermal cached topology & natural sort (`linux/thermal.rs`)**: Cached discovered sensor descriptors and naturally sorted `hwmon<N>` / `thermal_zone<N>`.
+- **Linux `clear_caches(&mut self)`**: Implemented on `LinuxCpuProvider`, `LinuxGpuProvider`, `LinuxStorageProvider`, `LinuxNetworkProvider`, and `LinuxThermalProvider`.
+
+## [0.8.0-beta.2] — Linux CI, RAII `dlopen` & `fdinfo` Dedup Fixes (`beta` branch)
+
+Fixes the 5 Linux `clippy -D warnings` errors, `dlopen` handle leak, DRM `fdinfo` double-counting/overhead, SR-IOV BDF `func != 0` matching, and multicore cache instance counts reported on `v0.8.0-beta.1` (`ca9bf53`). (`stable` remains at `v0.7.1`.)
+
+### Fixed
+- **Linux `clippy -D warnings` CI gate (`linux/cpu.rs`, `linux/nvml.rs`)**: Gated test-only `read_cpu_package_temp_hwmon_in` under `#[cfg(test)]` and added explicit turbofish type annotations on all `core::mem::transmute::<*mut c_void, ...>()` calls in `linux/nvml.rs`.
+- **RAII `dlopen` handle guard (`linux/nvml.rs`)**: Wrapped the `libnvidia-ml.so.1` handle in `DlHandle` with `Drop` calling `libc::dlclose` so missing symbols or `nvmlInit_v2` failure never leak the handle; `nvmlShutdown()` still runs before `dlclose`.
+- **DRM `fdinfo` deduplication & fast filtering (`linux/gpu.rs`)**: Checked `fs::read_link(/proc/<pid>/fd/<fd>)` starts with `/dev/dri` before reading `fdinfo`; parsed `drm-client-id:` and deduplicated via `aggregate_drm_fdinfo_vram()` so `dup()`ed FDs never double-count VRAM.
+- **PCI BDF `func != 0` matching (`linux/nvml.rs`)**: Parsed `pci.bus_id` via `parse_pci_bdf_luid()` so SR-IOV/VF GPUs with `func != 0` match accurately (bitshift fallback only if `bus_id` is empty).
+- **Multicore CPU cache counts (`linux/cpu.rs`)**: Grouped `/sys/devices/system/cpu/cpu*/cache/index*` across logical CPUs by distinct `shared_cpu_list` entries instead of hardcoding `count: 1`.
+
+### Tests
+- Extended `linux_v080_amdgpu_hwmon_bdf_and_fdinfo_parsers` to verify PCI BDF `func != 0`, `drm-client-id:` parsing, and `aggregate_drm_fdinfo_vram()` deduplication.
+
+## [0.8.0-beta.1] — Linux Parity & Production Fixes (`beta` branch)
+
+Closes the P0 Linux production bugs and P1 Linux parity gaps identified after `v0.7.1` (`stable` remains at `v0.7.1`). Zero breaking public API changes.
+
+### Added & Fixed (P0 — Linux Production)
+- **Snap `/dev/loop*` & bind-mount filtering (`linux/storage.rs`)**: Added `filter_proc_mount_entries()` to exclude `/dev/loop*`, `squashfs`, and duplicate bind-mounts of the same block device.
+- **USB-C PD `ac_online` OR-accumulation (`linux/system.rs`)**: Multiple `Mains` entries (`AC` + `ucsi-source-psy-USBC*`) now accumulate with logical OR so an unplugged USB-C port never overwrites an active charger.
+- **`LinuxStorageProvider` hot-plug pruning & 50 ms rate window (`linux/storage.rs`)**: Added `poll_seq`-based `prev_stats.retain(...)` and a 50 ms minimum sampling window matching CPU/Network.
+- **Proprietary NVIDIA NVML on Linux (`linux/nvml.rs`, `linux/gpu.rs`)**: Added pure-Rust `libc::dlopen("libnvidia-ml.so.1")` loader querying name, PCI vendor/device/BDF, VRAM total/used, temperature, fan %, clocks, power (W), and utilization %.
+- **Error propagation (`linux/cpu.rs`, `linux/system.rs`)**: Propagated `/proc/stat` and `/proc` directory read failures as `ChlError::ProviderFailed` instead of returning empty `Ok(...)` snapshots.
+
+### Added & Fixed (P1 — Linux Parity vs Windows)
+- **Full `amdgpu` hwmon, natural sort, PCI BDF `luid` & GPU processes (`linux/gpu.rs`)**: Added `temp2_input` (hotspot), `temp3_input` (memory), `pwm1`/`pwm1_max` (`fan_speed_percent`), `freq1_input` (`core_clock_mhz`), `freq2_input` (`memory_clock_mhz`); natural numeric sort of `card<N>`; packed PCI BDF `luid`; and `read_gpu_processes()` scanning `/proc/<pid>/fdinfo/*` for `drm-memory-vram` / `drm-pdev`.
+- **Storage bus types, `health.status`, latency & natural sort (`linux/storage.rs`, `linux/parsers.rs`)**: Detected `NVMe`, `MMC`, `VirtIO`, `SATA`, `SAS`, `USB`; set `health.status = Ok` when temperature is available; parsed `ms_reading`/`ms_writing` from `/proc/diskstats` for `avg_latency_ms`; natural-sorted block names (`nvme2n1` before `nvme10n1`).
+- **Virtual network interface classification (`linux/network.rs`)**: Classified `Wi-Fi`, `Bridge`, `Bond`, `Tunnel` (`tun_flags` / ARP `65534`), `Virtual`, and `Ethernet`.
+- **CPU caches, `efficiency_classes`, live fallback freq & cached `hwmon` path (`linux/cpu.rs`)**: Populated `info.caches` and `info.efficiency_classes` from sysfs; re-read live `/proc/cpuinfo` `"cpu MHz"` when `cpufreq` is absent; cached discovered CPU package temp `hwmon` path.
+- **Linux `handle_count` & `thread_count` (`linux/memory.rs`, `linux/parsers.rs`)**: Parsed `/proc/sys/fs/file-nr` and `/proc/loadavg`.
+- **Thermal cached topology & natural sort (`linux/thermal.rs`)**: Cached discovered sensor descriptors and naturally sorted `hwmon<N>` / `thermal_zone<N>`.
+- **Linux `clear_caches(&mut self)`**: Implemented on `LinuxCpuProvider`, `LinuxGpuProvider`, `LinuxStorageProvider`, `LinuxNetworkProvider`, and `LinuxThermalProvider`.
+
+### Tests
+- Added 4 cross-platform unit test groups covering Snap/loop filtering + latency + bus sort, dual `Mains` USB-C PD, full `amdgpu` hwmon + PCI BDF + `fdinfo`, and `file-nr`/`loadavg`/cache/interface classifiers. Updated `linux_providers_graceful_fallback_without_proc_sys` for explicit `/proc/stat` and `/proc` error propagation.
+
 ## [0.7.1] — Audit Bugfix & Reliability Release (`stable` branch)
 
 Consolidates `v0.7.1-beta.1` and `v0.7.1-beta.2` into `stable`. Zero breaking public API changes; verified on Windows and Linux.

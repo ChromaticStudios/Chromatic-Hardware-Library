@@ -942,7 +942,17 @@ Inter-|   Receive                                                |  Transmit\n\
 fn linux_providers_graceful_fallback_without_proc_sys() {
     let mut providers = crate::providers::linux::create_provider_set(&MonitorConfig::default())
         .expect("linux provider set initializes cleanly");
-    assert!(providers.cpu.read().is_ok());
+    if std::path::Path::new("/proc/stat").exists() {
+        assert!(providers.cpu.read().is_ok());
+    } else {
+        assert!(matches!(
+            providers.cpu.read(),
+            Err(ChlError::ProviderFailed {
+                provider: "cpu",
+                ..
+            })
+        ));
+    }
     assert!(providers.gpu.read().is_ok());
     assert!(providers.storage.read().is_ok());
     if std::path::Path::new("/proc/net/dev").exists() {
@@ -957,6 +967,17 @@ fn linux_providers_graceful_fallback_without_proc_sys() {
         ));
     }
     assert!(providers.system.read(false).is_ok());
+    if std::path::Path::new("/proc").exists() {
+        assert!(providers.system.read_processes().is_ok());
+    } else {
+        assert!(matches!(
+            providers.system.read_processes(),
+            Err(ChlError::ProviderFailed {
+                provider: "system",
+                ..
+            })
+        ));
+    }
     assert!(providers.thermal.read().is_ok());
 }
 
@@ -1776,7 +1797,17 @@ fn ultra_lean_config_and_linux_provider_constructors() {
 
     let mut l_cpu = LinuxCpuProvider::new();
     let mut l_gpu = LinuxGpuProvider::new();
-    assert!(l_cpu.read().is_ok());
+    if std::path::Path::new("/proc/stat").exists() {
+        assert!(l_cpu.read().is_ok());
+    } else {
+        assert!(matches!(
+            l_cpu.read(),
+            Err(ChlError::ProviderFailed {
+                provider: "cpu",
+                ..
+            })
+        ));
+    }
     assert!(l_gpu.read().is_ok());
 }
 
@@ -2891,4 +2922,182 @@ fn hardware_snapshot_partial_eq_ignores_queried_mask() {
 
     a.freshness = DataFreshness::Cached;
     assert_ne!(a, b);
+}
+
+#[test]
+fn linux_v080_storage_filtering_bus_sort_and_latency() {
+    use crate::providers::linux::parsers::{
+        compute_avg_latency_ms, natural_cmp, parse_proc_diskstats,
+    };
+    use crate::providers::linux::storage::{classify_linux_bus_type, filter_proc_mount_entries};
+
+    let mounts = "\
+/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n\
+/dev/nvme0n1p2 /var/lib/bind ext4 rw,relatime 0 0\n\
+/dev/loop0 /snap/core22/1 squashfs ro,nodev 0 0\n\
+/dev/sda1 /mnt/my\\040disk ext4 rw 0 0\n\
+tmpfs /run tmpfs rw 0 0\n";
+    let filtered = filter_proc_mount_entries(mounts);
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered[0].1, "/");
+    assert_eq!(filtered[1].1, "/mnt/my disk");
+
+    let mut names = ["nvme10n1", "nvme2n1", "sda", "nvme0n1"];
+    names.sort_by(|a, b| natural_cmp(a, b));
+    assert_eq!(names, ["nvme0n1", "nvme2n1", "nvme10n1", "sda"]);
+
+    assert_eq!(classify_linux_bus_type("nvme0n1", None, None), "NVMe");
+    assert_eq!(classify_linux_bus_type("mmcblk0", None, None), "MMC");
+    assert_eq!(classify_linux_bus_type("vda", None, None), "VirtIO");
+    assert_eq!(classify_linux_bus_type("sda", Some("sata"), None), "SATA");
+    assert_eq!(
+        classify_linux_bus_type("sdb", None, Some("../../devices/pci0/usb1/host")),
+        "USB"
+    );
+
+    let s1 = "259 0 nvme0n1 100 0 1000 500 50 0 500 250 0 400 750";
+    let s2 = "259 0 nvme0n1 110 0 1200 540 60 0 600 270 0 450 810";
+    let p1 = &parse_proc_diskstats(s1)[0];
+    let p2 = &parse_proc_diskstats(s2)[0];
+    // (40 + 20) ms / (10 + 10) IOs = 3.0 ms
+    assert_eq!(compute_avg_latency_ms(p1, p2), Some(3.0));
+}
+
+#[test]
+fn linux_v080_dual_mains_usbc_pd_keeps_ac_online_true() {
+    use crate::providers::linux::system::read_linux_battery_in;
+    use std::fs;
+    use std::time::SystemTime;
+
+    let base = std::env::temp_dir().join(format!(
+        "chl_v080_usbc_pd_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let ac0 = base.join("AC");
+    let usbc1 = base.join("ucsi-source-psy-USBC000-001");
+    fs::create_dir_all(&ac0).unwrap();
+    fs::create_dir_all(&usbc1).unwrap();
+    fs::write(ac0.join("type"), "Mains\n").unwrap();
+    fs::write(ac0.join("online"), "1\n").unwrap();
+    fs::write(usbc1.join("type"), "Mains\n").unwrap();
+    fs::write(usbc1.join("online"), "0\n").unwrap();
+
+    let bat = read_linux_battery_in(&base);
+    assert_eq!(bat.ac_online, Some(true));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn linux_v080_amdgpu_hwmon_bdf_and_fdinfo_parsers() {
+    use crate::providers::linux::gpu::{parse_drm_fdinfo_vram, parse_pci_bdf_luid, read_gpu_hwmon};
+    use std::fs;
+    use std::time::SystemTime;
+
+    let base = std::env::temp_dir().join(format!(
+        "chl_v080_amdgpu_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let hw = base.join("hwmon0");
+    fs::create_dir_all(&hw).unwrap();
+    fs::write(hw.join("temp1_input"), "48000\n").unwrap();
+    fs::write(hw.join("temp2_input"), "61000\n").unwrap();
+    fs::write(hw.join("temp3_input"), "54000\n").unwrap();
+    fs::write(hw.join("fan1_input"), "1250\n").unwrap();
+    fs::write(hw.join("pwm1"), "128\n").unwrap();
+    fs::write(hw.join("pwm1_max"), "255\n").unwrap();
+    fs::write(hw.join("power1_average"), "75500000\n").unwrap();
+    fs::write(hw.join("freq1_input"), "1800000000\n").unwrap();
+    fs::write(hw.join("freq2_input"), "1000000000\n").unwrap();
+
+    let r = read_gpu_hwmon(&base);
+    assert_eq!(r.temp_edge, Some(48.0));
+    assert_eq!(r.temp_hotspot, Some(61.0));
+    assert_eq!(r.temp_mem, Some(54.0));
+    assert_eq!(r.fan_rpm, Some(1250));
+    assert!(r.fan_percent.is_some_and(|p| (p - 50.196).abs() < 0.05));
+    assert_eq!(r.power_w, Some(75.5));
+    assert_eq!(r.core_clock_mhz, Some(1800));
+    assert_eq!(r.mem_clock_mhz, Some(1000));
+    let _ = fs::remove_dir_all(&base);
+
+    let bdf = parse_pci_bdf_luid("../../../0000:03:00.0").expect("bdf");
+    assert_eq!(bdf, 0x0003_0000);
+    let bdf_fn1 = parse_pci_bdf_luid("0000:01:00.1").expect("bdf func 1");
+    assert_eq!(bdf_fn1, 0x0001_0001);
+
+    let fdinfo =
+        "pos:\t0\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t42\ndrm-memory-vram:\t512 MiB\n";
+    let parsed = parse_drm_fdinfo_vram(fdinfo).expect("fdinfo");
+    assert_eq!(parsed, (0x0003_0000, Some(42), 512 * 1024 * 1024));
+
+    // Two dup()'ed FDs sharing client 42 must NOT double-count; client 43 adds separately.
+    let aggregated = crate::providers::linux::gpu::aggregate_drm_fdinfo_vram([
+        (100, 0x0003_0000, Some(42), 512),
+        (100, 0x0003_0000, Some(42), 512),
+        (100, 0x0003_0000, Some(43), 256),
+        (200, 0x0003_0000, Some(7), 1024),
+    ]);
+    assert_eq!(aggregated.len(), 2);
+    assert_eq!(aggregated[0].pid, 200);
+    assert_eq!(aggregated[0].dedicated_vram_bytes, 1024);
+    assert_eq!(aggregated[1].pid, 100);
+    assert_eq!(aggregated[1].dedicated_vram_bytes, 768);
+}
+
+#[test]
+fn linux_v080_memory_cache_and_network_classifiers() {
+    use crate::providers::linux::network::classify_linux_interface_type;
+    use crate::providers::linux::parsers::{
+        parse_cache_size_bytes, parse_proc_file_nr, parse_proc_loadavg_threads,
+    };
+
+    assert_eq!(
+        parse_proc_file_nr("4096\t0\t9223372036854775807\n"),
+        Some(4096)
+    );
+    assert_eq!(
+        parse_proc_loadavg_threads("0.25 0.18 0.10 2/741 12345\n"),
+        Some(741)
+    );
+    assert_eq!(parse_cache_size_bytes("32K"), Some(32 * 1024));
+    assert_eq!(parse_cache_size_bytes("18M"), Some(18 * 1024 * 1024));
+
+    assert_eq!(
+        classify_linux_interface_type(true, false, false, false, None, true),
+        "Wi-Fi"
+    );
+    assert_eq!(
+        classify_linux_interface_type(false, true, false, false, None, false),
+        "Bridge"
+    );
+    assert_eq!(
+        classify_linux_interface_type(false, false, true, false, None, false),
+        "Bond"
+    );
+    assert_eq!(
+        classify_linux_interface_type(false, false, false, false, Some(65534), false),
+        "Tunnel"
+    );
+    assert_eq!(
+        classify_linux_interface_type(false, false, false, true, None, false),
+        "Tunnel"
+    );
+    assert_eq!(
+        classify_linux_interface_type(false, false, false, false, Some(1), false),
+        "Virtual"
+    );
+    assert_eq!(
+        classify_linux_interface_type(false, false, false, false, Some(1), true),
+        "Ethernet"
+    );
 }
