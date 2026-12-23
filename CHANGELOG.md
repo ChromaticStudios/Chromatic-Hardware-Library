@@ -2,6 +2,18 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.7.1] — Audit Bugfix & Reliability Release (`stable` branch)
+
+Consolidates `v0.7.1-beta.1` and `v0.7.1-beta.2` into `stable`. Zero breaking public API changes; verified on Windows and Linux.
+
+### Fixed
+- **Windows storage (`windows/storage.rs`)**: Debounced `KnownInternalDisk` tracking by serial (replacing in place when a healthy drive with a different serial occupies the same `PhysicalDriveN` slot) with `miss_count >= 2` before emitting `storage.disk.{idx}.link`; skipped `DRIVE_REMOTE` (`4`) and `DRIVE_CDROM` (`5`) before `GetDiskFreeSpaceExW`.
+- **Windows GPU & Multi-GPU (`windows/gpu.rs`, `windows/vendor/mod.rs`, `amd/{mod,adl}.rs`, `nvidia/nvml.rs`)**: Cleared `cached_engines` / `engine_rate_ready = false` on PDH errors; added `VendorGpuBackend::refresh()` and `AdlSession::invalidate_adapter_cache()` on `clear_caches()` alongside DXGI re-enumeration; separated `pdh_counts` vs `total_counts` in `match_vendor_telemetry_batch()` so 1 physical GPU + 1 non-PDH virtual clone still matches while blocking ambiguous physical duplicates; propagated NVML handle errors when `capped_count > 0 && results.is_empty()` and disabled ADL2 PMLog only on `ADL_ERR_NOT_SUPPORTED` (`-8`) or 3 consecutive failures.
+- **Concurrencia, Caché & Prometheus (`monitor.rs`, `types/hardware.rs`, `providers/mod.rs`)**: Added `queried_mask` so `read_selected()` + `to_prometheus()` omits unqueried `chl_provider_ok` categories; implemented manual `PartialEq` on `HardwareSnapshot` ignoring `#[serde(skip)] queried_mask`; added `SharedMonitor::quick_summary()` interval cache with `QuickSummary::has_any_value()` guard; released `inner` mutex before `pub_snap.cached_arc()` in DCL; marked `PollOutcome::Failed` uncacheable; rejected `MonitorState::Inactive` in `try_with_providers()`; added default no-op `clear_caches(&mut self)` to all 7 provider traits.
+- **Rate baselines & Network (`windows/cpu.rs`, `linux/cpu.rs`, `windows/network.rs`, `linux/network.rs`)**: Enforced 50 ms minimum sampling window; preserved `last_total_util` on Linux when `total_delta == 0`; summed physical-only network totals when a physical NIC is `Up` with fallback to all `Up` non-loopback interfaces in Docker/WSL2/VMs; propagated `/proc/net/dev` errors.
+- **Linux (`linux/gpu.rs`, `linux/thermal.rs`, `linux/storage.rs`)**: Reported `Unavailable` instead of `Ok(0)` for missing `mem_info_vram_total`; replaced fixed `temp1..=16` cap with numeric-sorted `fs::read_dir`; added `unescape_proc_mount_path()` for octal escapes in `/proc/mounts` and probed `dev_dir/hwmon`, `block_dir/hwmon`, and `dev_dir/device/hwmon`.
+- **Docs**: Removed stale `AmdAdlx` from `docs/ARCHITECTURE.md` and documented Windows `GetSystemTimes` vs `% Processor Utility` semantics.
+
 ## [0.7.1-beta.2] — Multi-GPU, Network Fallback & `PartialEq` Fixes (`beta` branch)
 
 Fixes the 3 high-severity regressions and 4 medium/low findings reported by the Linux/static audit of `v0.7.1-beta.1` (`7ccfd91`). No breaking public API changes. (`stable` remains at `v0.7.0`.)
