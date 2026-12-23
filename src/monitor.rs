@@ -1419,7 +1419,7 @@ impl SharedMonitor {
             }
         }
         let summary = inner.quick_summary();
-        if active_interval.is_some() {
+        if active_interval.is_some() && summary.has_any_value() {
             *self
                 .latest_summary
                 .write()

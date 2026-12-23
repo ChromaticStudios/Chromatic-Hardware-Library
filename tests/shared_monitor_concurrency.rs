@@ -355,19 +355,43 @@ fn read_selected_to_prometheus_omits_unqueried_providers() {
 
 #[test]
 fn shared_monitor_quick_summary_caches_within_interval_without_read_all() {
+    struct ValidCpuProvider {
+        calls: Arc<AtomicUsize>,
+    }
+    impl CpuProvider for ValidCpuProvider {
+        fn read(&mut self) -> Result<CpuSnapshot, ChlError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut snap = CpuSnapshot::default();
+            snap.total_utilization_percent = Some(42.0);
+            Ok(snap)
+        }
+    }
+
     let calls = Arc::new(AtomicUsize::new(0));
     let config = MonitorConfig::default()
         .with_category_cache_ttl(None)
         .with_min_refresh_interval(Some(Duration::from_secs(60)));
     let monitor = SharedMonitor::with_providers(
         config,
-        provider_set(Some(Arc::clone(&calls)), Duration::ZERO),
+        ProviderSet::new(
+            Box::new(ValidCpuProvider {
+                calls: Arc::clone(&calls),
+            }),
+            Box::new(DefaultMemoryProvider),
+            Box::new(DefaultGpuProvider),
+            Box::new(DefaultStorageProvider),
+            Box::new(DefaultNetworkProvider),
+            Box::new(DefaultSystemProvider),
+            Box::new(DefaultThermalProvider),
+        ),
     );
 
-    let _ = monitor.quick_summary();
+    let s1 = monitor.quick_summary();
+    assert_eq!(s1.cpu_usage_percent, Some(42.0));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    let _ = monitor.quick_summary();
+    let s2 = monitor.quick_summary();
+    assert_eq!(s2.cpu_usage_percent, Some(42.0));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     monitor.clear_caches();
@@ -457,4 +481,26 @@ fn clear_caches_propagates_to_providers() {
 
     monitor.clear_caches();
     assert_eq!(clears.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn shared_monitor_quick_summary_does_not_cache_all_none_failure() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let config = MonitorConfig::default()
+        .with_category_cache_ttl(None)
+        .with_min_refresh_interval(Some(Duration::from_secs(60)));
+    let monitor = SharedMonitor::with_providers(
+        config,
+        provider_set(Some(Arc::clone(&calls)), Duration::ZERO),
+    );
+
+    // Default mock providers yield an all-None QuickSummary; it must NOT be cached across polls.
+    let s1 = monitor.quick_summary();
+    assert!(s1.cpu_usage_percent.is_none());
+    assert!(s1.memory_usage_percent.is_none());
+    assert!(s1.gpu_usage_percent.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let _ = monitor.quick_summary();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }

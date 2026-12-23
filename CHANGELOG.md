@@ -2,6 +2,23 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.7.1-beta.2] — Multi-GPU, Network Fallback & `PartialEq` Fixes (`beta` branch)
+
+Fixes the 3 high-severity regressions and 4 medium/low findings reported by the Linux/static audit of `v0.7.1-beta.1` (`7ccfd91`). No breaking public API changes. (`stable` remains at `v0.7.0`.)
+
+### Fixed
+- **Multi-GPU matching with virtual display clones (`windows/vendor/mod.rs`)**: Separated `pdh_counts` (`!is_software && has_pdh`) from `total_counts` (`!is_software`) in `match_vendor_telemetry_batch()` so 1 PDH-backed physical GPU + 1 non-PDH virtual display clone sharing `(vendor_id, device_id)` still matches the physical GPU while blocking 2+ ambiguous physical duplicates.
+- **Aggregate network totals in Docker/WSL2/VMs (`windows/network.rs`, `linux/network.rs`)**: Tracked physical and all-`Up` non-loopback totals in parallel; sums physical-only when at least one physical NIC is `Up`, and falls back to all `Up` non-loopback interfaces when no physical NIC is `Up`.
+- **`HardwareSnapshot` `PartialEq` vs `serde` (`types/hardware.rs`)**: Implemented `PartialEq` manually on `HardwareSnapshot` ignoring `#[serde(skip)] queried_mask` so round-tripped snapshots remain equal to originals.
+- **ADL2 backend refresh on `clear_caches()` (`windows/vendor/mod.rs`, `windows/vendor/amd/{mod,adl}.rs`, `windows/gpu.rs`)**: Added `VendorGpuBackend::refresh()` and `AdlSession::invalidate_adapter_cache()` (clearing `last_adapter_scan` and resetting `pmlog_supported`/`pmlog_failures`), invoked from `WindowsGpuProvider::clear_caches()`.
+- **Same-slot disk replacement & `DRIVE_CDROM` skip (`windows/storage.rs`)**: Replaced `KnownInternalDisk` in place when a healthy drive with a different non-empty serial occupies the same `PhysicalDriveN` index; skipped `DRIVE_CDROM` (`5`) alongside `DRIVE_REMOTE` (`4`) before `GetDiskFreeSpaceExW`.
+- **`SharedMonitor::quick_summary()` empty/failed cache guard (`types/hardware.rs`, `monitor.rs`)**: Added `QuickSummary::has_any_value()` so all-`None` failed summaries are never cached for `min_refresh_interval`.
+- **Linux CPU `total_delta == 0` parity (`linux/cpu.rs`)**: Preserved `last_total_util` when `compute_cpu_utilization()` returns `None` after the 50 ms window, matching `windows/cpu.rs`.
+
+### Tests
+- Extended `ambiguous_identical_physical_gpus_do_not_cross_assign_vendor_telemetry` to cover physical + non-PDH clone and duplicate non-PDH pairs.
+- Added `hardware_snapshot_partial_eq_ignores_queried_mask` and `shared_monitor_quick_summary_does_not_cache_all_none_failure`.
+
 ## [0.7.1-beta.1] — Audit Bugfix & Reliability Release (`beta` branch)
 
 Fixes every non-breaking correctness, concurrency, error-surfacing, and caching defect identified by the external static audit of `v0.7.0` (`862b72e`). No breaking public API changes.

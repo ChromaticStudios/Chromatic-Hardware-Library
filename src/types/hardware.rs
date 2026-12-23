@@ -601,7 +601,7 @@ pub struct ThermalSnapshot {
 }
 
 /// Complete snapshot across all hardware monitoring categories.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HardwareSnapshot {
@@ -629,10 +629,27 @@ pub struct HardwareSnapshot {
     pub sensors: Vec<SensorReading>,
     /// Bitmask of categories actually queried (`cpu=1<<0 .. thermal=1<<6`; `0` = unspecified).
     #[cfg_attr(feature = "serde", serde(skip))]
+    #[cfg_attr(not(feature = "prometheus"), allow(dead_code))]
     pub(crate) queried_mask: u8,
 }
 
 pub(crate) const ALL_CATEGORIES_MASK: u8 = 0x7F;
+
+impl PartialEq for HardwareSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.timestamp == other.timestamp
+            && self.freshness == other.freshness
+            && self.cpu == other.cpu
+            && self.memory == other.memory
+            && self.gpu == other.gpu
+            && self.storage == other.storage
+            && self.network == other.network
+            && self.system == other.system
+            && self.thermal == other.thermal
+            && self.alerts == other.alerts
+            && self.sensors == other.sensors
+    }
+}
 
 impl Default for HardwareSnapshot {
     fn default() -> Self {
@@ -680,6 +697,18 @@ pub struct QuickSummary {
 }
 
 impl QuickSummary {
+    pub(crate) fn has_any_value(&self) -> bool {
+        self.cpu_usage_percent.is_some()
+            || self.cpu_temp_celsius.is_some()
+            || self.cpu_power_watts.is_some()
+            || self.memory_usage_percent.is_some()
+            || self.memory_used_gib.is_some()
+            || self.gpu_usage_percent.is_some()
+            || self.gpu_temp_celsius.is_some()
+            || self.gpu_power_watts.is_some()
+            || self.measured_power_watts.is_some()
+    }
+
     /// Formats available summary metrics in Prometheus text exposition format (`0.0.4`).
     ///
     /// Unavailable (`None`) metrics are omitted cleanly instead of emitting fabricated zeros.

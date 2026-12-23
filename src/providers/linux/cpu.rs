@@ -142,6 +142,7 @@ impl CpuProvider for LinuxCpuProvider {
             if !curr_cores.is_empty() {
                 self.prev_cores = curr_cores;
             }
+            let total_util = total_util.or(self.last_total_util);
             self.last_total_util = total_util;
             self.last_per_core_util.clone_from(&per_core);
             (total_util, per_core, core_count)

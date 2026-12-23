@@ -36,7 +36,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ## Branches & Versions
 
 - **`stable` (`v0.7.0`)**: Pure user-mode Windows 10/11 & native Linux monitoring (`default = ["prometheus"]`, zero drivers or PawnIO active by default) — API & SemVer freeze ahead of `v1.0.0` (`#[non_exhaustive]` + `Default`, `pub(crate)` OS provider modules, `ProviderSet::new()`, removed `MonitorState::Waiting` / `ThermalSamplingMode` / `Exact2` / `DataSource::AmdAdlx`, default-on `prometheus` feature, `OnceLock` cached snapshot & non-blocking `SharedMonitor::quick_summary()`, `pub clear_caches()`, and CI `--no-default-features` verification).
-- **`beta` (`v0.7.1-beta.1`)**: Non-breaking audit bugfix & reliability release (`storage`, `gpu`, `network`, `cpu`, `thermal`, `SharedMonitor::quick_summary()`, Prometheus `queried_mask`, `/proc/mounts` unescaping, error surfacing, and `clear_caches()` propagation).
+- **`beta` (`v0.7.1-beta.2`)**: Non-breaking audit bugfix & reliability release (virtual-clone multi-GPU matching, container/WSL2 network total fallback, `HardwareSnapshot` `PartialEq`, ADL2 refresh on `clear_caches()`, same-slot disk replacement, `DRIVE_CDROM` skip, and failed `quick_summary()` cache guard).
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---

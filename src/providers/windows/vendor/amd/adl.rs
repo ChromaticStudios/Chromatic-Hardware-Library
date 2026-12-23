@@ -505,6 +505,14 @@ impl AdlSession {
         Ok(())
     }
 
+    pub(crate) fn invalidate_adapter_cache(&mut self) {
+        self.last_adapter_scan = None;
+        for adapter in &mut self.cached_adapters {
+            adapter.pmlog_supported = None;
+            adapter.pmlog_failures = 0;
+        }
+    }
+
     pub(crate) fn read_adapters(&mut self) -> Result<Vec<VendorGpuTelemetry>, ReadingStatus> {
         let _adl_guard = ADL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let scan_due = self

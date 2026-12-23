@@ -2834,6 +2834,32 @@ fn ambiguous_identical_physical_gpus_do_not_cross_assign_vendor_telemetry() {
     assert!(matched[1].is_none());
     assert_eq!(entries.len(), 1);
 
+    // One physical GPU (has_pdh=true) + one non-software virtual display clone (has_pdh=false)
+    // sharing the same (vendor_id, device_id): physical GPU MUST match and clone stays None.
+    let mut clone_entries = entries.clone();
+    let phys_plus_clone = [
+        (0x1002, 0x67DF, "Radeon RX 570", false, true),
+        (0x1002, 0x67DF, "Virtual Display Clone", false, false),
+    ];
+    let matched_clone = match_vendor_telemetry_batch(&phys_plus_clone, &mut clone_entries);
+    assert_eq!(
+        matched_clone[0]
+            .as_ref()
+            .and_then(|v| v.temperature_celsius),
+        Some(62.0)
+    );
+    assert!(matched_clone[1].is_none());
+
+    // Two non-PDH non-software duplicates sharing (vendor_id, device_id) stay blocked.
+    let mut dup_no_pdh_entries = entries.clone();
+    let dup_no_pdh = [
+        (0x1002, 0x67DF, "Radeon RX 570", false, false),
+        (0x1002, 0x67DF, "Radeon RX 570", false, false),
+    ];
+    let matched_dup_no_pdh = match_vendor_telemetry_batch(&dup_no_pdh, &mut dup_no_pdh_entries);
+    assert!(matched_dup_no_pdh[0].is_none());
+    assert!(matched_dup_no_pdh[1].is_none());
+
     // One physical GPU + one software clone: physical GPU gets the telemetry.
     let single = [
         (0x1002, 0x67DF, "Radeon RX 570", false, true),
@@ -2847,4 +2873,22 @@ fn ambiguous_identical_physical_gpus_do_not_cross_assign_vendor_telemetry() {
         Some(62.0)
     );
     assert!(matched_single[1].is_none());
+}
+
+#[test]
+fn hardware_snapshot_partial_eq_ignores_queried_mask() {
+    use crate::HardwareSnapshot;
+
+    let mut a = HardwareSnapshot {
+        freshness: DataFreshness::Fresh,
+        queried_mask: crate::types::hardware::ALL_CATEGORIES_MASK,
+        ..HardwareSnapshot::default()
+    };
+    let mut b = a.clone();
+    // Simulate `serde` round-trip resetting `#[serde(skip)] queried_mask` to 0.
+    b.queried_mask = 0;
+    assert_eq!(a, b);
+
+    a.freshness = DataFreshness::Cached;
+    assert_ne!(a, b);
 }

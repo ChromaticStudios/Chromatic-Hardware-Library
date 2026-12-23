@@ -74,6 +74,7 @@ impl VendorGpuTelemetry {
 /// Trait implemented by read-only vendor GPU telemetry backends.
 pub(crate) trait VendorGpuBackend: Send {
     fn read_adapters(&mut self) -> Result<Vec<VendorGpuTelemetry>, ReadingStatus>;
+    fn refresh(&mut self) {}
 }
 
 /// Extracts a 16-bit PCI device ID from PnP/UDID strings like `PCI\VEN_1002&DEV_67DF&...` or `PCI_VEN_1002&DEV_67DF`.
@@ -121,16 +122,22 @@ pub(crate) fn take_matching_vendor_telemetry(
 
 /// Matches physical DXGI adapters `(vendor_id, device_id, name, is_software, has_pdh)` against
 /// vendor telemetry entries, refusing to cross-assign telemetry when two or more physical adapters
-/// share the same `(vendor_id, device_id)`.
+/// share the same `(vendor_id, device_id)` (while still allowing a single PDH-backed physical GPU
+/// to match when a non-PDH virtual display clone shares its ID).
 pub(crate) fn match_vendor_telemetry_batch(
     adapters: &[(u32, u32, &str, bool, bool)],
     vendor_entries: &mut Vec<VendorGpuTelemetry>,
 ) -> Vec<Option<VendorGpuTelemetry>> {
-    let mut device_counts: std::collections::HashMap<(u32, u32), usize> =
+    let mut pdh_counts: std::collections::HashMap<(u32, u32), usize> =
         std::collections::HashMap::new();
-    for &(vendor_id, device_id, _, is_software, _) in adapters {
+    let mut total_counts: std::collections::HashMap<(u32, u32), usize> =
+        std::collections::HashMap::new();
+    for &(vendor_id, device_id, _, is_software, has_pdh) in adapters {
         if !is_software {
-            *device_counts.entry((vendor_id, device_id)).or_insert(0) += 1;
+            *total_counts.entry((vendor_id, device_id)).or_insert(0) += 1;
+            if has_pdh {
+                *pdh_counts.entry((vendor_id, device_id)).or_insert(0) += 1;
+            }
         }
     }
 
@@ -139,14 +146,24 @@ pub(crate) fn match_vendor_telemetry_batch(
         for (idx, &(vendor_id, device_id, name, is_software, has_pdh)) in
             adapters.iter().enumerate()
         {
-            if is_software
-                || matched[idx].is_some()
-                || (pass_pdh && !has_pdh)
-                || device_counts
-                    .get(&(vendor_id, device_id))
-                    .copied()
-                    .unwrap_or(0)
-                    > 1
+            if is_software || matched[idx].is_some() {
+                continue;
+            }
+            if pass_pdh {
+                if !has_pdh
+                    || pdh_counts
+                        .get(&(vendor_id, device_id))
+                        .copied()
+                        .unwrap_or(0)
+                        > 1
+                {
+                    continue;
+                }
+            } else if total_counts
+                .get(&(vendor_id, device_id))
+                .copied()
+                .unwrap_or(0)
+                > 1
             {
                 continue;
             }

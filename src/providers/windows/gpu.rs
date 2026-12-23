@@ -152,6 +152,12 @@ impl GpuProvider for WindowsGpuProvider {
     fn clear_caches(&mut self) {
         self.last_engine_scan = None;
         self.engine_rate_ready = false;
+        if let Some(amd) = self.amd_backend.as_mut() {
+            amd.refresh();
+        }
+        if let Some(nv) = self.nvidia_backend.as_mut() {
+            nv.refresh();
+        }
         if let Ok(fresh) = enumerate_dxgi_adapters(self.include_software_gpus) {
             self.adapters = fresh;
             self.cached_engines = vec![Vec::new(); self.adapters.len()];

@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.7.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.7.1-beta.1` audit bugfix release) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.7.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.7.1-beta.2` audit bugfix release) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.7.0` | **Pure user-mode Windows 10/11 + native Linux** (`default = ["prometheus"]`, zero drivers or PawnIO active by default): API & SemVer freeze ahead of `v1.0.0` — `#[non_exhaustive]` + `Default` on remaining public structs, `pub(crate)` OS provider modules, `ProviderSet::new()`, removed `MonitorState::Waiting` (replaced by `pub clear_caches()`), removed `ThermalSamplingMode`/`Exact2` and dead `DataSource::AmdAdlx`, default-on `prometheus` Cargo feature, lazy `OnceLock` cached snapshot & non-blocking `SharedMonitor::quick_summary()`, custom-provider `Inactive` guard, and CI `--no-default-features` verification. |
-| **Beta / Development** | `beta` | `0.7.1-beta.1` | Non-breaking bugfixes & reliability hardening from the `v0.7.0` audit (`storage`, `gpu`, `network`, `cpu`, `thermal`, `SharedMonitor::quick_summary()`, Prometheus `queried_mask`, `/proc/mounts` unescaping, error surfacing, `clear_caches()` propagation). |
+| **Beta / Development** | `beta` | `0.7.1-beta.2` | Non-breaking bugfixes & reliability hardening from the `v0.7.0` / `v0.7.1-beta.1` audits (virtual-clone multi-GPU matching, container/WSL2 network total fallback, `HardwareSnapshot` `PartialEq`, ADL2 refresh on `clear_caches()`, same-slot disk replacement, `DRIVE_CDROM` skip, failed `quick_summary()` cache guard). |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App

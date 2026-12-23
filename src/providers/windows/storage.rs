@@ -188,6 +188,18 @@ impl StorageProvider for WindowsStorageProvider {
                             existing.serial = serial.to_owned();
                         }
                         existing.miss_count = 0;
+                    } else if let Some(slot_owner) = (!serial.is_empty())
+                        .then(|| {
+                            self.known_internal_disks.iter_mut().find(|k| {
+                                k.index == d.index && !k.serial.is_empty() && k.serial != serial
+                            })
+                        })
+                        .flatten()
+                    {
+                        // A healthy drive with a different serial replaced the old drive in the same slot.
+                        slot_owner.serial = serial.to_owned();
+                        slot_owner.model.clone_from(&d.model);
+                        slot_owner.miss_count = 0;
                     } else {
                         self.known_internal_disks.push(KnownInternalDisk {
                             index: d.index,
@@ -536,10 +548,10 @@ fn enumerate_logical_volumes(
         start += rel_end + 1;
 
         // Check drive type before querying space so disconnected mapped network drives
-        // (`DRIVE_REMOTE` == 4) cannot stall the monitor mutex.
+        // (`DRIVE_REMOTE` == 4) and optical drives (`DRIVE_CDROM` == 5) cannot stall the mutex.
         // SAFETY: `wide_root` is a NUL-terminated UTF-16 path like `"C:\\"`.
         let drive_code = unsafe { GetDriveTypeW(wide_root) };
-        if drive_code == 4 {
+        if drive_code == 4 || drive_code == 5 {
             meta_cache.remove(&mount_point);
             continue;
         }
