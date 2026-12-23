@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-1.0.1-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v1.0.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v1.0.1-beta.1`) | **PawnIO branch:** `CHL-PIO` (aligned at `v1.0.0`)  
+> **Current release:** `v1.0.1` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (aligned at `v1.0.1`) | **PawnIO branch:** `CHL-PIO` (aligned at `v1.0.1`)  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -19,9 +19,9 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 
 | Track | Branch | Version | Scope |
 |---|---|---|---|
-| **Stable** | `stable` | `1.0.0` | **Pure-Rust, zero-driver hardware monitoring for Windows 10/11 & Linux** (`default = ["prometheus"]`): 1-line API (`quick()`, `snapshot()`, `watch()` with lock-free fast path), `SharedMonitor` & hardened `MonitorLoop`, strong `#[non_exhaustive]` enums & `AdapterId`, typed SMBIOS Type 17/27/39 (`MemoryType`, `CoolingDeviceType`, `PowerSupplyInfo`), Linux `hwmon` temps/fans/voltages/power (`corsair-psu`), cgroups v1/v2 ancestor walk, multi-socket RAPL, and unified Win/Linux NVML throttle decode. |
-| **Beta / Development** | `beta` | `1.0.1-beta.1` | 1-line category functions (`cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, `thermal()`) + human-readable `Display` formatting on all snapshot types + docs cleanup. |
-| **PawnIO Experimental** | `CHL-PIO` | `1.0.0` | Dedicated branch for opt-in `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`), aligned with `v1.0.0`. |
+| **Stable** | `stable` | `1.0.1` | **Pure-Rust, zero-driver hardware monitoring for Windows 10/11 & Linux** (`default = ["prometheus"]`): 1-line API (`quick()`, `snapshot()`, `watch()`, `cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, `thermal()`), human-readable `Display` on all snapshots, `SharedMonitor` & hardened `MonitorLoop`, strong `#[non_exhaustive]` enums & `AdapterId`, typed SMBIOS Type 17/27/39, Linux `hwmon` temps/fans/voltages/power, cgroups v1/v2 ancestor walk, multi-socket RAPL, and unified Win/Linux NVML throttle decode. |
+| **Beta / Development** | `beta` | `1.0.1` | Aligned with `stable` at `v1.0.1`. |
+| **PawnIO Experimental** | `CHL-PIO` | `1.0.1` | Dedicated branch for opt-in `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`), aligned with `v1.0.1`. |
 
 ### User-Mode Scope & Platform Limits
 - **Linux RAPL (`/sys/class/powercap`)**: Reading `energy_uj` usually requires elevated read permissions; when restricted, CHL honestly reports `ReadingStatus::AccessDenied` rather than fabricating `0 W`.
@@ -185,7 +185,7 @@ CHL **never fabricates sensor values** and **never installs kernel drivers or ac
 6. **Phase 6 (`v0.6.0`–`v0.8.0`, Closed)**: Non-blocking `SharedMonitor::latest_snapshot()` fast path, hardened multi-socket Linux RAPL, full `#[non_exhaustive]` + `Default` freeze, `libnvidia-ml.so.1` NVML, `amdgpu` `hwmon`/`fdinfo`, Snap `/dev/loop` filter, USB-C PD `ac_online` OR, and Linux `clear_caches()`.
 7. **Phase 7 (`v0.9.0`, Closed)**: Pre-1.0 API freeze (`AdapterId`, `BusType`, `DriveType`, `NetworkInterfaceType`, `BatteryChargeState`, `ThrottleReason`, `ProviderSet::builder()`), `MonitorLoop`/`MonitorSubscription` hardening (`catch_unwind`, `on_error`, `stop()` unblocks `recv()`), cgroups v1/v2 ancestor walk, Linux `hwmon` fans & voltages, and poison cache clear.
 8. **v1.0.0 (`stable`, Current)**: 1-line `easy` API (`quick()`, `snapshot()`, `watch()` lock-free fast path), typed SMBIOS Type 17/27/39 (`MemoryType`, `CoolingDeviceType`, `PowerSupplyInfo`), Linux `hwmon` `power_sensors`, and launch kit (`docs/LAUNCH_AND_MARKETING.md`). Published on crates.io and GitHub.
-9. **v1.0.1 (`beta`, In Progress)**: 1-line category functions (`cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, `thermal()`) + human-readable `Display` on all snapshot types.
+9. **v1.0.1 (`stable`, Current)**: 1-line category functions (`cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, `thermal()`) + human-readable `Display` on all snapshot types + docs cleanup.
 
 ## License
 

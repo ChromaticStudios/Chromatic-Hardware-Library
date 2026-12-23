@@ -36,9 +36,9 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 
 ## Branches & Versions
 
-- **`stable` (`v1.0.0`)**: Pure-Rust, zero-driver hardware monitoring for Windows 10/11 & Linux (`default = ["prometheus"]`): 1-line API (`quick()`, `snapshot()`, `watch()`), `SharedMonitor` & hardened `MonitorLoop`, strong `#[non_exhaustive]` enums & `AdapterId`, typed SMBIOS Type 17/27/39, Linux `hwmon` temps/fans/voltages/power, cgroups v1/v2 ancestor walk, multi-socket RAPL, and unified Win/Linux NVML throttle decode.
-- **`beta` (`v1.0.1-beta.1`)**: 1-line category functions (`cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, `thermal()`) + human-readable `Display` formatting on all snapshot types + docs cleanup.
-- **`CHL-PIO` (`v1.0.0`)**: Dedicated experimental branch for opt-in `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`), synced with `v1.0.0`.
+- **`stable` (`v1.0.1`)**: Pure-Rust, zero-driver hardware monitoring for Windows 10/11 & Linux (`default = ["prometheus"]`): 1-line API (`quick()`, `snapshot()`, `watch()`, `cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, `thermal()`), human-readable `Display` on all snapshots, `SharedMonitor` & hardened `MonitorLoop`, strong `#[non_exhaustive]` enums & `AdapterId`, typed SMBIOS Type 17/27/39, Linux `hwmon` temps/fans/voltages/power, cgroups v1/v2 ancestor walk, multi-socket RAPL, and unified Win/Linux NVML throttle decode.
+- **`beta` (`v1.0.1`)**: Aligned with `stable` at `v1.0.1`.
+- **`CHL-PIO` (`v1.0.1`)**: Dedicated experimental branch for opt-in `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`), synced with `v1.0.1`.
 
 ---
 

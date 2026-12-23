@@ -2,9 +2,9 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
-## [1.0.1-beta.1] — 1-Line Category Functions, `Display` & Docs Cleanup (`beta` branch)
+## [1.0.1] — 1-Line Category Functions, `Display` & Docs Cleanup (`stable` branch)
 
-Additive ergonomics release so users can grab and print an entire hardware category in a single line without looking up individual sensor IDs, plus stale documentation cleanup. (`stable` and `CHL-PIO` remain at `v1.0.0`.)
+Additive ergonomics patch promoting `v1.0.1-beta.1` to `stable` (zero breaking changes; `stable`, `beta`, and `CHL-PIO` aligned at `v1.0.1`).
 
 ### Added & Cleaned
 - **1-line category functions (`src/easy.rs`, root & `prelude::*`)**: Added `cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, and `thermal()` backed by the lock-free post-init global `SharedMonitor`.
