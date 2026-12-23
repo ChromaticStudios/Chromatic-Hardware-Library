@@ -47,6 +47,7 @@ impl LinuxSystemProvider {
             baseboard_product: read_trimmed(&dmi.join("board_name")),
             bios_vendor: read_trimmed(&dmi.join("bios_vendor")),
             bios_version: read_trimmed(&dmi.join("bios_version")),
+            ..HardwareIdentity::default()
         };
 
         Self { os, hardware }
