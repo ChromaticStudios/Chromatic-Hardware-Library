@@ -3,9 +3,8 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use crate::config::{ThermalSamplingMode, average_exact2};
 use crate::error::ChlError;
 use crate::providers::CpuProvider;
 use crate::providers::linux::parsers::{
@@ -40,7 +39,6 @@ pub struct LinuxCpuProvider {
     prev_total: Option<CpuTimes>,
     prev_cores: Vec<(usize, CpuTimes)>,
     cpuinfo_fallback_mhz: Vec<u32>,
-    thermal_sampling: ThermalSamplingMode,
     rapl_domains: Vec<RaplDomainState>,
 }
 
@@ -48,12 +46,6 @@ impl LinuxCpuProvider {
     /// Initializes static CPU metadata and primes baseline `/proc/stat` counters.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_thermal_sampling(ThermalSamplingMode::Standard)
-    }
-
-    /// Initializes the Linux CPU provider with explicit thermal sampling mode.
-    #[must_use]
-    pub fn with_thermal_sampling(thermal_sampling: ThermalSamplingMode) -> Self {
         let parsed = fs::read_to_string("/proc/cpuinfo")
             .map(|s| parse_proc_cpuinfo(&s))
             .unwrap_or(LinuxCpuInfo {
@@ -84,7 +76,6 @@ impl LinuxCpuProvider {
             prev_total,
             prev_cores,
             cpuinfo_fallback_mhz: parsed.per_core_mhz,
-            thermal_sampling,
             rapl_domains,
         }
     }
@@ -133,14 +124,7 @@ impl CpuProvider for LinuxCpuProvider {
         let (current_frequency_mhz, max_frequency_mhz, per_core_frequency_mhz) =
             read_linux_frequencies(core_count, &self.cpuinfo_fallback_mhz);
 
-        let mut package_temperature_celsius = read_cpu_package_temp_hwmon();
-        if self.thermal_sampling == ThermalSamplingMode::Exact2
-            && package_temperature_celsius.is_some()
-        {
-            std::thread::sleep(Duration::from_millis(1));
-            let second = read_cpu_package_temp_hwmon();
-            package_temperature_celsius = average_exact2(package_temperature_celsius, second);
-        }
+        let package_temperature_celsius = read_cpu_package_temp_hwmon();
 
         let mut sensors = Vec::with_capacity(
             6 + per_core_utilization_percent.len() + per_core_frequency_mhz.len(),

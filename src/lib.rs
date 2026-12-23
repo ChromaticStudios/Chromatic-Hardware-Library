@@ -4,7 +4,7 @@
 //!
 //! ## Design Principles
 //! - **100% Pure Rust**: Uses documented OS user-mode interfaces (`windows` crate on Windows; `/proc`, `/sys`, `hwmon`, `DRM`, and `libc` on Linux).
-//! - **Pure user-mode by default (`default = []`)**: Zero custom drivers, kernel access, or external executables. *(An opt-in `experimental-pawnio` feature exists solely for users who separately install the signed PawnIO driver for CPU MSR telemetry).*
+//! - **Pure user-mode by default (`default = ["prometheus"]`)**: Zero custom drivers, kernel access, or external executables. *(An opt-in `experimental-pawnio` feature exists solely for users who separately install the signed PawnIO driver for CPU MSR telemetry).*
 //! - **No fabricated metrics**: Unavailable or unsupported sensors report `value: None` with an explicit
 //!   [`ReadingStatus`].
 //! - **Partial failure isolation**: A failure in one sensor or provider never blocks reading other hardware.
@@ -37,9 +37,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-pub use config::{
-    AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode,
-};
+pub use config::{AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState};
 pub use error::ChlError;
 pub use history::{MetricHistory, RingBuffer};
 pub use metrics::{MonitorMetrics, ProviderMetrics};
@@ -68,9 +66,7 @@ pub use types::{
 /// # Ok::<(), ChlError>(())
 /// ```
 pub mod prelude {
-    pub use crate::config::{
-        AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode,
-    };
+    pub use crate::config::{AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState};
     pub use crate::error::ChlError;
     pub use crate::monitor::{HardwareMonitor, SharedMonitor};
     pub use crate::types::{

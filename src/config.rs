@@ -119,9 +119,10 @@ impl AlertThresholds {
 /// - [`MonitorState::Inactive`]: Dormant/uninitialized mode (`providers = None`, zero OS handles
 ///   or vendor DLLs retained, near-`0 B` footprint). Sending a query while `Inactive` lazily wakes
 ///   the monitor into `Active`, incurring cold initialization latency on that wake-up request.
-/// - [`MonitorState::Waiting`]: Armed standby mode with providers initialized for immediate polling
-///   and snapshot caches cleared cleanly (does not touch the host process working set).
 /// - [`MonitorState::Active`]: Full active mode servicing fast cached and fresh sensor requests.
+///
+/// To keep providers initialized while dropping cached snapshots (for example before a manual
+/// refresh), call [`crate::HardwareMonitor::clear_caches`] or [`crate::SharedMonitor::clear_caches`].
 ///
 /// # Example
 /// ```no_run
@@ -129,7 +130,6 @@ impl AlertThresholds {
 ///
 /// let mut mon = HardwareMonitor::new_inactive()?;
 /// assert_eq!(mon.state(), MonitorState::Inactive);
-/// mon.set_state(MonitorState::Waiting)?;
 /// let _ = mon.quick_summary();
 /// assert_eq!(mon.state(), MonitorState::Active);
 /// # Ok::<(), ChlError>(())
@@ -141,35 +141,11 @@ pub enum MonitorState {
     /// Dormant / near-`0 B` footprint (OS handles, caches, and vendor DLLs released).
     ///
     /// Calling a query while `Inactive` automatically transitions to `Active` on demand;
-    /// that wake-up call takes longer than calling from `Waiting` or `Active`.
+    /// that wake-up call takes longer than calling from `Active`.
     Inactive,
-    /// Armed standby: providers ready for instant reads, snapshot caches cleared (no host working-set trim).
-    Waiting,
     /// Active monitoring state servicing fast queries (default).
     #[default]
     Active,
-}
-
-/// Controls how CHL samples hardware thermal sensors (CPU/GPU temperature).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum ThermalSamplingMode {
-    /// Single instantaneous read per poll (`< 0.1 ms` extra overhead).
-    #[default]
-    Standard,
-    /// Two-sample thermal averaging (`1 ms` apart) for steadier package/GPU temperature readings.
-    Exact2,
-}
-
-/// Averages two thermal readings taken ~1 ms apart (falling back cleanly if one failed).
-#[must_use]
-pub(crate) fn average_exact2(first: Option<f64>, second: Option<f64>) -> Option<f64> {
-    match (first, second) {
-        (Some(a), Some(b)) => Some((((a + b) * 0.5) * 100.0).round() / 100.0),
-        (Some(a), None) | (None, Some(a)) => Some(a),
-        (None, None) => None,
-    }
 }
 
 /// Per-category cache TTL overrides for [`MonitorConfig`].
@@ -349,8 +325,6 @@ pub struct MonitorConfig {
     ///
     /// Defaults to `Some(Duration::from_millis(250))`. Set to `None` to poll engine counters every `gpu()` call.
     pub gpu_engine_refresh_interval: Option<Duration>,
-    /// Thermal sampling strategy (`Standard` single-read or `Exact2` 1 ms two-sample average).
-    pub thermal_sampling: ThermalSamplingMode,
     /// Whether `read_all()` / `read_selected()` also clones every reading into `HardwareSnapshot::sensors`.
     ///
     /// Set to `false` for zero-duplicate-allocation polling when reading typed category fields directly.
@@ -361,7 +335,7 @@ pub struct MonitorConfig {
     /// Set to `false` when vendor utilization (ADL2/NVML) suffices or for minimum RAM/CPU overhead.
     /// Defaults to `true`.
     pub enable_gpu_engine_pdh: bool,
-    /// Initial lifecycle operating mode (`Inactive`, `Waiting`, or `Active`).
+    /// Initial lifecycle operating mode (`Inactive` or `Active`).
     ///
     /// Defaults to [`MonitorState::Active`]. Set to [`MonitorState::Inactive`] when embedding
     /// CHL lazily in applications that may only read hardware later or conditionally.
@@ -391,7 +365,6 @@ impl Default for MonitorConfig {
             enable_network: true,
             category_cache_ttls: CategoryCacheTtls::new(),
             gpu_engine_refresh_interval: Some(Duration::from_millis(250)),
-            thermal_sampling: ThermalSamplingMode::Standard,
             flatten_sensors: true,
             enable_gpu_engine_pdh: true,
             initial_state: MonitorState::Active,
@@ -526,24 +499,6 @@ impl MonitorConfig {
         self
     }
 
-    /// Configures thermal sampling mode (`Standard` or `Exact2`).
-    #[must_use]
-    pub fn with_thermal_sampling(mut self, mode: ThermalSamplingMode) -> Self {
-        self.thermal_sampling = mode;
-        self
-    }
-
-    /// Convenience toggle for `EXACT2` two-sample thermal averaging (`1 ms` apart).
-    #[must_use]
-    pub fn with_exact2_thermal(mut self, enable: bool) -> Self {
-        self.thermal_sampling = if enable {
-            ThermalSamplingMode::Exact2
-        } else {
-            ThermalSamplingMode::Standard
-        };
-        self
-    }
-
     /// Controls whether `HardwareSnapshot::sensors` is populated by cloning category sensors.
     #[must_use]
     pub fn with_flatten_sensors(mut self, flatten: bool) -> Self {
@@ -558,7 +513,7 @@ impl MonitorConfig {
         self
     }
 
-    /// Sets the initial lifecycle operating mode (`Inactive`, `Waiting`, or `Active`).
+    /// Sets the initial lifecycle operating mode (`Inactive` or `Active`).
     #[must_use]
     pub fn with_initial_state(mut self, state: MonitorState) -> Self {
         self.initial_state = state;

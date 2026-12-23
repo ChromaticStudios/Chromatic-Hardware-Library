@@ -1718,22 +1718,6 @@ fn pawnio_amd_ryzen_zen_smn_and_rapl_math() {
     assert!((watts - 64.85).abs() < 0.05);
 }
 
-#[test]
-fn thermal_sampling_exact2_averages_and_falls_back() {
-    use crate::config::{ThermalSamplingMode, average_exact2};
-
-    assert_eq!(average_exact2(Some(41.0), Some(42.0)), Some(41.5));
-    assert_eq!(average_exact2(Some(37.25), Some(38.0)), Some(37.63));
-    assert_eq!(average_exact2(Some(44.0), None), Some(44.0));
-    assert_eq!(average_exact2(None, Some(45.0)), Some(45.0));
-    assert_eq!(average_exact2(None, None), None);
-
-    let cfg = MonitorConfig::new().with_exact2_thermal(true);
-    assert_eq!(cfg.thermal_sampling, ThermalSamplingMode::Exact2);
-    let cfg_off = cfg.with_exact2_thermal(false);
-    assert_eq!(cfg_off.thermal_sampling, ThermalSamplingMode::Standard);
-}
-
 #[cfg(windows)]
 #[test]
 fn adl_memory_info_abi_size_matches_amd_sdk() {
@@ -1771,8 +1755,7 @@ fn flatten_sensors_disabled_skips_cloning_but_keeps_typed_snapshots() {
 }
 
 #[test]
-fn ultra_lean_config_and_linux_exact2_constructors() {
-    use crate::config::ThermalSamplingMode;
+fn ultra_lean_config_and_linux_provider_constructors() {
     use crate::providers::linux::{cpu::LinuxCpuProvider, gpu::LinuxGpuProvider};
 
     let cfg = MonitorConfig::new()
@@ -1781,8 +1764,8 @@ fn ultra_lean_config_and_linux_exact2_constructors() {
     assert!(!cfg.flatten_sensors);
     assert!(!cfg.enable_gpu_engine_pdh);
 
-    let mut l_cpu = LinuxCpuProvider::with_thermal_sampling(ThermalSamplingMode::Exact2);
-    let mut l_gpu = LinuxGpuProvider::with_thermal_sampling(ThermalSamplingMode::Exact2);
+    let mut l_cpu = LinuxCpuProvider::new();
+    let mut l_gpu = LinuxGpuProvider::new();
     assert!(l_cpu.read().is_ok());
     assert!(l_gpu.read().is_ok());
 }
@@ -1826,7 +1809,7 @@ fn low_memory_profile_and_trim_memory_clear_caches() {
 }
 
 #[test]
-fn monitor_lifecycle_states_inactive_waiting_active() {
+fn monitor_lifecycle_states_inactive_and_active() {
     use crate::{MonitorState, SharedMonitor};
 
     let cfg = MonitorConfig::new()
@@ -1837,14 +1820,14 @@ fn monitor_lifecycle_states_inactive_waiting_active() {
     let mut inactive = HardwareMonitor::with_config(cfg).expect("inactive monitor creates");
     assert_eq!(inactive.state(), MonitorState::Inactive);
 
-    // Calling set_state(Waiting) warms up providers without leaving Waiting.
+    // Calling set_state(Active) warms up providers.
     inactive
-        .set_state(MonitorState::Waiting)
-        .expect("transition to Waiting ok");
-    assert_eq!(inactive.state(), MonitorState::Waiting);
+        .set_state(MonitorState::Active)
+        .expect("transition to Active ok");
+    assert_eq!(inactive.state(), MonitorState::Active);
 
-    // Issuing a query while Waiting promotes cleanly to Active.
-    let _snap = inactive.read_all_shared().expect("read from Waiting ok");
+    // Issuing a query while Active succeeds.
+    let _snap = inactive.read_all_shared().expect("read from Active ok");
     assert_eq!(inactive.state(), MonitorState::Active);
 
     // Returning to Inactive tears down caches & returns state to Inactive, then lazy wake works.
@@ -1862,14 +1845,12 @@ fn monitor_lifecycle_states_inactive_waiting_active() {
     let shared_snap = shared.read_all().expect("shared lazy wake ok");
     assert!(shared_snap.memory.total_physical_bytes > 0);
     assert_eq!(shared.state(), MonitorState::Active);
-    shared
-        .set_state(MonitorState::Waiting)
-        .expect("shared set_state Waiting ok");
-    assert_eq!(shared.state(), MonitorState::Waiting);
+    shared.clear_caches();
+    assert_eq!(shared.state(), MonitorState::Active);
 }
 
 #[test]
-fn waiting_mode_clears_caches_and_preserves_providers() {
+fn clear_caches_preserves_providers_and_custom_rejects_inactive() {
     use crate::MonitorState;
 
     let calls = Rc::new(Cell::new(0));
@@ -1900,13 +1881,18 @@ fn waiting_mode_clears_caches_and_preserves_providers() {
     );
     assert_eq!(calls.get(), 1);
 
-    // Waiting clears snapshot cache so the next poll queries fresh without cold-init overhead.
-    monitor
-        .set_state(MonitorState::Waiting)
-        .expect("Waiting transition ok");
-    assert_eq!(monitor.state(), MonitorState::Waiting);
+    // Custom-provider monitors reject Inactive transitions cleanly.
+    assert!(matches!(
+        monitor.set_state(MonitorState::Inactive),
+        Err(ChlError::InvalidConfig(_))
+    ));
+    assert_eq!(monitor.state(), MonitorState::Active);
 
-    let next = monitor.read_all_shared().expect("post-waiting poll ok");
+    // clear_caches() clears snapshot cache so the next poll queries fresh without cold-init overhead.
+    monitor.clear_caches();
+    assert_eq!(monitor.state(), MonitorState::Active);
+
+    let next = monitor.read_all_shared().expect("post-clear poll ok");
     assert_eq!(next.freshness, DataFreshness::Fresh);
     assert_eq!(monitor.state(), MonitorState::Active);
     assert_eq!(calls.get(), 2);
@@ -2218,6 +2204,7 @@ fn configurable_alert_thresholds_respect_disabled_and_custom_limits() {
     assert_eq!(alerts[0].severity, AlertSeverity::Critical);
 }
 
+#[cfg(feature = "prometheus")]
 #[test]
 fn prometheus_export_renders_available_metrics_and_omits_missing() {
     let summary = crate::QuickSummary {
@@ -2359,11 +2346,9 @@ fn alert_thresholds_validate_rejects_inconsistent_bounds() {
 }
 
 #[test]
-fn clear_caches_and_waiting_preserve_open_circuit_breaker_and_sensor_lookup_works_unflattened() {
+fn clear_caches_preserves_open_circuit_breaker_and_sensor_lookup_works_unflattened() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use crate::MonitorState;
 
     assert!(ReadingStatus::IoFault("crc".into()).is_error());
     assert!(ReadingStatus::QueryFailed("err".into()).is_error());
@@ -2410,9 +2395,8 @@ fn clear_caches_and_waiting_preserve_open_circuit_breaker_and_sensor_lookup_work
     }
     assert_eq!(calls.load(Ordering::Relaxed), 3);
 
-    // Switching to Waiting clears caches without resetting the open breaker.
-    mon.set_state(MonitorState::Waiting)
-        .expect("Waiting transition ok");
+    // clear_caches() clears caches without resetting the open breaker.
+    mon.clear_caches();
     assert!(!mon.storage().is_ok());
     assert_eq!(calls.load(Ordering::Relaxed), 3);
 
@@ -2429,8 +2413,8 @@ fn clear_caches_and_waiting_preserve_open_circuit_breaker_and_sensor_lookup_work
 fn shared_monitor_latest_snapshot_fast_path_and_linux_rapl_math() {
     use std::sync::Arc;
 
+    use crate::SharedMonitor;
     use crate::providers::linux::parsers::{compute_rapl_power_watts, parse_rapl_energy_uj};
-    use crate::{MonitorState, SharedMonitor};
 
     // Linux RAPL microjoule parsing & wraparound delta math
     assert_eq!(parse_rapl_energy_uj("123456789\n"), Some(123_456_789));
@@ -2529,9 +2513,7 @@ fn shared_monitor_latest_snapshot_fast_path_and_linux_rapl_math() {
     assert_eq!(second.freshness, DataFreshness::Cached);
     assert!(Arc::ptr_eq(&second, &third));
 
-    shared
-        .set_state(MonitorState::Waiting)
-        .expect("Waiting clears latest_snapshot");
+    shared.clear_caches();
     assert!(shared.latest_snapshot().is_none());
 }
 

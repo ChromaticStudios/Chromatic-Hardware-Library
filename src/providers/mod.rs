@@ -7,10 +7,10 @@ use crate::types::{
 };
 
 #[cfg(windows)]
-pub mod windows;
+pub(crate) mod windows;
 
 #[cfg(any(target_os = "linux", test))]
-pub mod linux;
+pub(crate) mod linux;
 
 /// Provider for CPU identification, topology, utilization, and frequency.
 pub trait CpuProvider: Send {
@@ -66,6 +66,7 @@ pub trait ThermalProvider: Send {
 ///
 /// Custom or mock providers can be injected via [`crate::HardwareMonitor::with_providers`]
 /// for testing or future platform extensions.
+#[non_exhaustive]
 pub struct ProviderSet {
     pub cpu: Box<dyn CpuProvider>,
     pub memory: Box<dyn MemoryProvider>,
@@ -74,4 +75,28 @@ pub struct ProviderSet {
     pub network: Box<dyn NetworkProvider>,
     pub system: Box<dyn SystemProvider>,
     pub thermal: Box<dyn ThermalProvider>,
+}
+
+impl ProviderSet {
+    /// Constructs a [`ProviderSet`] from all seven domain providers.
+    #[must_use]
+    pub fn new(
+        cpu: Box<dyn CpuProvider>,
+        memory: Box<dyn MemoryProvider>,
+        gpu: Box<dyn GpuProvider>,
+        storage: Box<dyn StorageProvider>,
+        network: Box<dyn NetworkProvider>,
+        system: Box<dyn SystemProvider>,
+        thermal: Box<dyn ThermalProvider>,
+    ) -> Self {
+        Self {
+            cpu,
+            memory,
+            gpu,
+            storage,
+            network,
+            system,
+            thermal,
+        }
+    }
 }

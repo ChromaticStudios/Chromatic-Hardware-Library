@@ -176,7 +176,6 @@ pub enum DataSource {
     Smbios,
     Cpuid,
     WindowsRegistry,
-    AmdAdlx,
     AmdAdl,
     NvidiaNvml,
     PawnIo,
@@ -198,7 +197,6 @@ impl fmt::Display for DataSource {
             Self::Smbios => "SMBIOS",
             Self::Cpuid => "CPUID",
             Self::WindowsRegistry => "Windows Registry",
-            Self::AmdAdlx => "AMD ADLX",
             Self::AmdAdl => "AMD ADL",
             Self::NvidiaNvml => "NVIDIA NVML",
             Self::PawnIo => "PawnIO",
@@ -297,6 +295,7 @@ impl fmt::Display for ReadingStatus {
 
 /// A single self-describing hardware sensor reading.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SensorReading {
     /// Stable sensor identifier.
@@ -317,6 +316,22 @@ pub struct SensorReading {
     pub timestamp: SystemTime,
     /// Detailed status of the reading attempt.
     pub status: ReadingStatus,
+}
+
+impl Default for SensorReading {
+    fn default() -> Self {
+        Self {
+            id: SensorId::new(""),
+            name: String::new(),
+            category: HardwareCategory::System,
+            value: None,
+            unit: SensorUnit::Unitless,
+            source: DataSource::Unknown,
+            availability: Availability::Unavailable,
+            timestamp: SystemTime::UNIX_EPOCH,
+            status: ReadingStatus::Unavailable,
+        }
+    }
 }
 
 impl SensorReading {

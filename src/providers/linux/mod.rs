@@ -18,13 +18,9 @@ use crate::providers::ProviderSet;
 /// Creates the Linux [`ProviderSet`] for [`crate::HardwareMonitor`].
 pub fn create_provider_set(config: &MonitorConfig) -> Result<ProviderSet, ChlError> {
     Ok(ProviderSet {
-        cpu: Box::new(cpu::LinuxCpuProvider::with_thermal_sampling(
-            config.thermal_sampling,
-        )),
+        cpu: Box::new(cpu::LinuxCpuProvider::new()),
         memory: Box::new(memory::LinuxMemoryProvider::new()),
-        gpu: Box::new(gpu::LinuxGpuProvider::with_thermal_sampling(
-            config.thermal_sampling,
-        )),
+        gpu: Box::new(gpu::LinuxGpuProvider::new()),
         storage: Box::new(storage::LinuxStorageProvider::new(
             config.enable_smart_probe,
         )),

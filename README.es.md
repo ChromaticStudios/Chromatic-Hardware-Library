@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.6.1-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-0.7.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.6.1` (rama `stable`, `default = []` user-mode puro) | **Rama Beta:** `beta` | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.7.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.7.0`, próximo: `v0.8.0` paridad Linux) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -19,8 +19,8 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
-| **Estable** | `stable` | `0.6.1` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = []`, cero drivers kernel ni PawnIO activo por defecto): parche de hardening y precisión consolidando `v0.6.1-beta.1`..`beta.3` (`ProgramFilesDir` desde Registro con `REG_EXPAND_SZ` y rechazo de `..`, manejo explícito de `PDH_NO_DATA`/`PDH_CSTATUS_NO_INSTANCE` + retry acotado `PDH_MORE_DATA`, `// SAFETY:` y test de re-escaneo ADL2, guarda suspend `CLOCK_BOOTTIME` en RAPL, baseline multi-socket atómico, techo `500 W`, `read_dir` en `hwmon` + etiquetas `Tdie`/`Package id`, filtro `scope = Device` en baterías Linux con ponderación y redondeo simétrico, uptime `Unavailable`, IDs virtuales GPU y 0 warnings en Linux). |
-| **Beta / Desarrollo** | `beta` | `0.6.1` | Rama de desarrollo sincronizada con `v0.6.1`; el próximo ciclo (`v0.7.0`) abrirá acá. |
+| **Estable** | `stable` | `0.7.0` | **User-mode puro en Windows 10/11 + Linux nativo** (`default = ["prometheus"]`, cero drivers kernel ni PawnIO activo por defecto): congelamiento de API y SemVer previo a `v1.0.0` — `#[non_exhaustive]` + `Default` en todos los structs públicos restantes, módulos de OS `pub(crate)`, `ProviderSet::new()`, eliminación de `MonitorState::Waiting` (reemplazado por `pub clear_caches()`), eliminación de `ThermalSamplingMode`/`Exact2` y `DataSource::AmdAdlx`, feature `prometheus` activa por defecto, `OnceLock` perezoso y `SharedMonitor::quick_summary()` no bloqueante, rechazo de `Inactive` en monitores con providers custom, y CI `--no-default-features`. |
+| **Beta / Desarrollo** | `beta` | `0.7.0` | Sincronizada con `v0.7.0`; rama de desarrollo para el próximo ciclo (`v0.8.0` paridad Linux). |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust
@@ -34,7 +34,8 @@ O directamente desde un repositorio o workspace local:
 ```toml
 [dependencies]
 chromatic-hardware = { path = "../Chromatic Hardware Monitor" }
-# features opcionales:
+# features opcionales (`prometheus` viene activa por defecto en `0.7.0`):
+# chromatic-hardware = { path = "../Chromatic Hardware Monitor", default-features = false }
 # chromatic-hardware = { path = "../Chromatic Hardware Monitor", features = ["serde", "experimental-pawnio"] }
 ```
 
@@ -55,10 +56,10 @@ let mut monitor = HardwareMonitor::with_config(config)?;
 ### Modos de ciclo de vida (`MonitorState`: optimización extrema opcional)
 
 Por defecto, si el desarrollador **no especifica nada** (`HardwareMonitor::new()`), CHL inicia en **`MonitorState::Active`**.  
-Para apps donde buscás optimización extrema de memoria cuando CHL todavía no se está usando, podés optar explícitamente por `Inactive` o `Waiting` (ver [docs/LIFECYCLE_AND_MODES.md](docs/LIFECYCLE_AND_MODES.md)):
+Para apps donde buscás optimización extrema de memoria cuando CHL todavía no se está usando, podés optar explícitamente por `Inactive` (ver [docs/LIFECYCLE_AND_MODES.md](docs/LIFECYCLE_AND_MODES.md)):
 
-- **`MonitorState::Inactive`** (`HardwareMonitor::new_inactive()`): casi **`0 B`** extra y `0` handles abiertos al crearlo. Si se envía una consulta directamente en `Inactive`, CHL despierta automáticamente a `Active`, pero esa primera llamada paga la inicialización en frío.
-- **`MonitorState::Waiting`** (`monitor.set_state(MonitorState::Waiting)`): mantiene los providers armados para responder sin arranque en frío y limpia las cachés internas de CHL sin tocar el Working Set global del proceso host (`EmptyWorkingSet` solo ocurre si llamás explícitamente a `trim_memory()`).
+- **`MonitorState::Inactive`** (`HardwareMonitor::new_inactive()`): casi **`0 B`** extra y `0` handles abiertos al crearlo. Si se envía una consulta directamente en `Inactive`, CHL despierta automáticamente a `Active`, pero esa primera llamada paga la inicialización en frío. *(En monitores creados con `with_providers()`, `set_state(MonitorState::Inactive)` devuelve `Err(ChlError::InvalidConfig(_))`; usá `clear_caches()`).*
+- **`monitor.clear_caches()`**: mantiene los providers armados para responder sin arranque en frío y limpia las cachés internas de CHL sin tocar el Working Set global del proceso host (`EmptyWorkingSet` solo ocurre si llamás explícitamente a `trim_memory()`).
 - **`MonitorState::Active`**: funcionamiento completo por defecto.
 
 ## Inicio Rápido (1 línea o Snapshot completo)
@@ -114,7 +115,7 @@ También podés consultar subsistemas por separado, métricas internas, percenti
 - `monitor.processes()`, `monitor.top_processes_by_memory(limit)`, `monitor.top_gpu_processes(limit)`
 - `RingBuffer<T>` & `MetricHistory` (`min`/`max`/`avg`/`p50`/`p95`/`p99`/`rate_of_change`/`samples`/`to_csv`)
 
-## Capacidades (`v0.6.1`, Windows 10/11 & Linux `/proc`/`/sys`)
+## Capacidades (`v0.7.0`, Windows 10/11 & Linux `/proc`/`/sys`)
 
 | Dominio | Métricas soportadas | Interfaces utilizadas |
 |---|---|---|

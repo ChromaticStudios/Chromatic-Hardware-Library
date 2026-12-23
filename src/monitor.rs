@@ -1,7 +1,7 @@
 //! Core monitoring engine and snapshot orchestration.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::{AlertThresholds, MonitorConfig, MonitorState};
@@ -58,7 +58,7 @@ impl HardwareMonitor {
     /// Creates a dormant [`HardwareMonitor`] in [`MonitorState::Inactive`] with near-`0 B` overhead.
     ///
     /// No OS handles, PDH queries, DXGI adapters, or vendor DLLs are opened until a query arrives
-    /// or [`HardwareMonitor::set_state`] moves it to [`MonitorState::Waiting`] / [`MonitorState::Active`].
+    /// or [`HardwareMonitor::set_state`] moves it to [`MonitorState::Active`].
     /// Calling a query directly from `Inactive` lazily wakes it up and pays cold-init latency on that call.
     pub fn new_inactive() -> Result<Self, ChlError> {
         Self::with_state(MonitorConfig::default(), MonitorState::Inactive)
@@ -81,15 +81,6 @@ impl HardwareMonitor {
         #[cfg(any(windows, target_os = "linux"))]
         match config.initial_state {
             MonitorState::Inactive => Ok(Self::new_dormant(config)),
-            MonitorState::Waiting => {
-                let providers = create_native_providers(&config)?;
-                Ok(Self::with_providers_internal(
-                    config,
-                    providers,
-                    true,
-                    MonitorState::Waiting,
-                ))
-            }
             MonitorState::Active => {
                 let providers = create_native_providers(&config)?;
                 Ok(Self::with_providers_internal(
@@ -131,11 +122,7 @@ impl HardwareMonitor {
     /// untrusted configurations.
     #[must_use]
     pub fn with_providers(config: MonitorConfig, providers: ProviderSet) -> Self {
-        let state = match config.initial_state {
-            MonitorState::Waiting => MonitorState::Waiting,
-            _ => MonitorState::Active,
-        };
-        Self::with_providers_internal(config, providers, false, state)
+        Self::with_providers_internal(config, providers, false, MonitorState::Active)
     }
 
     /// Validated variant of [`HardwareMonitor::with_providers`] that checks [`AlertThresholds::validate`].
@@ -173,40 +160,33 @@ impl HardwareMonitor {
         }
     }
 
-    /// Returns the current lifecycle operating state (`Inactive`, `Waiting`, or `Active`).
+    /// Returns the current lifecycle operating state (`Inactive` or `Active`).
     #[must_use]
     pub fn state(&self) -> MonitorState {
         self.state
     }
 
-    /// Transitions the monitor between [`MonitorState::Inactive`], [`MonitorState::Waiting`],
-    /// and [`MonitorState::Active`].
+    /// Transitions the monitor between [`MonitorState::Inactive`] and [`MonitorState::Active`].
     ///
     /// - Transitioning to [`MonitorState::Inactive`] clears internal caches and drops native
     ///   providers/OS handles without touching the host process working set (`EmptyWorkingSet`).
-    /// - Transitioning to [`MonitorState::Waiting`] ensures providers are armed for zero-delay
-    ///   instant reads while clearing cached snapshots. Call [`HardwareMonitor::trim_memory`]
-    ///   explicitly only if you intentionally want OS working-set trimming on the host process.
+    ///   Returns [`ChlError::InvalidConfig`] on monitors constructed via `with_providers()`,
+    ///   since custom providers cannot be reconstructed on wake; call [`Self::clear_caches`] instead.
     /// - Transitioning to [`MonitorState::Active`] ensures providers are initialized and ready.
     pub fn set_state(&mut self, state: MonitorState) -> Result<(), ChlError> {
         match state {
             MonitorState::Inactive => {
-                if self.native_providers {
-                    self.providers = None;
-                    for b in &mut self.breakers {
-                        b.reset();
-                    }
+                if !self.native_providers {
+                    return Err(ChlError::InvalidConfig(
+                        "cannot transition a custom-provider monitor to Inactive; call clear_caches() instead".to_owned(),
+                    ));
+                }
+                self.providers = None;
+                for b in &mut self.breakers {
+                    b.reset();
                 }
                 self.clear_caches();
                 self.state = MonitorState::Inactive;
-                Ok(())
-            }
-            MonitorState::Waiting => {
-                if self.providers.is_none() {
-                    self.providers = Some(create_native_providers(&self.config)?);
-                }
-                self.clear_caches();
-                self.state = MonitorState::Waiting;
                 Ok(())
             }
             MonitorState::Active => {
@@ -278,7 +258,10 @@ impl HardwareMonitor {
         self.metrics.reset();
     }
 
-    fn clear_caches(&mut self) {
+    /// Clears internal snapshot caches while keeping providers initialized and open circuit breakers intact.
+    ///
+    /// Does **not** touch the host process working set (`EmptyWorkingSet`).
+    pub fn clear_caches(&mut self) {
         self.last_poll = None;
         self.last_fresh_snapshot = None;
         self.cached_hit_snapshot = None;
@@ -298,7 +281,7 @@ impl HardwareMonitor {
     /// On Windows, `EmptyWorkingSet` trims working-set pages across the **entire host process**
     /// (not just CHL buffers), which can induce hard/soft page-fault micro-stutters on latency-sensitive
     /// render loops or games. Prefer calling this explicitly only in background tray apps when idle;
-    /// `MonitorState::Waiting` and `MonitorState::Inactive` do **not** call `EmptyWorkingSet`.
+    /// [`Self::clear_caches`] and [`MonitorState::Inactive`] do **not** call `EmptyWorkingSet`.
     pub fn trim_memory(&mut self) {
         self.clear_caches();
 
@@ -1003,7 +986,28 @@ impl HardwareMonitor {
 struct PublishedSnapshot {
     captured_at: Instant,
     latest: Arc<HardwareSnapshot>,
-    cached: Arc<HardwareSnapshot>,
+    cached: OnceLock<Arc<HardwareSnapshot>>,
+}
+
+impl PublishedSnapshot {
+    fn new(captured_at: Instant, latest: Arc<HardwareSnapshot>) -> Self {
+        Self {
+            captured_at,
+            latest,
+            cached: OnceLock::new(),
+        }
+    }
+
+    fn cached_arc(&self) -> Arc<HardwareSnapshot> {
+        if self.latest.freshness == DataFreshness::Cached {
+            return Arc::clone(&self.latest);
+        }
+        Arc::clone(self.cached.get_or_init(|| {
+            let mut c = (*self.latest).clone();
+            c.freshness = DataFreshness::Cached;
+            Arc::new(c)
+        }))
+    }
 }
 
 /// Thread-safe, single-flight wrapper around [`HardwareMonitor`].
@@ -1101,7 +1105,7 @@ impl SharedMonitor {
     ///
     /// Ideal for high-FPS overlays, UI render loops, or concurrent readers that must never stall
     /// behind an in-flight storage/GPU poll. Returns `None` before the first [`Self::read_all`] or
-    /// after caches are cleared via `trim_memory()` / `set_state(Waiting | Inactive)`.
+    /// after caches are cleared via `clear_caches()`, `trim_memory()`, or `set_state(Inactive)`.
     #[must_use]
     pub fn latest_snapshot(&self) -> Option<Arc<HardwareSnapshot>> {
         self.read_latest()
@@ -1121,12 +1125,12 @@ impl SharedMonitor {
             && pub_snap.captured_at.elapsed() < interval
         {
             self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::clone(&pub_snap.cached));
+            return Ok(pub_snap.cached_arc());
         }
 
         // Strict lock order: always acquire `inner` before `latest_snapshot` so concurrent
-        // `read_all()`, `set_state()`, and `trim_memory()` cannot resurrect stale snapshots
-        // or invert publication order.
+        // `read_all()`, `clear_caches()`, `set_state()`, and `trim_memory()` cannot resurrect
+        // stale snapshots or invert publication order.
         let mut inner = self.lock();
 
         // Double-checked locking: coalesce burst waiters onto the snapshot just published by
@@ -1137,7 +1141,7 @@ impl SharedMonitor {
             && pub_snap.captured_at.elapsed() < interval
         {
             self.fast_path_hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Arc::clone(&pub_snap.cached));
+            return Ok(pub_snap.cached_arc());
         }
 
         let misses_before = inner.metrics().read_all.cache_misses;
@@ -1150,20 +1154,9 @@ impl SharedMonitor {
         }
 
         let captured_at = Instant::now();
-        let cached = if active_interval.is_some() && snap.freshness != DataFreshness::Cached {
-            let mut c = (*snap).clone();
-            c.freshness = DataFreshness::Cached;
-            Arc::new(c)
-        } else {
-            Arc::clone(&snap)
-        };
         let old = {
             let mut guard = self.write_latest();
-            guard.replace(PublishedSnapshot {
-                captured_at,
-                latest: Arc::clone(&snap),
-                cached,
-            })
+            guard.replace(PublishedSnapshot::new(captured_at, Arc::clone(&snap)))
         };
         drop(inner);
         drop(old);
@@ -1236,7 +1229,17 @@ impl SharedMonitor {
     pub fn reset_metrics(&self) {
         let mut inner = self.lock();
         inner.reset_metrics();
-        self.fast_path_hits.store(0, Ordering::Release);
+        self.fast_path_hits.swap(0, Ordering::AcqRel);
+    }
+
+    /// Clears internal snapshot caches and published `latest_snapshot()` while keeping providers
+    /// initialized and open circuit breakers intact. Does **not** call `EmptyWorkingSet`.
+    pub fn clear_caches(&self) {
+        let mut inner = self.lock();
+        inner.clear_caches();
+        let old = self.write_latest().take();
+        drop(inner);
+        drop(old);
     }
 
     /// Clears internal snapshot caches and manually asks Windows to trim cold pages via
@@ -1246,7 +1249,7 @@ impl SharedMonitor {
     /// On Windows, `EmptyWorkingSet` trims working-set pages across the **entire host process**
     /// (not just CHL buffers), which can induce hard/soft page-fault micro-stutters on latency-sensitive
     /// render loops or games. Prefer calling this explicitly only in background tray apps when idle;
-    /// `MonitorState::Waiting` and `MonitorState::Inactive` do **not** call `EmptyWorkingSet`.
+    /// [`Self::clear_caches`] and [`MonitorState::Inactive`] do **not** call `EmptyWorkingSet`.
     pub fn trim_memory(&self) {
         let mut inner = self.lock();
         inner.trim_memory();
@@ -1255,19 +1258,17 @@ impl SharedMonitor {
         drop(old);
     }
 
-    /// Returns the current lifecycle operating mode (`Inactive`, `Waiting`, or `Active`).
+    /// Returns the current lifecycle operating mode (`Inactive` or `Active`).
     #[must_use]
     pub fn state(&self) -> MonitorState {
         self.lock().state()
     }
 
-    /// Transitions the monitor between [`MonitorState::Inactive`], [`MonitorState::Waiting`],
-    /// and [`MonitorState::Active`].
+    /// Transitions the monitor between [`MonitorState::Inactive`] and [`MonitorState::Active`].
     pub fn set_state(&self, state: MonitorState) -> Result<(), ChlError> {
         let mut inner = self.lock();
         let res = inner.set_state(state);
-        let old = if res.is_ok() && matches!(state, MonitorState::Inactive | MonitorState::Waiting)
-        {
+        let old = if res.is_ok() && matches!(state, MonitorState::Inactive) {
             self.write_latest().take()
         } else {
             None
@@ -1335,8 +1336,17 @@ impl SharedMonitor {
     }
 
     /// Polls **only** CPU, memory, and GPU and returns a minimal flat [`QuickSummary`] for overlays/HUDs.
+    ///
+    /// When `min_refresh_interval` is active and a fresh published snapshot exists, this serves the
+    /// summary non-blocking from `latest_snapshot` without acquiring the polling `Mutex`.
     #[must_use]
     pub fn quick_summary(&self) -> QuickSummary {
+        if let Some(interval) = self.min_refresh_interval.filter(|i| !i.is_zero())
+            && let Some(pub_snap) = self.read_latest().as_ref()
+            && pub_snap.captured_at.elapsed() < interval
+        {
+            return pub_snap.latest.quick_summary();
+        }
         self.lock().quick_summary()
     }
 }

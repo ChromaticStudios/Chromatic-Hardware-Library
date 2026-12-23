@@ -9,12 +9,10 @@ const MIB: f64 = 1024.0 * 1024.0;
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let use_exact2 = std::env::args().any(|a| a == "--exact2");
     let config = MonitorConfig::new()
         .with_include_processes(false)
         .with_smart_probe(true)
-        .with_thermal_probe(true)
-        .with_exact2_thermal(use_exact2);
+        .with_thermal_probe(true);
 
     let mut monitor = HardwareMonitor::with_config(config)?;
 

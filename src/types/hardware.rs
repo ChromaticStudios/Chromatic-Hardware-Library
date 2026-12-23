@@ -1,12 +1,13 @@
 //! Strongly typed hardware snapshots returned by [`crate::HardwareMonitor`].
 
+#[cfg(feature = "prometheus")]
 use std::fmt::Write as _;
 use std::time::SystemTime;
 
 use super::sensor::{DataFreshness, HardwareCategory, ReadingStatus, SensorReading};
 
 /// Type of processor cache reported by the operating system.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CacheType {
@@ -14,11 +15,13 @@ pub enum CacheType {
     Instruction,
     Data,
     Trace,
+    #[default]
     Unknown,
 }
 
 /// CPU cache level metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CacheInfo {
     /// Cache level (1, 2, 3, etc.).
@@ -33,6 +36,7 @@ pub struct CacheInfo {
 
 /// Static processor identification and topology metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CpuInfo {
     /// Processor brand string (e.g., `"12th Gen Intel(R) Core(TM) i5-12600KF"`).
@@ -121,7 +125,8 @@ pub struct MemorySnapshot {
 }
 
 /// Per-engine utilization breakdown for a GPU adapter (e.g., `3D`, `Copy`, `VideoDecode`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GpuEngineUtilization {
     /// Engine name parsed from the OS counter instance (e.g., `"3D"`, `"Copy"`, `"VideoDecode"`).
@@ -131,7 +136,8 @@ pub struct GpuEngineUtilization {
 }
 
 /// Telemetry for a single detected GPU adapter.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GpuAdapterInfo {
     /// Zero-based adapter index within the snapshot.
@@ -301,7 +307,8 @@ impl Default for DiskHealthInfo {
 }
 
 /// Physical storage device information.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PhysicalDiskInfo {
     /// Physical drive number (e.g., `0` for `\\.\PhysicalDrive0`).
@@ -337,7 +344,8 @@ pub struct PhysicalDiskInfo {
 }
 
 /// Logical mounted volume/partition information.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LogicalVolumeInfo {
     /// Mount point (e.g., `"C:\\"`).
@@ -373,6 +381,7 @@ pub struct StorageSnapshot {
 
 /// Operating system identification.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OsInfo {
     /// Normalized OS product name (e.g., `"Windows 11 Pro"`).
@@ -389,6 +398,7 @@ pub struct OsInfo {
 
 /// System hardware / firmware identity from SMBIOS.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HardwareIdentity {
     /// System manufacturer (SMBIOS Type 1), if exposed.
@@ -406,7 +416,8 @@ pub struct HardwareIdentity {
 }
 
 /// Summary of an active OS process.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProcessInfo {
     /// Process identifier (PID).
@@ -422,7 +433,8 @@ pub struct ProcessInfo {
 }
 
 /// Per-process dedicated GPU memory usage reported by WDDM PDH (`\GPU Process Memory(*)`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GpuProcessMemory {
     /// Process ID (`PID`).
@@ -435,6 +447,7 @@ pub struct GpuProcessMemory {
 
 /// System battery and AC power summary (`GetSystemPowerStatus`).
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BatteryInfo {
     /// `true` if the system has a battery installed (laptop/UPS).
@@ -471,7 +484,8 @@ pub struct SystemSnapshot {
 }
 
 /// Active network interface metadata, byte/packet counters, and live throughput.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NetworkInterfaceInfo {
     /// Persistent `NET_LUID` integer value.
@@ -550,6 +564,7 @@ pub enum AlertEvidence {
 
 /// Diagnostic hardware or system anomaly detected during polling (e.g., SMART failure, I/O fault, pool leak).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct HardwareAlert {
     /// Alert severity.
@@ -562,6 +577,18 @@ pub struct HardwareAlert {
     pub source_id: String,
     /// Human-readable diagnostic explanation.
     pub message: String,
+}
+
+impl Default for HardwareAlert {
+    fn default() -> Self {
+        Self {
+            severity: AlertSeverity::Info,
+            evidence: AlertEvidence::InsufficientEvidence,
+            category: HardwareCategory::System,
+            source_id: String::new(),
+            message: String::new(),
+        }
+    }
 }
 
 /// Thermal telemetry snapshot.
@@ -602,6 +629,24 @@ pub struct HardwareSnapshot {
     pub sensors: Vec<SensorReading>,
 }
 
+impl Default for HardwareSnapshot {
+    fn default() -> Self {
+        Self {
+            timestamp: SystemTime::UNIX_EPOCH,
+            freshness: DataFreshness::Stale,
+            cpu: CpuSnapshot::default(),
+            memory: MemorySnapshot::default(),
+            gpu: GpuSnapshot::default(),
+            storage: StorageSnapshot::default(),
+            network: NetworkSnapshot::default(),
+            system: SystemSnapshot::default(),
+            thermal: ThermalSnapshot::default(),
+            alerts: Vec::new(),
+            sensors: Vec::new(),
+        }
+    }
+}
+
 /// Minimal flat summary tailored for lightweight overlays, status bars, and HUDs.
 ///
 /// # Example
@@ -610,7 +655,7 @@ pub struct HardwareSnapshot {
 ///
 /// let mut monitor = HardwareMonitor::new()?;
 /// let summary = monitor.quick_summary();
-/// print!("{}", summary.to_prometheus());
+/// println!("GPU W: {:?}", summary.gpu_power_watts);
 /// # Ok::<(), ChlError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -632,6 +677,7 @@ impl QuickSummary {
     /// Formats available summary metrics in Prometheus text exposition format (`0.0.4`).
     ///
     /// Unavailable (`None`) metrics are omitted cleanly instead of emitting fabricated zeros.
+    #[cfg(feature = "prometheus")]
     #[must_use]
     pub fn to_prometheus(&self) -> String {
         let mut out = String::with_capacity(512);
@@ -881,9 +927,26 @@ impl HardwareSnapshot {
             .map(|b| (b as f64 * 8.0) / 1_000_000.0)
     }
 
+    /// Builds a flat [`QuickSummary`] from this snapshot with zero additional OS queries.
+    #[must_use]
+    pub fn quick_summary(&self) -> QuickSummary {
+        QuickSummary {
+            cpu_usage_percent: self.cpu_usage_percent(),
+            cpu_temp_celsius: self.cpu_temp_celsius(),
+            cpu_power_watts: self.cpu_power_watts(),
+            memory_usage_percent: self.memory_usage_percent(),
+            memory_used_gib: self.memory_used_gib(),
+            gpu_usage_percent: self.gpu_usage_percent(),
+            gpu_temp_celsius: self.gpu_temp_celsius(),
+            gpu_power_watts: self.gpu_power_watts(),
+            measured_power_watts: self.measured_power_watts(),
+        }
+    }
+
     /// Formats snapshot health, provider status, and available telemetry in Prometheus exposition format.
     ///
     /// Unavailable metrics are omitted instead of emitting fabricated zero values.
+    #[cfg(feature = "prometheus")]
     #[must_use]
     pub fn to_prometheus(&self) -> String {
         let mut out = String::with_capacity(1024);
@@ -1007,6 +1070,7 @@ impl HardwareSnapshot {
     }
 }
 
+#[cfg(feature = "prometheus")]
 fn push_prom_opt(out: &mut String, metric: &str, help: &str, val: Option<f64>) {
     if let Some(v) = val
         && v.is_finite()

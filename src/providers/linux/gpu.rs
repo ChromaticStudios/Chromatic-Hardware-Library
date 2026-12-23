@@ -2,9 +2,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
-use crate::config::{ThermalSamplingMode, average_exact2};
 use crate::error::ChlError;
 use crate::providers::GpuProvider;
 use crate::providers::linux::parsers::parse_hwmon_millidegrees;
@@ -16,21 +14,13 @@ use crate::types::{
 };
 
 /// Native Linux GPU telemetry provider via DRM sysfs (`/sys/class/drm/card*`).
-pub struct LinuxGpuProvider {
-    thermal_sampling: ThermalSamplingMode,
-}
+pub struct LinuxGpuProvider;
 
 impl LinuxGpuProvider {
-    /// Initializes the Linux GPU provider with default [`ThermalSamplingMode::Standard`].
+    /// Initializes the Linux GPU provider.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_thermal_sampling(ThermalSamplingMode::Standard)
-    }
-
-    /// Initializes the Linux GPU provider with explicit [`ThermalSamplingMode`].
-    #[must_use]
-    pub fn with_thermal_sampling(thermal_sampling: ThermalSamplingMode) -> Self {
-        Self { thermal_sampling }
+        Self
     }
 }
 
@@ -89,12 +79,7 @@ impl GpuProvider for LinuxGpuProvider {
             let vram_used = read_trimmed(&dev_dir.join("mem_info_vram_used"))
                 .and_then(|s| s.parse::<u64>().ok());
 
-            let (mut temp_c, fan_rpm, power_w) = read_gpu_hwmon(&dev_dir.join("hwmon"));
-            if self.thermal_sampling == ThermalSamplingMode::Exact2 && temp_c.is_some() {
-                std::thread::sleep(Duration::from_millis(1));
-                let (t2, _, _) = read_gpu_hwmon(&dev_dir.join("hwmon"));
-                temp_c = average_exact2(temp_c, t2);
-            }
+            let (temp_c, fan_rpm, power_w) = read_gpu_hwmon(&dev_dir.join("hwmon"));
 
             sensors.push(gpu_sensors::bytes_reading(
                 gpu_sensors::vram_total_id(idx),

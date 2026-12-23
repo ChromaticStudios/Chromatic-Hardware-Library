@@ -10,7 +10,6 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
-use crate::config::{ThermalSamplingMode, average_exact2};
 use crate::error::ChlError;
 use crate::providers::GpuProvider;
 use crate::providers::windows::pdh::{PdhCounter, PdhQuery};
@@ -54,7 +53,6 @@ pub struct WindowsGpuProvider {
     engine_rate_ready: bool,
     amd_backend: Option<Box<dyn VendorGpuBackend>>,
     nvidia_backend: Option<Box<dyn VendorGpuBackend>>,
-    thermal_sampling: ThermalSamplingMode,
     proc_pdh: Option<PdhQuery>,
     proc_vram_counter: Option<PdhCounter>,
 }
@@ -69,7 +67,6 @@ impl WindowsGpuProvider {
         include_software_gpus: bool,
         enable_vendor_telemetry: bool,
         gpu_engine_refresh_interval: Option<Duration>,
-        thermal_sampling: ThermalSamplingMode,
         enable_gpu_engine_pdh: bool,
     ) -> Result<Self, ChlError> {
         let adapters = enumerate_dxgi_adapters(include_software_gpus)?;
@@ -131,7 +128,6 @@ impl WindowsGpuProvider {
             engine_rate_ready: false,
             amd_backend,
             nvidia_backend,
-            thermal_sampling,
             proc_pdh: None,
             proc_vram_counter: None,
         })
@@ -232,34 +228,6 @@ impl GpuProvider for WindowsGpuProvider {
                     vendor_entries.extend(list);
                 }
                 Err(st) => nvidia_backend_status = st,
-            }
-        }
-
-        if self.thermal_sampling == ThermalSamplingMode::Exact2
-            && vendor_entries
-                .iter()
-                .any(|v| v.temperature_celsius.is_some())
-        {
-            std::thread::sleep(Duration::from_millis(1));
-            let mut second_entries = Vec::new();
-            if let Some(amd) = self.amd_backend.as_mut()
-                && let Ok(list) = amd.read_adapters()
-            {
-                second_entries.extend(list);
-            }
-            if let Some(nv) = self.nvidia_backend.as_mut()
-                && let Ok(list) = nv.read_adapters()
-            {
-                second_entries.extend(list);
-            }
-            for entry in &mut vendor_entries {
-                if let Some(second) = second_entries.iter().find(|s| {
-                    s.vendor_id == entry.vendor_id
-                        && (s.device_id == entry.device_id || s.name == entry.name)
-                }) {
-                    entry.temperature_celsius =
-                        average_exact2(entry.temperature_celsius, second.temperature_celsius);
-                }
             }
         }
 
