@@ -484,3 +484,85 @@ fn v100_rc2_smbios_edge_cases_extended_size_and_empty_psu_stub() {
     );
     assert!(parsed.power_supplies.is_empty());
 }
+
+#[test]
+fn v101_beta1_easy_category_functions_and_display_formatting() {
+    let cpu = crate::cpu().expect("cpu()");
+    let mem = crate::memory().expect("memory()");
+    let gpu = crate::gpu().expect("gpu()");
+    let storage = crate::storage().expect("storage()");
+    let net = crate::network().expect("network()");
+    let sys = crate::system().expect("system()");
+    let therm = crate::thermal().expect("thermal()");
+
+    // Display formatting must never panic on live or default/empty snapshots.
+    assert!(!format!("{cpu}").is_empty());
+    assert!(!format!("{mem}").is_empty());
+    assert!(!format!("{gpu}").is_empty());
+    assert!(!format!("{storage}").is_empty());
+    assert!(!format!("{net}").is_empty());
+    assert!(!format!("{sys}").is_empty());
+    assert!(!format!("{therm}").is_empty());
+    assert!(!format!("{}", crate::types::CpuSnapshot::default()).is_empty());
+    assert!(!format!("{}", crate::types::GpuSnapshot::default()).is_empty());
+    assert!(!format!("{}", crate::types::ThermalSnapshot::default()).is_empty());
+    assert!(!format!("{}", crate::types::QuickSummary::default()).is_empty());
+    assert!(!format!("{}", HardwareSnapshot::default()).is_empty());
+
+    // Populated snapshot Display checks.
+    let populated = HardwareSnapshot {
+        cpu: CpuSnapshot {
+            info: crate::types::CpuInfo {
+                name: "Ryzen 9 9950X".to_owned(),
+                vendor: "AuthenticAMD".to_owned(),
+                physical_cores: 16,
+                logical_processors: 32,
+                packages: 1,
+                topology_available: true,
+                ..crate::types::CpuInfo::default()
+            },
+            total_utilization_percent: Some(42.5),
+            package_temperature_celsius: Some(67.2),
+            package_power_watts: Some(128.4),
+            ..CpuSnapshot::default()
+        },
+        memory: MemorySnapshot {
+            total_physical_bytes: 32 * 1_073_741_824,
+            used_physical_bytes: 16 * 1_073_741_824,
+            available_physical_bytes: 16 * 1_073_741_824,
+            utilization_percent: 50.0,
+            ..MemorySnapshot::default()
+        },
+        system: SystemSnapshot {
+            hardware: crate::types::HardwareIdentity {
+                memory_modules: vec![crate::types::MemoryModuleInfo {
+                    locator: Some("DIMM_A1".to_owned()),
+                    size_bytes: Some(16 * 1_073_741_824),
+                    memory_type: crate::types::MemoryType::Ddr5,
+                    speed_mts: Some(6000),
+                    manufacturer: Some("Corsair".to_owned()),
+                    part_number: None,
+                }],
+                power_supplies: vec![crate::types::PowerSupplyInfo {
+                    name: Some("RM850x".to_owned()),
+                    manufacturer: Some("Corsair".to_owned()),
+                    model_part_number: None,
+                    max_power_watts: Some(850),
+                }],
+                ..crate::types::HardwareIdentity::default()
+            },
+            ..SystemSnapshot::default()
+        },
+        ..HardwareSnapshot::default()
+    };
+
+    let full = format!("{populated}");
+    assert!(full.contains("Ryzen 9 9950X"));
+    assert!(full.contains("67.2 °C"));
+    assert!(full.contains("128.40 W"));
+    assert!(full.contains("16.00 / 32.00 GiB"));
+    assert!(full.contains("DIMM_A1"));
+    assert!(full.contains("DDR5"));
+    assert!(full.contains("RM850x"));
+    assert!(full.contains("850 W"));
+}

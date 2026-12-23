@@ -19,6 +19,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ### Benchmarks, Stress & Comparisons
 | Document | Scope |
 |---|---|
+| [LAUNCH_AND_MARKETING.md](LAUNCH_AND_MARKETING.md) | Launch & marketing kit: positioning, channels, post templates, and demo checklist |
 | [BENCHMARK_AND_COMPARISON.md](BENCHMARK_AND_COMPARISON.md) | Measured release benchmarks: CHL vs CHL-BETA (`experimental-pawnio`) vs LibreHardwareMonitor |
 | [BENCHMARK_BETA6_VS_BETA1.md](BENCHMARK_BETA6_VS_BETA1.md) | Head-to-head release benchmark: `v0.4.0-beta.6` vs `v0.4.0-beta.1` (`2.25x` faster `read_all()` p50) |
 
@@ -35,9 +36,9 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 
 ## Branches & Versions
 
-- **`stable` (`v0.8.0`)**: Pure user-mode Windows 10/11 & native Linux parity (`default = ["prometheus"]`, zero drivers or PawnIO active by default) — `libnvidia-ml.so.1` NVML (RAII `DlHandle` & BDF `func`), full `amdgpu` hwmon + deduplicated `/proc/<pid>/fdinfo`, Snap `/dev/loop` filtering, USB-C PD `ac_online` OR, disk latency/bus types, virtual NIC classification, multicore CPU caches/efficiency classes, `file-nr`/`loadavg`, cached thermal topology, and Linux `clear_caches()`.
-- **`beta` (`v0.9.0-beta.1`)**: Pre-1.0 hardening — `Option<u64>` for `dedicated_vram_total_bytes` & `uptime_seconds`, full `// SAFETY:` + turbofish on Windows NVML/CPU, ADL2 test lock cleanup, CI MSRV `1.88` + `cargo-semver-checks`, and expanded Linux integration tests (6 tests).
-- **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
+- **`stable` (`v1.0.1`)**: Pure-Rust, zero-driver hardware monitoring for Windows 10/11 & Linux (`default = ["prometheus"]`): 1-line API (`quick()`, `snapshot()`, `watch()`, `cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, `thermal()`), human-readable `Display` on all snapshots, `SharedMonitor` & hardened `MonitorLoop`, strong `#[non_exhaustive]` enums & `AdapterId`, typed SMBIOS Type 17/27/39, Linux `hwmon` temps/fans/voltages/power, cgroups v1/v2 ancestor walk, multi-socket RAPL, and unified Win/Linux NVML throttle decode.
+- **`beta` (`v1.0.1`)**: Aligned with `stable` at `v1.0.1`.
+- **`CHL-PIO` (`v1.0.1`)**: Dedicated experimental branch for opt-in `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`), synced with `v1.0.1`.
 
 ---
 
