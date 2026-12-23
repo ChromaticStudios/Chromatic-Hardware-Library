@@ -10,6 +10,9 @@
 //! ```
 //!
 //! Transient initialization errors are **not** cached: a subsequent call retries initialization.
+//!
+//! For larger services that need isolated circuit breakers, separate refresh intervals, or custom
+//! [`crate::MonitorConfig`], construct a [`SharedMonitor::with_config`] instance explicitly.
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
