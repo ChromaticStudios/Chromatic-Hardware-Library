@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.8.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.9.0-beta.5` hardening + cgroups/NVML) | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v0.8.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (`v0.9.0-beta.6` estabilización sin breaking changes) | **Rama PawnIO:** `CHL-PIO`  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -20,7 +20,7 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
 | **Estable** | `stable` | `0.8.0` | **User-mode puro en Windows 10/11 + paridad Linux nativa** (`default = ["prometheus"]`, cero drivers kernel ni PawnIO activo por defecto): NVML `libnvidia-ml.so.1` (`DlHandle` RAII y BDF `func`), `amdgpu` hwmon completo + `/proc/<pid>/fdinfo` deduplicado, filtro `/dev/loop` de Snap, OR lógico USB-C PD `ac_online`, latencia/bus de discos, clasificación de NICs virtuales, caches multicore/efficiency classes CPU, `file-nr`/`loadavg`, caché térmica y `clear_caches()` en Linux. |
-| **Beta / Desarrollo** | `beta` | `0.9.0-beta.5` | Hardening de `MonitorLoop` (`Result`, callbacks `catch_unwind` sin deadlock reentrante, `on_error`/`poll_error_count`), limpieza de cachés publicadas ante poison en `SharedMonitor`, `thermal.{fans,voltages}` en `sensor()`/`has_sensor_errors()`, decodificador NVML unificado (`HardwareSlowdown`), límites cgroups v1/v2 reales vía `/proc/self/cgroup`, batería Linux en una sola pasada (µWh/µAh separados) y caché de `thermal_throttle`. |
+| **Beta / Desarrollo** | `beta` | `0.9.0-beta.6` | Estabilización sin breaking changes: `MonitorLoop::stop()` destraba `recv()` y conserva el handle en auto-stop desde callback, recorrido de ancestros cgroup v2 + fixes v1 `cpu` / `memory_current_bytes`, dedup por socket antes del syscall en `package_throttle_count` y docs del contrato de callbacks. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Instalación e Integración en una App Rust

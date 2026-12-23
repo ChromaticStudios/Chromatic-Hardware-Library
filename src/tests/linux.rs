@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::providers::linux::parsers::{
     parse_cgroup_v1_cpu_quota, parse_cgroup_v2_limits, parse_proc_cpuinfo, parse_proc_self_cgroup,
 };
-use crate::providers::linux::system::read_linux_battery_in;
+use crate::providers::linux::system::{read_linux_battery_in, read_linux_container_limits_in};
 use crate::providers::linux::thermal::read_hwmon_fans_and_voltages_in;
 use crate::types::SensorUnit;
 
@@ -147,4 +147,45 @@ fn v090_beta5_linux_dual_battery_separates_energy_and_charge_units_and_zero_cycl
     let health = info.health_percent.expect("health percent");
     // Equal-unit separation averages 80% and 60% -> 70.0% (summing raw µWh+µAh would be ~78.2%).
     assert!((health - 70.0).abs() < 1e-6, "got {health}");
+}
+
+#[test]
+fn v090_beta6_cgroup_v2_ancestor_walk_and_v1_cpu_preserves_mem_current() {
+    // Separate `cpu` and `cpuacct` hierarchies: `cpuacct` after `cpu` must NOT overwrite `v1_cpu`.
+    let (_, _, v1_cpu) = parse_proc_self_cgroup("6:cpu:/real/cpu\n5:cpuacct:/wrong/acct\n");
+    assert_eq!(v1_cpu.as_deref(), Some("real/cpu"));
+
+    // cgroup v2 nested slice: leaf has memory.max = max, parent holds the real limit.
+    let v2_root = make_temp_dir("chl_cg_v2");
+    let leaf = v2_root.join("parent/leaf");
+    fs::create_dir_all(&leaf).expect("create v2 leaf");
+    fs::write(v2_root.join("parent/memory.max"), "2147483648\n").expect("write parent mem.max");
+    fs::write(leaf.join("memory.max"), "max\n").expect("write leaf mem.max");
+    fs::write(leaf.join("memory.current"), "1048576\n").expect("write leaf mem.current");
+    let v2_limits = read_linux_container_limits_in(&v2_root, Some("0::/parent/leaf\n"))
+        .expect("v2 ancestor limit");
+    let _ = fs::remove_dir_all(&v2_root);
+    assert_eq!(v2_limits.memory_limit_bytes, Some(2_147_483_648));
+    assert_eq!(v2_limits.memory_current_bytes, Some(1_048_576));
+
+    // cgroup v1: CPU quota set, RAM unlimited -> must preserve memory_current_bytes.
+    let v1_root = make_temp_dir("chl_cg_v1");
+    let mem_dir = v1_root.join("memory/pod");
+    let cpu_dir = v1_root.join("cpu/pod");
+    fs::create_dir_all(&mem_dir).expect("create v1 mem");
+    fs::create_dir_all(&cpu_dir).expect("create v1 cpu");
+    fs::write(
+        mem_dir.join("memory.limit_in_bytes"),
+        "9223372036854771712\n",
+    )
+    .expect("write v1 mem limit");
+    fs::write(mem_dir.join("memory.usage_in_bytes"), "5242880\n").expect("write v1 mem usage");
+    fs::write(cpu_dir.join("cpu.cfs_quota_us"), "200000\n").expect("write v1 quota");
+    fs::write(cpu_dir.join("cpu.cfs_period_us"), "100000\n").expect("write v1 period");
+    let v1_limits = read_linux_container_limits_in(&v1_root, Some("7:memory:/pod\n6:cpu:/pod\n"))
+        .expect("v1 cpu quota limit");
+    let _ = fs::remove_dir_all(&v1_root);
+    assert_eq!(v1_limits.memory_limit_bytes, None);
+    assert_eq!(v1_limits.memory_current_bytes, Some(5_242_880));
+    assert_eq!(v1_limits.cpu_quota_cores, Some(2.0));
 }

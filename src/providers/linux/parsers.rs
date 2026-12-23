@@ -590,7 +590,7 @@ pub(crate) fn parse_proc_self_cgroup(
             for ctrl in controllers.split(',') {
                 if ctrl == "memory" {
                     v1_mem = Some(rel.clone());
-                } else if ctrl == "cpu" || ctrl == "cpuacct" {
+                } else if ctrl == "cpu" {
                     v1_cpu = Some(rel.clone());
                 }
             }

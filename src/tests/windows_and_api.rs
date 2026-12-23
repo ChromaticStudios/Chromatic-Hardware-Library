@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use crate::config::{AlertThresholds, MonitorConfig};
@@ -288,4 +289,41 @@ fn v090_beta5_thermal_fans_and_voltages_in_sensor_lookup_and_error_scan() {
     assert!(healthy.sensor(fan_id.as_ref()).is_some());
     assert!(healthy.sensor(volt_id.as_ref()).is_some());
     assert!(!healthy.has_sensor_errors());
+}
+
+#[test]
+fn v090_beta6_monitor_loop_stop_unblocks_subscription_recv() {
+    let set = ProviderSet::builder()
+        .cpu(LoopCpu)
+        .memory(LoopMem)
+        .gpu(LoopGpu {
+            thermal_throttle: false,
+        })
+        .storage(LoopStorage)
+        .network(LoopNet)
+        .system(LoopSys)
+        .thermal(LoopThermal)
+        .build()
+        .expect("valid provider set");
+
+    let shared = Arc::new(
+        SharedMonitor::with_providers(MonitorConfig::default(), set).expect("valid monitor"),
+    );
+    let monitor_loop = shared
+        .spawn_loop(Duration::from_millis(50))
+        .expect("spawn monitor loop");
+    let sub = monitor_loop.subscribe(4);
+
+    // Keep `monitor_loop` alive in scope after `stop()` to prove `subscribers` was cleared.
+    monitor_loop.stop();
+    loop {
+        match sub.recv_timeout(Duration::from_millis(500)) {
+            Ok(_) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("subscription recv blocked after MonitorLoop::stop()");
+            }
+        }
+    }
+    drop(monitor_loop);
 }

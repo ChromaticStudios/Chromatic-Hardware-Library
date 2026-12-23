@@ -171,7 +171,8 @@ impl MonitorLoop {
     /// Registers a callback invoked for each [`HardwareAlert`] emitted on a polling cycle.
     ///
     /// Callbacks run outside internal locks (safe for reentrant registration or [`Self::stop`]).
-    /// Panics inside user callbacks are caught and isolated so subsequent alerts keep firing.
+    /// Callbacks should not panic; panics are caught with `catch_unwind` as a safety net so
+    /// subsequent alerts keep firing, but aborts or UB in user code cannot be contained.
     pub fn on_alert(&self, callback: impl Fn(&HardwareAlert) + Send + Sync + 'static) {
         self.shared
             .alert_callbacks
@@ -182,7 +183,8 @@ impl MonitorLoop {
 
     /// Registers a callback invoked whenever `monitor.read_all()` returns an error.
     ///
-    /// Callbacks run outside internal locks, and panics inside them are caught and isolated.
+    /// Callbacks run outside internal locks. Callbacks should not panic; panics are caught with
+    /// `catch_unwind` as a safety net.
     pub fn on_error(&self, callback: impl Fn(&ChlError) + Send + Sync + 'static) {
         self.shared
             .error_callbacks
@@ -197,8 +199,12 @@ impl MonitorLoop {
         self.shared.poll_errors.load(Ordering::Relaxed)
     }
 
-    /// Signals the background thread to stop immediately and joins it (skipping self-join if
-    /// invoked from inside a callback running on the worker thread).
+    /// Signals the background thread to stop immediately, clears all subscriber channels (so
+    /// [`MonitorSubscription::recv`] unblocks with `Disconnected`), and joins the worker thread.
+    ///
+    /// When invoked from inside a callback running on the worker thread, this signals termination
+    /// and clears subscribers without self-joining; a subsequent `stop()` or [`Drop`] from another
+    /// thread will still join the worker handle.
     pub fn stop(&self) {
         let (lock, cvar) = &self.shared.stop_state;
         {
@@ -206,11 +212,25 @@ impl MonitorLoop {
             *stopped = true;
             cvar.notify_all();
         }
-        if let Some(handle) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take()
-            && handle.thread().id() != thread::current().id()
-        {
+        let handle_to_join = {
+            let mut slot = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|h| h.thread().id() != thread::current().id())
+            {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(handle) = handle_to_join {
             let _ = handle.join();
         }
+        self.shared
+            .subscribers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 }
 

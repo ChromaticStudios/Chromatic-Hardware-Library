@@ -2,6 +2,22 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.9.0-beta.6] — Stabilization Patch: `MonitorLoop::stop()`, Cgroups Edge Cases & Docs (`beta` branch)
+
+Stabilization release with **zero breaking changes**, closing the remaining bug and edge cases from the `v0.9.0-beta.5` external audits. (`stable` remains at `v0.8.0`.)
+
+### Fixed & Improved
+- **`MonitorLoop::stop()` (`monitor/loop_runner.rs`)**:
+  - Clears `subscribers` after joining the worker so `MonitorSubscription::recv()` unblocks with `Disconnected` even while `MonitorLoop` stays in scope.
+  - Takes the `JoinHandle` only when called from outside the worker thread, so a subsequent `stop()`/`Drop` on another thread still joins the worker cleanly.
+  - Clarified callback contract docs on `on_alert`, `on_error`, and `stop`.
+- **Linux cgroups (`linux/parsers.rs`, `linux/system.rs`)**:
+  - `parse_proc_self_cgroup` matches `ctrl == "cpu"` only (a separate `cpuacct` hierarchy no longer overwrites `v1_cpu`).
+  - `read_linux_container_limits_in` walks cgroup v2 ancestor directories up to `/sys/fs/cgroup` (bounded to 32 levels) when the leaf reports `"max"` (systemd slices / Kubernetes pods).
+  - Cgroup v1 fallback preserves `memory_current_bytes` when a CPU quota is set without a finite memory limit.
+- **Linux `thermal_throttle` (`linux/cpu.rs`)**: Checks `pkg_seen.contains(&pkg_id)` before opening `package_throttle_count`, saving `N - sockets` syscalls per poll on multi-thread CPUs.
+- **Docs (`types/hardware/enums.rs`)**: Clarified `ThrottleReason::PowerCap` doc comment to distinguish it from `ThrottleReason::HardwareSlowdown`.
+
 ## [0.9.0-beta.5] — `MonitorLoop` Hardening, Thermal Contract, Cgroups & NVML Unification (`beta` branch)
 
 Fixes every blocking issue and Linux efficiency item surfaced by the `v0.9.0-beta.4` external audits, with zero new dependencies. (`stable` remains at `v0.8.0`.)

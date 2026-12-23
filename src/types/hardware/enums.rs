@@ -237,7 +237,7 @@ pub enum ThrottleReason {
     Thermal,
     /// Generic hardware slowdown (`nvmlClocksThrottleReasonHwSlowdown`, may accompany thermal or power brake).
     HardwareSlowdown,
-    /// Hardware power cap or slowdown.
+    /// Dedicated hardware power-cap flag (distinct from generic [`Self::HardwareSlowdown`]).
     PowerCap,
     /// Current / power brake limit.
     CurrentLimit,

@@ -381,23 +381,47 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
     info
 }
 
-fn read_linux_container_limits() -> Option<crate::types::ContainerLimits> {
-    let (v2_rel, v1_mem_rel, v1_cpu_rel) = read_trimmed(Path::new("/proc/self/cgroup"))
-        .map(|s| parse_proc_self_cgroup(&s))
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn read_v2_effective_limit(leaf_dir: &Path, root: &Path, file: &str) -> Option<String> {
+    let mut cur = leaf_dir;
+    for _ in 0..32 {
+        if !cur.starts_with(root) {
+            break;
+        }
+        if let Some(val) = read_trimmed(&cur.join(file))
+            && !val.is_empty()
+            && val != "max"
+            && !val.starts_with("max ")
+        {
+            return Some(val);
+        }
+        if cur == root {
+            break;
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) fn read_linux_container_limits_in(
+    v2_root: &Path,
+    proc_cgroup: Option<&str>,
+) -> Option<crate::types::ContainerLimits> {
+    let (v2_rel, v1_mem_rel, v1_cpu_rel) = proc_cgroup
+        .map(parse_proc_self_cgroup)
         .unwrap_or((None, None, None));
 
-    // Prefer cgroup v2 using the process's actual cgroup path from `/proc/self/cgroup`.
-    let v2_root = Path::new("/sys/fs/cgroup");
+    // Prefer cgroup v2 using the process's actual cgroup path from `/proc/self/cgroup`,
+    // walking ancestor slices up to `v2_root` when the leaf reports `"max"`.
     let v2_dir = match v2_rel.as_deref() {
         Some(rel) if !rel.is_empty() => v2_root.join(rel),
         _ => v2_root.to_path_buf(),
     };
-    let mem_max = read_trimmed(&v2_dir.join("memory.max"))
-        .or_else(|| read_trimmed(&v2_root.join("memory.max")));
+    let mem_max = read_v2_effective_limit(&v2_dir, v2_root, "memory.max");
     let mem_cur = read_trimmed(&v2_dir.join("memory.current"))
         .or_else(|| read_trimmed(&v2_root.join("memory.current")));
-    let cpu_max =
-        read_trimmed(&v2_dir.join("cpu.max")).or_else(|| read_trimmed(&v2_root.join("cpu.max")));
+    let cpu_max = read_v2_effective_limit(&v2_dir, v2_root, "cpu.max");
     if let Some(limits) =
         parse_cgroup_v2_limits(mem_max.as_deref(), mem_cur.as_deref(), cpu_max.as_deref())
     {
@@ -432,8 +456,17 @@ fn read_linux_container_limits() -> Option<crate::types::ContainerLimits> {
 
     let mut limits = parse_cgroup_v2_limits(v1_max.as_deref(), v1_cur.as_deref(), None);
     if let Some(q) = cpu_quota_cores {
-        let entry = limits.get_or_insert_with(crate::types::ContainerLimits::default);
+        let entry = limits.get_or_insert_with(|| crate::types::ContainerLimits {
+            memory_limit_bytes: None,
+            memory_current_bytes: v1_cur.as_deref().and_then(|s| s.trim().parse::<u64>().ok()),
+            cpu_quota_cores: None,
+        });
         entry.cpu_quota_cores = Some(q);
     }
     limits
+}
+
+fn read_linux_container_limits() -> Option<crate::types::ContainerLimits> {
+    let proc_cgroup = read_trimmed(Path::new("/proc/self/cgroup"));
+    read_linux_container_limits_in(Path::new("/sys/fs/cgroup"), proc_cgroup.as_deref())
 }

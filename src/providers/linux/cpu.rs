@@ -345,14 +345,17 @@ fn read_linux_thermal_throttle_count(
 
     for idx in 0..core_count {
         let base = format!("/sys/devices/system/cpu/cpu{idx}");
-        let pkg_path = format!("{base}/thermal_throttle/package_throttle_count");
-        if let Some(cnt) = read_trimmed(Path::new(&pkg_path)).and_then(|s| s.parse::<u64>().ok()) {
-            let pkg_id = core_package_ids
-                .get(idx)
-                .copied()
-                .flatten()
-                .unwrap_or(idx as u32);
-            if pkg_seen.insert(pkg_id) {
+        let pkg_id = core_package_ids
+            .get(idx)
+            .copied()
+            .flatten()
+            .unwrap_or(idx as u32);
+        if !pkg_seen.contains(&pkg_id) {
+            let pkg_path = format!("{base}/thermal_throttle/package_throttle_count");
+            if let Some(cnt) =
+                read_trimmed(Path::new(&pkg_path)).and_then(|s| s.parse::<u64>().ok())
+            {
+                pkg_seen.insert(pkg_id);
                 pkg_sum = pkg_sum.saturating_add(cnt);
                 any_pkg = true;
             }
