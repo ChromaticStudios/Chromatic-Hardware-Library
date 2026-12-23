@@ -1,41 +1,60 @@
 //! Core sensor types and reading metadata.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::time::SystemTime;
 
 /// Stable dot-separated identifier for a sensor (e.g., `cpu.utilization.total`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct SensorId(pub String);
+pub struct SensorId(Cow<'static, str>);
 
 impl SensorId {
-    /// Creates a new [`SensorId`].
+    /// Creates a new [`SensorId`] without allocating when given a `'static` string slice.
     #[must_use]
-    pub fn new(id: impl Into<String>) -> Self {
+    pub fn new(id: impl Into<Cow<'static, str>>) -> Self {
         Self(id.into())
     }
 
     /// Returns the identifier as a string slice.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_ref()
+    }
+}
+
+impl AsRef<str> for SensorId {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::borrow::Borrow<str> for SensorId {
+    fn borrow(&self) -> &str {
+        self.as_str()
     }
 }
 
 impl fmt::Display for SensorId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 
-impl From<&str> for SensorId {
-    fn from(value: &str) -> Self {
-        Self(value.to_owned())
+impl From<&'static str> for SensorId {
+    fn from(value: &'static str) -> Self {
+        Self(Cow::Borrowed(value))
     }
 }
 
 impl From<String> for SensorId {
     fn from(value: String) -> Self {
+        Self(Cow::Owned(value))
+    }
+}
+
+impl From<Cow<'static, str>> for SensorId {
+    fn from(value: Cow<'static, str>) -> Self {
         Self(value)
     }
 }
@@ -81,6 +100,7 @@ pub enum SensorUnit {
     Megahertz,
     Celsius,
     Watts,
+    Volts,
     Rpm,
     Seconds,
     Milliseconds,
@@ -99,6 +119,7 @@ impl fmt::Display for SensorUnit {
             Self::Megahertz => "MHz",
             Self::Celsius => "°C",
             Self::Watts => "W",
+            Self::Volts => "V",
             Self::Rpm => "RPM",
             Self::Seconds => "s",
             Self::Milliseconds => "ms",
@@ -169,7 +190,6 @@ pub enum DataSource {
     Smbios,
     Cpuid,
     WindowsRegistry,
-    AmdAdlx,
     AmdAdl,
     NvidiaNvml,
     PawnIo,
@@ -191,7 +211,6 @@ impl fmt::Display for DataSource {
             Self::Smbios => "SMBIOS",
             Self::Cpuid => "CPUID",
             Self::WindowsRegistry => "Windows Registry",
-            Self::AmdAdlx => "AMD ADLX",
             Self::AmdAdl => "AMD ADL",
             Self::NvidiaNvml => "NVIDIA NVML",
             Self::PawnIo => "PawnIO",
@@ -250,6 +269,8 @@ pub enum ReadingStatus {
     InitializationFailed(String),
     /// Querying the underlying OS interface failed with an error.
     QueryFailed(String),
+    /// Hardware controller or link reported a media/communication I/O fault (e.g., CRC/device I/O).
+    IoFault(String),
 }
 
 impl ReadingStatus {
@@ -257,6 +278,17 @@ impl ReadingStatus {
     #[must_use]
     pub const fn is_ok(&self) -> bool {
         matches!(self, Self::Ok)
+    }
+
+    /// Returns `true` when the reading represents an operational failure
+    /// (`IoFault`, `QueryFailed`, or `InitializationFailed`), excluding expected
+    /// unavailability/permission states (`Unavailable`, `Unsupported`, `AccessDenied`, `HardwareNotSupported`).
+    #[must_use]
+    pub const fn is_error(&self) -> bool {
+        matches!(
+            self,
+            Self::IoFault(_) | Self::QueryFailed(_) | Self::InitializationFailed(_)
+        )
     }
 }
 
@@ -270,12 +302,14 @@ impl fmt::Display for ReadingStatus {
             Self::HardwareNotSupported => f.write_str("HardwareNotSupported"),
             Self::InitializationFailed(msg) => write!(f, "InitializationFailed({msg})"),
             Self::QueryFailed(msg) => write!(f, "QueryFailed({msg})"),
+            Self::IoFault(msg) => write!(f, "IoFault({msg})"),
         }
     }
 }
 
 /// A single self-describing hardware sensor reading.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SensorReading {
     /// Stable sensor identifier.
@@ -296,6 +330,22 @@ pub struct SensorReading {
     pub timestamp: SystemTime,
     /// Detailed status of the reading attempt.
     pub status: ReadingStatus,
+}
+
+impl Default for SensorReading {
+    fn default() -> Self {
+        Self {
+            id: SensorId::new(""),
+            name: String::new(),
+            category: HardwareCategory::System,
+            value: None,
+            unit: SensorUnit::Unitless,
+            source: DataSource::Unknown,
+            availability: Availability::Unavailable,
+            timestamp: SystemTime::UNIX_EPOCH,
+            status: ReadingStatus::Unavailable,
+        }
+    }
 }
 
 impl SensorReading {
@@ -453,6 +503,29 @@ impl SensorReading {
             availability: Availability::Unavailable,
             timestamp: SystemTime::now(),
             status: ReadingStatus::QueryFailed(message.into()),
+        }
+    }
+
+    /// Constructs a reading whose hardware bus/controller reported a media or link I/O fault.
+    #[must_use]
+    pub fn io_fault(
+        id: impl Into<SensorId>,
+        name: impl Into<String>,
+        category: HardwareCategory,
+        unit: SensorUnit,
+        source: DataSource,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            category,
+            value: None,
+            unit,
+            source,
+            availability: Availability::Unavailable,
+            timestamp: SystemTime::now(),
+            status: ReadingStatus::IoFault(message.into()),
         }
     }
 }

@@ -14,6 +14,7 @@ use crate::providers::windows::vendor::{VendorGpuTelemetry, parse_pci_device_id}
 use crate::types::{DataSource, ReadingStatus};
 
 const ADL_OK: c_int = 0;
+const ADL_ERR_NOT_SUPPORTED: c_int = -8;
 const ADL_MAX_PATH: usize = 256;
 // AMD ADL reports `iVendorID` as decimal `1002` (0x3EA) on Windows drivers; PCI ID is `0x1002`.
 const ADL_AMD_VENDOR_ID_DEC: i32 = 1002;
@@ -48,6 +49,11 @@ type Adl2AdapterAdapterInfoGetFn = unsafe extern "C" fn(
     context: AdlContextHandle,
     info: *mut AdlAdapterInfo,
     i_input_size: c_int,
+) -> c_int;
+type Adl2AdapterMemoryInfoGetFn = unsafe extern "C" fn(
+    context: AdlContextHandle,
+    i_adapter_index: c_int,
+    lp_memory_info: *mut AdlMemoryInfo,
 ) -> c_int;
 type Adl2NewQueryPmLogDataGetFn = unsafe extern "C" fn(
     context: AdlContextHandle,
@@ -153,6 +159,24 @@ struct AdlOdnFanControl {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct AdlMemoryInfo {
+    i_memory_size: i64,
+    str_memory_type: [c_char; ADL_MAX_PATH],
+    i_memory_bandwidth: i64,
+}
+
+impl Default for AdlMemoryInfo {
+    fn default() -> Self {
+        Self {
+            i_memory_size: 0,
+            str_memory_type: [0; ADL_MAX_PATH],
+            i_memory_bandwidth: 0,
+        }
+    }
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AdlOdnPerformanceStatus {
     i_core_clock: c_int,
@@ -212,6 +236,9 @@ impl Default for AdlFanSpeedValue {
 }
 
 static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+// AMD ADL2 does not pass a matching free callback to the client; allocations made via `adl_malloc`
+// are released once all sessions close. Verified on Radeon RX 570: 1,000 telemetry polls and 20
+// consecutive `refresh_adapters()` rescans produce 0 additional allocations.
 static ADL_ALLOCS: Mutex<Vec<(usize, Layout)>> = Mutex::new(Vec::new());
 // AMD ADL2 is not guaranteed thread-safe across concurrent calls; serialize all ADL2 API access.
 static ADL_LOCK: Mutex<()> = Mutex::new(());
@@ -219,7 +246,7 @@ static ADL_LOCK: Mutex<()> = Mutex::new(());
 /// Returns the number of tracked `adl_malloc` allocations currently pending deallocation.
 #[cfg(test)]
 pub(crate) fn pending_adl_allocations() -> usize {
-    ADL_ALLOCS.lock().map(|g| g.len()).unwrap_or(0)
+    ADL_ALLOCS.lock().unwrap_or_else(|e| e.into_inner()).len()
 }
 
 unsafe extern "C" fn adl_malloc(size: c_int) -> *mut c_void {
@@ -231,18 +258,18 @@ unsafe extern "C" fn adl_malloc(size: c_int) -> *mut c_void {
     };
     // SAFETY: `layout` has non-zero size and power-of-two alignment 16.
     let ptr = unsafe { alloc_zeroed(layout) };
-    if !ptr.is_null()
-        && let Ok(mut guard) = ADL_ALLOCS.lock()
-    {
-        guard.push((ptr as usize, layout));
+    if !ptr.is_null() {
+        ADL_ALLOCS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((ptr as usize, layout));
     }
     ptr.cast()
 }
 
 fn free_adl_allocs_if_idle() {
-    if ACTIVE_SESSIONS.load(Ordering::SeqCst) == 0
-        && let Ok(mut guard) = ADL_ALLOCS.lock()
-    {
+    if ACTIVE_SESSIONS.load(Ordering::SeqCst) == 0 {
+        let mut guard = ADL_ALLOCS.lock().unwrap_or_else(|e| e.into_inner());
         for (addr, layout) in guard.drain(..) {
             // SAFETY: Every `(addr, layout)` was allocated by `adl_malloc` with `alloc_zeroed(layout)`
             // and is freed only after all `AdlSession` contexts have been destroyed.
@@ -267,6 +294,10 @@ struct CachedAdlAdapter {
     device_id: Option<u32>,
     name: String,
     pmlog_supported: Option<bool>,
+    pmlog_failures: u8,
+    od5_fan_percent_supported: Option<bool>,
+    vram_type: Option<String>,
+    vram_bandwidth_mbps: Option<u64>,
 }
 
 /// Manages an active `ADL2` context loaded safely from `System32\atiadlxx.dll`.
@@ -276,6 +307,7 @@ pub(crate) struct AdlSession {
     destroy_fn: Adl2MainControlDestroyFn,
     num_adapters_fn: Adl2AdapterNumberOfAdaptersGetFn,
     adapter_info_fn: Adl2AdapterAdapterInfoGetFn,
+    memory_info_fn: Option<Adl2AdapterMemoryInfoGetFn>,
     fns: AdlTelemetryFns,
     cached_adapters: Vec<CachedAdlAdapter>,
     last_adapter_scan: Option<Instant>,
@@ -309,11 +341,14 @@ impl AdlSession {
             ));
         };
 
-        // SAFETY: Symbol pointers match documented ADL2 C signatures in `atiadlxx.dll`.
+        // SAFETY: Symbol pointer matches documented `ADL2_Main_Control_Create` C signature.
         let create_fn: Adl2MainControlCreateFn = unsafe { core::mem::transmute(create_ptr) };
+        // SAFETY: Symbol pointer matches documented `ADL2_Main_Control_Destroy` C signature.
         let destroy_fn: Adl2MainControlDestroyFn = unsafe { core::mem::transmute(destroy_ptr) };
+        // SAFETY: Symbol pointer matches documented `ADL2_Adapter_NumberOfAdapters_Get` C signature.
         let num_adapters_fn: Adl2AdapterNumberOfAdaptersGetFn =
             unsafe { core::mem::transmute(num_ptr) };
+        // SAFETY: Symbol pointer matches documented `ADL2_Adapter_AdapterInfo_Get` C signature.
         let adapter_info_fn: Adl2AdapterAdapterInfoGetFn =
             unsafe { core::mem::transmute(info_ptr) };
 
@@ -330,28 +365,40 @@ impl AdlSession {
             )));
         }
 
-        // SAFETY: Optional symbols are checked for null before transmuting.
-        let pmlog_fn = dll
-            .symbol(c"ADL2_New_QueryPMLogData_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let odn_temp_fn = dll
-            .symbol(c"ADL2_OverdriveN_Temperature_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let odn_fan_fn = dll
-            .symbol(c"ADL2_OverdriveN_FanControl_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
+        let memory_info_fn = dll.symbol(c"ADL2_Adapter_MemoryInfo_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_Adapter_MemoryInfo_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let pmlog_fn = dll.symbol(c"ADL2_New_QueryPMLogData_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_New_QueryPMLogData_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let odn_temp_fn = dll.symbol(c"ADL2_OverdriveN_Temperature_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_OverdriveN_Temperature_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let odn_fan_fn = dll.symbol(c"ADL2_OverdriveN_FanControl_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_OverdriveN_FanControl_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
         let odn_perf_fn = dll
             .symbol(c"ADL2_OverdriveN_PerformanceStatus_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let od6_power_fn = dll
-            .symbol(c"ADL2_Overdrive6_CurrentPower_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let od5_temp_fn = dll
-            .symbol(c"ADL2_Overdrive5_Temperature_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let od5_fan_fn = dll
-            .symbol(c"ADL2_Overdrive5_FanSpeed_Get")
-            .map(|p| unsafe { core::mem::transmute(p) });
+            .map(|p| {
+                // SAFETY: Optional symbol `ADL2_OverdriveN_PerformanceStatus_Get` matches its documented ADL2 C signature.
+                unsafe { core::mem::transmute(p) }
+            });
+        let od6_power_fn = dll.symbol(c"ADL2_Overdrive6_CurrentPower_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_Overdrive6_CurrentPower_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let od5_temp_fn = dll.symbol(c"ADL2_Overdrive5_Temperature_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_Overdrive5_Temperature_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
+        let od5_fan_fn = dll.symbol(c"ADL2_Overdrive5_FanSpeed_Get").map(|p| {
+            // SAFETY: Optional symbol `ADL2_Overdrive5_FanSpeed_Get` matches its documented ADL2 C signature.
+            unsafe { core::mem::transmute(p) }
+        });
 
         Ok(Self {
             _dll: dll,
@@ -359,6 +406,7 @@ impl AdlSession {
             destroy_fn,
             num_adapters_fn,
             adapter_info_fn,
+            memory_info_fn,
             fns: AdlTelemetryFns {
                 pmlog_fn,
                 odn_temp_fn,
@@ -428,15 +476,41 @@ impl AdlSession {
             let device_id = parse_pci_device_id(&c_buf_to_string(&info.str_pnp_string))
                 .or_else(|| parse_pci_device_id(&c_buf_to_string(&info.str_udid)));
 
+            let (vram_type, vram_bandwidth_mbps) = if let Some(mem_fn) = self.memory_info_fn {
+                let mut mem = AdlMemoryInfo::default();
+                // SAFETY: `self.context` is a valid ADL2 context and `mem` is zero-initialized.
+                if unsafe { mem_fn(self.context, info.i_adapter_index, &mut mem) } == ADL_OK {
+                    let kind = c_buf_to_string(&mem.str_memory_type);
+                    let bw = (mem.i_memory_bandwidth > 0).then_some(mem.i_memory_bandwidth as u64);
+                    ((!kind.is_empty()).then_some(kind), bw)
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+
             self.cached_adapters.push(CachedAdlAdapter {
                 adapter_index: info.i_adapter_index,
                 device_id,
                 name,
                 pmlog_supported: None,
+                pmlog_failures: 0,
+                od5_fan_percent_supported: None,
+                vram_type,
+                vram_bandwidth_mbps,
             });
         }
         self.last_adapter_scan = Some(Instant::now());
         Ok(())
+    }
+
+    pub(crate) fn invalidate_adapter_cache(&mut self) {
+        self.last_adapter_scan = None;
+        for adapter in &mut self.cached_adapters {
+            adapter.pmlog_supported = None;
+            adapter.pmlog_failures = 0;
+        }
     }
 
     pub(crate) fn read_adapters(&mut self) -> Result<Vec<VendorGpuTelemetry>, ReadingStatus> {
@@ -459,11 +533,15 @@ impl AdlSession {
                 adapter.name.clone(),
                 DataSource::AmdAdl,
             );
+            entry.vram_type = adapter.vram_type.clone();
+            entry.vram_bandwidth_mbps = adapter.vram_bandwidth_mbps;
             populate_adapter_telemetry(
                 &fns,
                 context,
                 adapter.adapter_index,
                 &mut adapter.pmlog_supported,
+                &mut adapter.pmlog_failures,
+                &mut adapter.od5_fan_percent_supported,
                 &mut entry,
             );
             results.push(entry);
@@ -478,6 +556,8 @@ fn populate_adapter_telemetry(
     context: AdlContextHandle,
     idx: c_int,
     pmlog_supported: &mut Option<bool>,
+    pmlog_failures: &mut u8,
+    od5_fan_percent_supported: &mut Option<bool>,
     out: &mut VendorGpuTelemetry,
 ) {
     // 1. Try modern ADL2 PMLog first (RDNA, Vega, and newer Polaris driver builds).
@@ -489,6 +569,7 @@ fn populate_adapter_telemetry(
         let res = unsafe { pmlog_fn(context, idx, &mut data) };
         if res == ADL_OK {
             *pmlog_supported = Some(true);
+            *pmlog_failures = 0;
             if let Some(edge) = read_pmlog_sensor(&data, PMLOG_TEMPERATURE_EDGE) {
                 out.temperature_celsius = Some(f64::from(edge));
                 out.temperature_status = ReadingStatus::Ok;
@@ -538,7 +619,10 @@ fn populate_adapter_telemetry(
                 out.power_status = ReadingStatus::Ok;
             }
         } else {
-            *pmlog_supported = Some(false);
+            *pmlog_failures = pmlog_failures.saturating_add(1);
+            if res == ADL_ERR_NOT_SUPPORTED || *pmlog_failures >= 3 {
+                *pmlog_supported = Some(false);
+            }
         }
     }
 
@@ -639,6 +723,7 @@ fn populate_adapter_telemetry(
     }
 
     if out.fan_speed_percent.is_none()
+        && *od5_fan_percent_supported != Some(false)
         && let Some(fan5_fn) = fns.od5_fan_fn
     {
         let mut fan = AdlFanSpeedValue {
@@ -649,8 +734,11 @@ fn populate_adapter_telemetry(
         if unsafe { fan5_fn(context, idx, 0, &mut fan) } == ADL_OK
             && (0..=100).contains(&fan.i_fan_speed)
         {
+            *od5_fan_percent_supported = Some(true);
             out.fan_speed_percent = Some(f64::from(fan.i_fan_speed));
             out.fan_speed_percent_status = ReadingStatus::Ok;
+        } else {
+            *od5_fan_percent_supported = Some(false);
         }
     }
 }
@@ -711,7 +799,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adl_ffi_structs_match_expected_abi_layout() {
+        assert_eq!(size_of::<AdlTemperature>(), 8);
+        assert_eq!(align_of::<AdlTemperature>(), 4);
+        assert_eq!(size_of::<AdlFanSpeedValue>(), 16);
+        assert_eq!(align_of::<AdlFanSpeedValue>(), 4);
+        assert_eq!(size_of::<AdlSingleSensorData>(), 8);
+        assert_eq!(size_of::<AdlPmLogDataOutput>(), 4 + 256 * 8);
+        assert_eq!(size_of::<AdlOdnFanControl>(), 32);
+        assert_eq!(size_of::<AdlOdnPerformanceStatus>(), 72);
+        assert_eq!(size_of::<AdlAdapterInfo>(), 36 + 6 * ADL_MAX_PATH);
+        assert_eq!(core::mem::offset_of!(AdlAdapterInfo, i_vendor_id), 276);
+        assert_eq!(
+            core::mem::offset_of!(AdlAdapterInfo, i_os_display_index),
+            1568
+        );
+    }
+
+    static ADL_TEST_MUTEX: Mutex<()> = Mutex::new(());
+
+    #[test]
     fn adl_1000_polls_same_session_has_no_allocation_growth() {
+        let _test_guard = ADL_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut session) = AdlSession::open() else {
             return;
         };
@@ -732,5 +841,28 @@ mod tests {
             0,
             "all tracked adl_malloc allocations must be freed after session drop"
         );
+    }
+
+    #[test]
+    fn adl_repeated_adapter_refresh_has_no_allocation_growth() {
+        let _test_guard = ADL_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut session) = AdlSession::open() else {
+            return;
+        };
+        let _ = session.read_adapters().expect("initial read_adapters");
+        let pending_after_first = pending_adl_allocations();
+        for _ in 0..20 {
+            session.invalidate_adapter_cache();
+            let _ = session
+                .read_adapters()
+                .expect("ADL read_adapters should succeed");
+        }
+        let pending_after_refreshes = pending_adl_allocations();
+        assert_eq!(
+            pending_after_refreshes, pending_after_first,
+            "refresh_adapters grew ADL_ALLOCS from {pending_after_first} to {pending_after_refreshes}"
+        );
+        drop(session);
+        assert_eq!(pending_adl_allocations(), 0);
     }
 }

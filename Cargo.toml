@@ -1,6 +1,6 @@
 [package]
 name = "chromatic-hardware"
-version = "0.4.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.88"
 authors = ["Chromatic Studios"]
@@ -8,14 +8,26 @@ description = "CHL (Chromatic Hardware Library) — pure-Rust hardware monitorin
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ChromaticStudios/Chromatic-Hardware-Library"
 documentation = "https://docs.rs/chromatic-hardware"
-keywords = ["hardware", "monitoring", "sensors", "windows", "telemetry"]
-categories = ["os::windows-apis", "hardware-support"]
+keywords = ["hardware", "monitoring", "sensors", "windows", "linux"]
+categories = ["os::windows-apis", "os::linux-apis", "hardware-support"]
 readme = "README.md"
+exclude = [
+    "docs/OVERNIGHT_AUDIT_V040.md",
+    "docs/PHASE1_*",
+    "docs/PHASE2_*",
+    "docs/BENCHMARK_BETA6_VS_BETA1.md",
+]
 
 [features]
-default = []
+default = ["prometheus"]
+prometheus = []
 serde = ["dep:serde"]
 experimental-pawnio = []
+
+[package.metadata.docs.rs]
+all-features = true
+default-target = "x86_64-pc-windows-msvc"
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }

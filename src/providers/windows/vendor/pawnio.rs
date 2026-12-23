@@ -24,7 +24,6 @@ const AMD_MSR_PKG_ENERGY_STAT: u64 = 0xC001_029B;
 const AMD_SMN_THM_TCON_CUR_TMP: u64 = 0x0005_9800;
 
 type PawnIoHandle = *mut c_void;
-type PawnIoVersionFn = unsafe extern "system" fn(version: *mut u32) -> i32;
 type PawnIoOpenFn = unsafe extern "system" fn(handle: *mut PawnIoHandle) -> i32;
 type PawnIoLoadFn =
     unsafe extern "system" fn(handle: PawnIoHandle, blob: *const u8, size: usize) -> i32;
@@ -53,8 +52,6 @@ struct RawPawnIoSession {
     handle: PawnIoHandle,
     execute_fn: PawnIoExecuteFn,
     close_fn: PawnIoCloseFn,
-    #[allow(dead_code)]
-    version: Option<u32>,
 }
 
 // SAFETY: `PawnIoHandle` is owned exclusively by `RawPawnIoSession` and used only via `&mut self`.
@@ -92,13 +89,6 @@ impl RawPawnIoSession {
         let execute_fn: PawnIoExecuteFn = unsafe { core::mem::transmute(exec_ptr) };
         let close_fn: PawnIoCloseFn = unsafe { core::mem::transmute(close_ptr) };
 
-        let version = dll.symbol(c"pawnio_version").and_then(|p| {
-            // SAFETY: Matches `pawnio_version(PULONG)`.
-            let f: PawnIoVersionFn = unsafe { core::mem::transmute(p) };
-            let mut v = 0u32;
-            (unsafe { f(&mut v) } >= 0).then_some(v)
-        });
-
         let blob = std::fs::read(&blob_path).map_err(|_| ReadingStatus::Unavailable)?;
         if blob.is_empty() {
             return Err(ReadingStatus::InitializationFailed(
@@ -126,7 +116,6 @@ impl RawPawnIoSession {
             handle,
             execute_fn,
             close_fn,
-            version,
         })
     }
 
@@ -182,8 +171,7 @@ impl PawnIoIntelMsr {
     /// Opens `C:\Program Files\PawnIO\PawnIOLib.dll` and loads `IntelMSR.bin` if present.
     pub(crate) fn open(module_path: Option<&Path>) -> Result<Self, ReadingStatus> {
         let blob_path =
-            resolve_module_blob(module_path, "CHL_PAWNIO_INTEL_MSR_MODULE", "IntelMSR.bin")
-                .ok_or(ReadingStatus::Unavailable)?;
+            resolve_module_blob(module_path, "IntelMSR.bin").ok_or(ReadingStatus::Unavailable)?;
         let raw = RawPawnIoSession::open_with_blob(blob_path)?;
 
         let mut session = Self {
@@ -274,9 +262,8 @@ pub(crate) struct PawnIoAmdFamily17 {
 impl PawnIoAmdFamily17 {
     /// Opens `C:\Program Files\PawnIO\PawnIOLib.dll` and loads `AMDFamily17.bin` if present.
     pub(crate) fn open(module_path: Option<&Path>) -> Result<Self, ReadingStatus> {
-        let blob_path =
-            resolve_module_blob(module_path, "CHL_PAWNIO_AMD_MODULE", "AMDFamily17.bin")
-                .ok_or(ReadingStatus::Unavailable)?;
+        let blob_path = resolve_module_blob(module_path, "AMDFamily17.bin")
+            .ok_or(ReadingStatus::Unavailable)?;
         let raw = RawPawnIoSession::open_with_blob(blob_path)?;
 
         let mut session = Self {
@@ -373,39 +360,20 @@ impl PawnIoCpuSession {
 }
 
 fn default_pawnio_dll_path() -> PathBuf {
-    let base = std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    base.join("PawnIO").join("PawnIOLib.dll")
+    super::loader::trusted_program_files_dir()
+        .join("PawnIO")
+        .join("PawnIOLib.dll")
 }
 
-fn resolve_module_blob(explicit: Option<&Path>, env_var: &str, file_name: &str) -> Option<PathBuf> {
+fn resolve_module_blob(explicit: Option<&Path>, file_name: &str) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return p.is_file().then(|| p.to_path_buf());
     }
-    if let Some(env_p) = std::env::var_os(env_var) {
-        let pb = PathBuf::from(env_p);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    let base = std::env::var_os("ProgramFiles")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    let default_blob = base.join("PawnIO").join("modules").join(file_name);
-    if default_blob.is_file() {
-        return Some(default_blob);
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let user_blob = PathBuf::from(local)
-            .join("ChromaticHardware")
-            .join("pawnio")
-            .join(file_name);
-        if user_blob.is_file() {
-            return Some(user_blob);
-        }
-    }
-    None
+    let default_blob = super::loader::trusted_program_files_dir()
+        .join("PawnIO")
+        .join("modules")
+        .join(file_name);
+    default_blob.is_file().then_some(default_blob)
 }
 
 fn map_hresult(hr: i32, context: &str) -> ReadingStatus {

@@ -14,6 +14,7 @@ use crate::types::{
 /// When absent, CHL explicitly reports `ReadingStatus::Unavailable` rather than fabricating values.
 pub struct WindowsThermalProvider {
     enabled: bool,
+    pdh_initialized: bool,
     pdh: Option<PdhQuery>,
     counter: Option<PdhCounter>,
 }
@@ -21,26 +22,24 @@ pub struct WindowsThermalProvider {
 impl WindowsThermalProvider {
     #[must_use]
     pub fn new(enabled: bool) -> Self {
-        if !enabled {
-            return Self {
-                enabled: false,
-                pdh: None,
-                counter: None,
-            };
-        }
-
-        let (pdh, counter) = match PdhQuery::open() {
-            Ok(mut q) => match q.add_english_counter(r"\Thermal Zone Information(*)\Temperature") {
-                Ok(c) => (Some(q), Some(c)),
-                Err(_) => (None, None),
-            },
-            Err(_) => (None, None),
-        };
-
         Self {
-            enabled: true,
-            pdh,
-            counter,
+            enabled,
+            pdh_initialized: false,
+            pdh: None,
+            counter: None,
+        }
+    }
+
+    fn ensure_pdh_initialized(&mut self) {
+        if self.pdh_initialized || !self.enabled {
+            return;
+        }
+        self.pdh_initialized = true;
+        if let Ok(mut q) = PdhQuery::open()
+            && let Ok(c) = q.add_english_counter(r"\Thermal Zone Information(*)\Temperature")
+        {
+            self.pdh = Some(q);
+            self.counter = Some(c);
         }
     }
 }
@@ -55,12 +54,15 @@ impl ThermalProvider for WindowsThermalProvider {
                 SensorUnit::Celsius,
                 DataSource::Pdh,
             )],
+            fans: Vec::new(),
+            voltages: Vec::new(),
         };
 
         if !self.enabled {
             return Ok(unavailable());
         }
 
+        self.ensure_pdh_initialized();
         let Some(pdh) = self.pdh.as_mut() else {
             return Ok(unavailable());
         };
@@ -103,6 +105,10 @@ impl ThermalProvider for WindowsThermalProvider {
             return Ok(unavailable());
         }
 
-        Ok(ThermalSnapshot { sensors })
+        Ok(ThermalSnapshot {
+            sensors,
+            fans: Vec::new(),
+            voltages: Vec::new(),
+        })
     }
 }

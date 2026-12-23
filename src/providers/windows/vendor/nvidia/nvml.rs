@@ -1,7 +1,6 @@
 //! Pure-Rust FFI bindings to NVIDIA Management Library (`nvml.dll`) for read-only telemetry.
 
 use core::ffi::{CStr, c_char, c_uint, c_void};
-use std::path::PathBuf;
 
 use crate::providers::windows::vendor::VendorGpuTelemetry;
 use crate::providers::windows::vendor::loader::SafeDll;
@@ -54,6 +53,8 @@ type NvmlDeviceGetPowerUsageFn =
     unsafe extern "C" fn(device: NvmlDevice, power: *mut c_uint) -> c_uint;
 type NvmlDeviceGetUtilizationRatesFn =
     unsafe extern "C" fn(device: NvmlDevice, utilization: *mut NvmlUtilization) -> c_uint;
+type NvmlDeviceGetCurrentClocksThrottleReasonsFn =
+    unsafe extern "C" fn(device: NvmlDevice, reasons: *mut u64) -> c_uint;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -96,6 +97,7 @@ pub(crate) struct NvmlSession {
     get_clock_fn: Option<NvmlDeviceGetClockInfoFn>,
     get_power_fn: Option<NvmlDeviceGetPowerUsageFn>,
     get_util_fn: Option<NvmlDeviceGetUtilizationRatesFn>,
+    get_throttle_fn: Option<NvmlDeviceGetCurrentClocksThrottleReasonsFn>,
 }
 
 // SAFETY: NVML calls are synchronized via `&mut self` inside `NvmlSession`.
@@ -136,11 +138,17 @@ impl NvmlSession {
         };
 
         // SAFETY: Symbol pointers match documented NVML C signatures.
-        let init_fn: NvmlInitV2Fn = unsafe { core::mem::transmute(init_ptr) };
-        let shutdown_fn: NvmlShutdownFn = unsafe { core::mem::transmute(shutdown_ptr) };
-        let get_count_fn: NvmlDeviceGetCountV2Fn = unsafe { core::mem::transmute(count_ptr) };
-        let get_handle_fn: NvmlDeviceGetHandleByIndexV2Fn =
-            unsafe { core::mem::transmute(handle_ptr) };
+        let init_fn = unsafe { core::mem::transmute::<*const c_void, NvmlInitV2Fn>(init_ptr) };
+        // SAFETY: Symbol pointer matches `nvmlShutdown` C signature.
+        let shutdown_fn =
+            unsafe { core::mem::transmute::<*const c_void, NvmlShutdownFn>(shutdown_ptr) };
+        // SAFETY: Symbol pointer matches `nvmlDeviceGetCount_v2` C signature.
+        let get_count_fn =
+            unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetCountV2Fn>(count_ptr) };
+        // SAFETY: Symbol pointer matches `nvmlDeviceGetHandleByIndex_v2` C signature.
+        let get_handle_fn = unsafe {
+            core::mem::transmute::<*const c_void, NvmlDeviceGetHandleByIndexV2Fn>(handle_ptr)
+        };
 
         // SAFETY: Initializes the NVML library for this process.
         let status = unsafe { init_fn() };
@@ -150,35 +158,56 @@ impl NvmlSession {
             )));
         }
 
-        // SAFETY: Optional symbols are checked for null before transmuting.
-        let get_name_fn = dll
-            .symbol(c"nvmlDeviceGetName")
-            .map(|p| unsafe { core::mem::transmute(p) });
+        let get_name_fn = dll.symbol(c"nvmlDeviceGetName").map(|p| {
+            // SAFETY: Optional symbol `nvmlDeviceGetName` matches its documented NVML C signature.
+            unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetNameFn>(p) }
+        });
         let get_pci_fn = dll
             .symbol(c"nvmlDeviceGetPciInfo_v3")
             .or_else(|| dll.symbol(c"nvmlDeviceGetPciInfo_v2"))
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_temp_fn = dll
-            .symbol(c"nvmlDeviceGetTemperature")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_fan_fn = dll
-            .symbol(c"nvmlDeviceGetFanSpeed")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_fan_v2_fn = dll
-            .symbol(c"nvmlDeviceGetFanSpeed_v2")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_fan_rpm_fn = dll
-            .symbol(c"nvmlDeviceGetFanSpeedRPM")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_clock_fn = dll
-            .symbol(c"nvmlDeviceGetClockInfo")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_power_fn = dll
-            .symbol(c"nvmlDeviceGetPowerUsage")
-            .map(|p| unsafe { core::mem::transmute(p) });
-        let get_util_fn = dll
-            .symbol(c"nvmlDeviceGetUtilizationRates")
-            .map(|p| unsafe { core::mem::transmute(p) });
+            .map(|p| {
+                // SAFETY: Optional symbol `nvmlDeviceGetPciInfo*` matches its documented NVML C signature.
+                unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetPciInfoFn>(p) }
+            });
+        let get_temp_fn = dll.symbol(c"nvmlDeviceGetTemperature").map(|p| {
+            // SAFETY: Optional symbol `nvmlDeviceGetTemperature` matches its documented NVML C signature.
+            unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetTemperatureFn>(p) }
+        });
+        let get_fan_fn = dll.symbol(c"nvmlDeviceGetFanSpeed").map(|p| {
+            // SAFETY: Optional symbol `nvmlDeviceGetFanSpeed` matches its documented NVML C signature.
+            unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetFanSpeedFn>(p) }
+        });
+        let get_fan_v2_fn = dll.symbol(c"nvmlDeviceGetFanSpeed_v2").map(|p| {
+            // SAFETY: Optional symbol `nvmlDeviceGetFanSpeed_v2` matches its documented NVML C signature.
+            unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetFanSpeedV2Fn>(p) }
+        });
+        let get_fan_rpm_fn = dll.symbol(c"nvmlDeviceGetFanSpeedRPM").map(|p| {
+            // SAFETY: Optional symbol `nvmlDeviceGetFanSpeedRPM` matches its documented NVML C signature.
+            unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetFanSpeedRpmFn>(p) }
+        });
+        let get_clock_fn = dll.symbol(c"nvmlDeviceGetClockInfo").map(|p| {
+            // SAFETY: Optional symbol `nvmlDeviceGetClockInfo` matches its documented NVML C signature.
+            unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetClockInfoFn>(p) }
+        });
+        let get_power_fn = dll.symbol(c"nvmlDeviceGetPowerUsage").map(|p| {
+            // SAFETY: Optional symbol `nvmlDeviceGetPowerUsage` matches its documented NVML C signature.
+            unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetPowerUsageFn>(p) }
+        });
+        let get_util_fn = dll.symbol(c"nvmlDeviceGetUtilizationRates").map(|p| {
+            // SAFETY: Optional symbol `nvmlDeviceGetUtilizationRates` matches its documented NVML C signature.
+            unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetUtilizationRatesFn>(p) }
+        });
+        let get_throttle_fn =
+            dll.symbol(c"nvmlDeviceGetCurrentClocksThrottleReasons")
+                .map(|p| {
+                    // SAFETY: Optional symbol `nvmlDeviceGetCurrentClocksThrottleReasons` matches its documented NVML C signature.
+                    unsafe {
+                        core::mem::transmute::<
+                            *const c_void,
+                            NvmlDeviceGetCurrentClocksThrottleReasonsFn,
+                        >(p)
+                    }
+                });
 
         Ok(Self {
             _dll: dll,
@@ -194,6 +223,7 @@ impl NvmlSession {
             get_clock_fn,
             get_power_fn,
             get_util_fn,
+            get_throttle_fn,
         })
     }
 
@@ -207,11 +237,14 @@ impl NvmlSession {
 
         let capped_count = count.min(256);
         let mut results = Vec::with_capacity(capped_count as usize);
+        let mut last_handle_err: Option<c_uint> = None;
 
         for idx in 0..capped_count {
             let mut dev: NvmlDevice = core::ptr::null_mut();
             // SAFETY: `idx < count` and `dev` is a valid out-pointer.
-            if unsafe { (self.get_handle_fn)(idx, &mut dev) } != NVML_SUCCESS || dev.is_null() {
+            let handle_status = unsafe { (self.get_handle_fn)(idx, &mut dev) };
+            if handle_status != NVML_SUCCESS || dev.is_null() {
+                last_handle_err = Some(handle_status);
                 continue;
             }
 
@@ -354,9 +387,24 @@ impl NvmlSession {
                 }
             }
 
+            if let Some(f) = self.get_throttle_fn {
+                let mut reasons: u64 = 0;
+                // SAFETY: `reasons` is a valid writable `u64`.
+                if unsafe { f(dev, &mut reasons) } == NVML_SUCCESS && reasons != 0 {
+                    entry.throttle_reasons =
+                        crate::types::hardware::enums::decode_nvml_throttle_reasons(reasons);
+                }
+            }
+
             results.push(entry);
         }
 
+        if capped_count > 0
+            && results.is_empty()
+            && let Some(err) = last_handle_err
+        {
+            return Err(map_nvml_error(err));
+        }
         Ok(results)
     }
 }
@@ -372,14 +420,12 @@ fn load_nvml_dll() -> Option<SafeDll> {
     if let Ok(dll) = SafeDll::load_system32("nvml.dll") {
         return Some(dll);
     }
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        let candidate = PathBuf::from(pf)
-            .join("NVIDIA Corporation")
-            .join("NVSMI")
-            .join("nvml.dll");
-        if let Ok(dll) = SafeDll::load_absolute(&candidate) {
-            return Some(dll);
-        }
+    let candidate = crate::providers::windows::vendor::loader::trusted_program_files_dir()
+        .join("NVIDIA Corporation")
+        .join("NVSMI")
+        .join("nvml.dll");
+    if let Ok(dll) = SafeDll::load_absolute(&candidate) {
+        return Some(dll);
     }
     None
 }
@@ -408,4 +454,20 @@ pub(crate) const fn split_nvml_pci_id(pci_device_id: u32) -> (u32, u32) {
 /// Converts NVML milliwatts (e.g. `145200`) to Watts (`145.2`).
 pub(crate) fn milliwatts_to_watts(mw: u32) -> f64 {
     ((f64::from(mw) / 1000.0) * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod abi_tests {
+    use super::*;
+
+    #[test]
+    fn nvml_ffi_structs_match_expected_abi_layout() {
+        assert_eq!(size_of::<NvmlFanSpeedInfo>(), 12);
+        assert_eq!(align_of::<NvmlFanSpeedInfo>(), 4);
+        assert_eq!(NVML_FAN_SPEED_INFO_V1, (1u32 << 24) | 12);
+        assert_eq!(size_of::<NvmlUtilization>(), 8);
+        assert_eq!(align_of::<NvmlUtilization>(), 4);
+        assert_eq!(size_of::<NvmlPciInfo>(), 16 + 5 * 4 + 32);
+        assert_eq!(align_of::<NvmlPciInfo>(), 4);
+    }
 }

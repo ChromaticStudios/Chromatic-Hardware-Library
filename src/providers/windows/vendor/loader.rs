@@ -1,13 +1,49 @@
 //! Safe RAII Windows DLL loader restricted to System32 or verified absolute vendor paths.
 
 use std::ffi::CStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
-use windows::core::{HSTRING, PCSTR};
+use windows::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+};
+use windows::core::{HSTRING, PCSTR, w};
+
+/// Resolves the OS `Program Files` directory from `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion`
+/// instead of the mutable `ProgramFiles` environment variable (preventing DLL/module hijacking
+/// when running elevated with an untrusted environment).
+pub(crate) fn trusted_program_files_dir() -> PathBuf {
+    let mut buf = [0u16; 260];
+    let mut size_bytes = (buf.len() * std::mem::size_of::<u16>()) as u32;
+    // SAFETY: `buf` is valid writable UTF-16 storage matching `size_bytes`.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion"),
+            w!("ProgramFilesDir"),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size_bytes),
+        )
+    };
+    if status.is_ok() && size_bytes >= 2 {
+        let len = ((size_bytes as usize) / 2).min(buf.len());
+        let end = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
+        let path = PathBuf::from(String::from_utf16_lossy(&buf[..end]));
+        if path.is_absolute()
+            && !path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return path;
+        }
+    }
+    PathBuf::from(r"C:\Program Files")
+}
 
 /// Owns a dynamically loaded `HMODULE` and frees it on `Drop`.
 pub(crate) struct SafeDll(HMODULE);

@@ -60,7 +60,7 @@ Every `SensorReading` contains:
 - `category`: `HardwareCategory` (`Cpu`, `Memory`, `Gpu`, `Storage`, `System`, `Thermal`).
 - `value`: `Option<SensorValue>` (`None` whenever status is not `Ok`).
 - `unit`: `SensorUnit` (`Percent`, `Bytes`, `Megahertz`, `Celsius`, `Watts`, `Rpm`, `Seconds`, `Count`, `Unitless`).
-- `source`: `DataSource` (`Win32Api`, `Pdh`, `Dxgi`, `StorageIoctl`, `Smbios`, `Cpuid`, `WindowsRegistry`, `AmdAdlx`, `AmdAdl`, `NvidiaNvml`, `Unknown`).
+- `source`: `DataSource` (`Win32Api`, `Pdh`, `Dxgi`, `StorageIoctl`, `Smbios`, `Cpuid`, `WindowsRegistry`, `AmdAdl`, `NvidiaNvml`, `Unknown`).
 - `availability`: `Availability` (`Available`, `Unavailable`, `Unsupported`).
 - `timestamp`: `std::time::SystemTime`.
 - `status`: `ReadingStatus` (`Ok`, `Unavailable`, `Unsupported`, `AccessDenied`, `HardwareNotSupported`, `InitializationFailed(String)`, `QueryFailed(String)`).

@@ -10,14 +10,15 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 
 const TOPOLOGY_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+const MIN_RATE_SAMPLE_SECS: f64 = 0.05;
 
 use crate::error::ChlError;
 use crate::providers::NetworkProvider;
 use crate::providers::windows::utf16_z_to_string;
 use crate::sensors::network as net_sensors;
 use crate::types::{
-    DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkSnapshot, SensorReading, SensorUnit,
-    SensorValue,
+    AdapterId, DataSource, HardwareCategory, NetworkInterfaceInfo, NetworkInterfaceType,
+    NetworkSnapshot, SensorReading, SensorUnit, SensorValue,
 };
 
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
@@ -42,6 +43,8 @@ impl Drop for OwnedMibTable {
 struct PrevNetCounters {
     in_octets: u64,
     out_octets: u64,
+    last_dl: Option<u64>,
+    last_ul: Option<u64>,
     at: Instant,
     seq: u64,
 }
@@ -94,14 +97,17 @@ pub(crate) fn compute_throughput_delta(prev: u64, curr: u64, elapsed_secs: f64) 
     }
 }
 
-fn format_interface_type(if_type: u32) -> String {
+fn format_interface_type(if_type: u32) -> NetworkInterfaceType {
     match if_type {
-        6 => "Ethernet",
-        23 => "PPP",
-        71 => "Wi-Fi",
-        _ => "Other",
+        6 => NetworkInterfaceType::Ethernet,
+        23 => NetworkInterfaceType::Ppp,
+        24 => NetworkInterfaceType::Loopback,
+        71 => NetworkInterfaceType::WiFi,
+        131 => NetworkInterfaceType::Tunnel,
+        209 => NetworkInterfaceType::Bridge,
+        243 | 244 => NetworkInterfaceType::Cellular,
+        _ => NetworkInterfaceType::Unknown,
     }
-    .to_owned()
 }
 
 fn clean_link_speed(bps: u64) -> Option<u64> {
@@ -113,6 +119,11 @@ fn clean_link_speed(bps: u64) -> Option<u64> {
 }
 
 impl NetworkProvider for WindowsNetworkProvider {
+    fn clear_caches(&mut self) {
+        self.last_topology_scan = None;
+        self.cached_luids.clear();
+    }
+
     fn read(&mut self) -> Result<NetworkSnapshot, ChlError> {
         if !self.enabled {
             return Ok(NetworkSnapshot::default());
@@ -178,9 +189,13 @@ impl NetworkProvider for WindowsNetworkProvider {
         let seq = self.poll_seq;
         let mut interfaces = Vec::with_capacity(rows.len());
         let mut sensors = Vec::new();
-        let mut total_rx_bps: u64 = 0;
-        let mut total_tx_bps: u64 = 0;
-        let mut any_delta = false;
+        let mut phys_rx_bps: u64 = 0;
+        let mut phys_tx_bps: u64 = 0;
+        let mut phys_any_delta = false;
+        let mut any_physical_up = false;
+        let mut all_rx_bps: u64 = 0;
+        let mut all_tx_bps: u64 = 0;
+        let mut all_any_delta = false;
 
         for row in rows {
             if should_skip_row(row) {
@@ -201,24 +216,45 @@ impl NetworkProvider for WindowsNetworkProvider {
             let packets_sent = row.OutUcastPkts.saturating_add(row.OutNUcastPkts);
 
             let (dl_bps, ul_bps) = if is_up {
+                if is_physical {
+                    any_physical_up = true;
+                }
                 if let Some(prev) = self.prev.get_mut(&luid) {
                     let elapsed = now.duration_since(prev.at).as_secs_f64();
-                    let dl = compute_throughput_delta(prev.in_octets, bytes_received, elapsed);
-                    let ul = compute_throughput_delta(prev.out_octets, bytes_sent, elapsed);
-                    if dl.is_some() || ul.is_some() {
-                        any_delta = true;
+                    if elapsed < MIN_RATE_SAMPLE_SECS {
+                        prev.seq = seq;
+                        if prev.last_dl.is_some() || prev.last_ul.is_some() {
+                            all_any_delta = true;
+                            if is_physical {
+                                phys_any_delta = true;
+                            }
+                        }
+                        (prev.last_dl, prev.last_ul)
+                    } else {
+                        let dl = compute_throughput_delta(prev.in_octets, bytes_received, elapsed);
+                        let ul = compute_throughput_delta(prev.out_octets, bytes_sent, elapsed);
+                        if dl.is_some() || ul.is_some() {
+                            all_any_delta = true;
+                            if is_physical {
+                                phys_any_delta = true;
+                            }
+                        }
+                        prev.in_octets = bytes_received;
+                        prev.out_octets = bytes_sent;
+                        prev.last_dl = dl;
+                        prev.last_ul = ul;
+                        prev.at = now;
+                        prev.seq = seq;
+                        (dl, ul)
                     }
-                    prev.in_octets = bytes_received;
-                    prev.out_octets = bytes_sent;
-                    prev.at = now;
-                    prev.seq = seq;
-                    (dl, ul)
                 } else {
                     self.prev.insert(
                         luid,
                         PrevNetCounters {
                             in_octets: bytes_received,
                             out_octets: bytes_sent,
+                            last_dl: None,
+                            last_ul: None,
                             at: now,
                             seq,
                         },
@@ -233,7 +269,10 @@ impl NetworkProvider for WindowsNetworkProvider {
 
             if is_up {
                 if let Some(dl) = dl_bps {
-                    total_rx_bps = total_rx_bps.saturating_add(dl);
+                    all_rx_bps = all_rx_bps.saturating_add(dl);
+                    if is_physical {
+                        phys_rx_bps = phys_rx_bps.saturating_add(dl);
+                    }
                     sensors.push(SensorReading::ok(
                         net_sensors::iface_download_bps_id(luid),
                         format!("Network {alias} Download"),
@@ -253,7 +292,10 @@ impl NetworkProvider for WindowsNetworkProvider {
                 }
 
                 if let Some(ul) = ul_bps {
-                    total_tx_bps = total_tx_bps.saturating_add(ul);
+                    all_tx_bps = all_tx_bps.saturating_add(ul);
+                    if is_physical {
+                        phys_tx_bps = phys_tx_bps.saturating_add(ul);
+                    }
                     sensors.push(SensorReading::ok(
                         net_sensors::iface_upload_bps_id(luid),
                         format!("Network {alias} Upload"),
@@ -295,7 +337,7 @@ impl NetworkProvider for WindowsNetworkProvider {
             }
 
             interfaces.push(NetworkInterfaceInfo {
-                luid,
+                id: AdapterId::WindowsLuid(luid),
                 alias,
                 description,
                 interface_type: format_interface_type(row.Type),
@@ -317,6 +359,11 @@ impl NetworkProvider for WindowsNetworkProvider {
         // Prevent unbounded map growth when virtual or hotplug interfaces disappear.
         self.prev.retain(|_, entry| entry.seq == seq);
 
+        let (total_rx_bps, total_tx_bps, any_delta) = if any_physical_up {
+            (phys_rx_bps, phys_tx_bps, phys_any_delta)
+        } else {
+            (all_rx_bps, all_tx_bps, all_any_delta)
+        };
         let (total_download_bytes_per_sec, total_upload_bytes_per_sec) = if any_delta {
             sensors.push(SensorReading::ok(
                 net_sensors::ID_TOTAL_DOWNLOAD_BPS,
