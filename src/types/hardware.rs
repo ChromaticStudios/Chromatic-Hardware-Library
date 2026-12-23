@@ -152,8 +152,8 @@ pub struct GpuAdapterInfo {
     pub luid: u64,
     /// True if the adapter is a software/virtual renderer (e.g., WARP / Microsoft Basic Render Driver).
     pub is_software: bool,
-    /// Total dedicated video memory in bytes.
-    pub dedicated_vram_total_bytes: u64,
+    /// Total dedicated video memory in bytes, if reported by the OS/driver.
+    pub dedicated_vram_total_bytes: Option<u64>,
     /// Global dedicated video memory used across all processes in bytes (WDDM PDH).
     pub dedicated_vram_used_bytes: Option<u64>,
     /// Total shared system GPU memory in bytes.
@@ -471,8 +471,8 @@ pub struct SystemSnapshot {
     pub os: OsInfo,
     /// Firmware and board identification.
     pub hardware: HardwareIdentity,
-    /// Seconds elapsed since last boot.
-    pub uptime_seconds: u64,
+    /// Seconds elapsed since last boot, if available.
+    pub uptime_seconds: Option<u64>,
     /// Battery and AC power status.
     pub battery: BatteryInfo,
     /// Number of active processes, if enumerated.

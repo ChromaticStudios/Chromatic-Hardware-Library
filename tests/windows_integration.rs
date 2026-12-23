@@ -25,7 +25,7 @@ fn monitor_initializes_and_reads_live_hardware_without_admin() {
     assert!(first.cpu.info.logical_processors >= first.cpu.info.physical_cores);
 
     // System invariants
-    assert!(first.system.uptime_seconds > 0);
+    assert!(first.system.uptime_seconds.is_some_and(|s| s > 0));
     assert!(!first.system.os.build.is_empty());
     assert!(!first.system.os.hostname.is_empty());
 

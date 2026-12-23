@@ -97,7 +97,7 @@ impl SystemProvider for WindowsSystemProvider {
         Ok(SystemSnapshot {
             os: self.os.clone(),
             hardware: self.hardware.clone(),
-            uptime_seconds,
+            uptime_seconds: Some(uptime_seconds),
             battery,
             process_count,
             processes,

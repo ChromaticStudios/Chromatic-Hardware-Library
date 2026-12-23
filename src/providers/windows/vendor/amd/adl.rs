@@ -848,10 +848,10 @@ mod tests {
         let _ = session.read_adapters().expect("initial read_adapters");
         let pending_after_first = pending_adl_allocations();
         for _ in 0..20 {
-            let _adl_guard = ADL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            session
-                .refresh_adapters()
-                .expect("ADL refresh_adapters should succeed");
+            session.invalidate_adapter_cache();
+            let _ = session
+                .read_adapters()
+                .expect("ADL read_adapters should succeed");
         }
         let pending_after_refreshes = pending_adl_allocations();
         assert_eq!(

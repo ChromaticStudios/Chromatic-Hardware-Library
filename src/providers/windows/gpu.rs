@@ -569,7 +569,8 @@ impl GpuProvider for WindowsGpuProvider {
                 device_id: item.device_id,
                 luid: item.luid,
                 is_software: item.is_software,
-                dedicated_vram_total_bytes: item.dedicated_vram_total_bytes,
+                dedicated_vram_total_bytes: (item.dedicated_vram_total_bytes > 0)
+                    .then_some(item.dedicated_vram_total_bytes),
                 dedicated_vram_used_bytes: dedicated_used,
                 shared_memory_total_bytes: item.shared_memory_total_bytes,
                 shared_memory_used_bytes: shared_used,

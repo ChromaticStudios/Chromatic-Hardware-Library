@@ -30,7 +30,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         snap.system.os.architecture
     );
     println!("Hostname: {}", snap.system.os.hostname);
-    println!("Uptime: {} s", snap.system.uptime_seconds);
+    println!(
+        "Uptime: {}",
+        snap.system
+            .uptime_seconds
+            .map_or_else(|| "Unavailable".to_owned(), |s| format!("{s} s"))
+    );
     println!(
         "Board: {} / {} (BIOS: {} {})",
         snap.system
@@ -149,12 +154,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_or_else(|| "Unavailable".to_owned(), |v| format!("{v:.1}%"))
         );
         println!(
-            "  Global Dedicated VRAM: {} / {:.0} MiB",
+            "  Global Dedicated VRAM: {} / {}",
             gpu.dedicated_vram_used_bytes.map_or_else(
                 || "Unavailable".to_owned(),
                 |v| format!("{:.0} MiB", v as f64 / MIB)
             ),
-            gpu.dedicated_vram_total_bytes as f64 / MIB
+            gpu.dedicated_vram_total_bytes.map_or_else(
+                || "Unavailable".to_owned(),
+                |v| format!("{:.0} MiB", v as f64 / MIB)
+            )
         );
         println!(
             "  Global Shared Memory: {} / {:.0} MiB",

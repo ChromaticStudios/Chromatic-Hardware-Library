@@ -590,6 +590,7 @@ fn query_topology() -> (u32, u32, u32, Vec<CacheInfo>, Vec<u8>) {
                 .cast::<LOGICAL_PROCESSOR_RELATIONSHIP>()
                 .read_unaligned()
         };
+        // SAFETY: `offset + header_size <= valid_len` guarantees `Size` (4B) is in bounds.
         let record_size = unsafe {
             buffer
                 .as_ptr()

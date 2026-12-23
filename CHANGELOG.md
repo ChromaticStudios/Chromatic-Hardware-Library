@@ -2,6 +2,21 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.9.0-beta.1] — Pre-1.0 API Polish, FFI `// SAFETY:` & CI Gates (`beta` branch)
+
+Prepares CHL for the `v1.0.0` freeze by converting the last two sentinel-`0` public fields to `Option<u64>`, completing FFI `// SAFETY:` annotations, removing manual lock acquisition from ADL2 tests, expanding live Linux integration tests, and adding MSRV + `cargo-semver-checks` jobs to CI. (`stable` remains at `v0.8.0`.)
+
+### Breaking Changes (`0.8.0` → `0.9.0-beta.1`)
+- **`GpuAdapterInfo::dedicated_vram_total_bytes`**: Changed from `u64` to `Option<u64>` (`None` when unreported instead of `0`).
+- **`SystemSnapshot::uptime_seconds`**: Changed from `u64` to `Option<u64>` (`None` when `/proc/uptime` is unavailable instead of `0`).
+
+### Hardening, CI & Tests
+- **FFI `// SAFETY:` & turbofish (`windows/vendor/nvidia/nvml.rs`, `windows/cpu.rs`)**: Added explicit `// SAFETY:` comments and turbofish `core::mem::transmute::<*mut c_void, ...>()` annotations across all Windows NVML symbol loads and the `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX::Size` read.
+- **ADL2 test hygiene (`windows/vendor/amd/adl.rs`)**: Updated `adl_repeated_adapter_refresh_has_no_allocation_growth` to call `invalidate_adapter_cache()` + `read_adapters()` without manually acquiring `ADL_LOCK`.
+- **CI gates (`.github/workflows/ci.yml`)**: Added `msrv` (`1.88`) and `semver` (`cargo-semver-checks-action`, `continue-on-error: true` during `0.x` beta) jobs.
+- **Linux integration tests (`tests/linux_integration.rs`)**: Expanded from 2 to 6 tests covering `SharedMonitor`, `quick_summary()`, `read_selected()` + Prometheus filtering, `clear_caches()` repeated polling, and live `uptime_seconds.is_some()` / memory counters.
+- Updated `examples/detailed_report.rs`, `examples/dump_hardware.rs`, `tests/windows_integration.rs`, and `src/tests.rs` for `Option<u64>`.
+
 ## [0.8.0] — Linux Parity & Production Fixes (`stable` branch)
 
 Consolidates `v0.8.0-beta.1` and `v0.8.0-beta.2` into `stable`. Zero breaking public API changes; verified on Windows and Ubuntu 24.04.5 LTS Linux (GitHub Codespaces).

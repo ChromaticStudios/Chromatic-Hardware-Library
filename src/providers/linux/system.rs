@@ -58,8 +58,7 @@ impl Default for LinuxSystemProvider {
 
 impl SystemProvider for LinuxSystemProvider {
     fn read(&mut self, include_processes: bool) -> Result<SystemSnapshot, ChlError> {
-        let uptime_opt = read_uptime_from(Path::new("/proc/uptime"));
-        let uptime_seconds = uptime_opt.unwrap_or(0);
+        let uptime_seconds = read_uptime_from(Path::new("/proc/uptime"));
         let battery = read_linux_battery();
 
         let processes = if include_processes {
@@ -72,7 +71,7 @@ impl SystemProvider for LinuxSystemProvider {
             .map(|p| p.len() as u32)
             .or_else(count_proc_pids);
 
-        let mut sensors = vec![if let Some(secs) = uptime_opt {
+        let mut sensors = vec![if let Some(secs) = uptime_seconds {
             SensorReading::ok(
                 sys_sensors::ID_UPTIME,
                 "System Uptime",

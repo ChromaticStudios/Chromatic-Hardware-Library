@@ -66,7 +66,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "    \"architecture\": {},",
         json_escape(&snap.system.os.architecture)
     );
-    println!("    \"uptime_seconds\": {}", snap.system.uptime_seconds);
+    println!(
+        "    \"uptime_seconds\": {}",
+        json_opt_u64(snap.system.uptime_seconds)
+    );
     println!("  }},");
 
     println!("  \"hardware\": {{");
@@ -184,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("      \"is_software\": {},", gpu.is_software);
         println!(
             "      \"dedicated_vram_total_bytes\": {},",
-            gpu.dedicated_vram_total_bytes
+            json_opt_u64(gpu.dedicated_vram_total_bytes)
         );
         println!(
             "      \"dedicated_vram_used_bytes\": {},",
