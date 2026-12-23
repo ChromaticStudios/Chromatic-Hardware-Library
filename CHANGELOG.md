@@ -2,6 +2,26 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.7.0] — API & SemVer Freeze Release (`stable` branch)
+
+Consolidates `v0.7.0-beta.1` cleanly into `stable` (verified green on GitHub Actions `windows-latest` + `ubuntu-latest`, run `51214263726`). Pure user-mode by default (`default = ["prometheus"]`, zero custom drivers or PawnIO active by default).
+
+### Breaking Changes (`0.6.1` → `0.7.0`)
+- **`#[non_exhaustive]` on 15 additional public structs**: `CacheInfo`, `CpuInfo`, `GpuEngineUtilization`, `GpuAdapterInfo`, `PhysicalDiskInfo`, `LogicalVolumeInfo`, `OsInfo`, `HardwareIdentity`, `ProcessInfo`, `GpuProcessMemory`, `BatteryInfo`, `NetworkInterfaceInfo`, `HardwareAlert` (`types::hardware`), `SensorReading` (`types::sensor`), and `ProviderSet` (`providers`). Use `Default::default()` + field assignment or `ProviderSet::new(...)`.
+- **`providers::windows` and `providers::linux` made `pub(crate)`**: Concrete OS provider structs (`WindowsGpuProvider`, `LinuxCpuProvider`, etc.) are no longer exported as public SemVer surface; integrate through `HardwareMonitor`, `SharedMonitor`, provider traits, and `ProviderSet::new(...)`.
+- **Removed `MonitorState::Waiting`**: Lifecycle modes are now `MonitorState::Inactive` and `MonitorState::Active`. Use the new public `HardwareMonitor::clear_caches(&mut self)` / `SharedMonitor::clear_caches(&self)` to drop cached snapshots while keeping providers armed and open circuit breakers intact.
+- **Custom-provider `set_state(MonitorState::Inactive)` returns `Err(ChlError::InvalidConfig(_))`**: Monitors constructed via `with_providers()` cannot reconstruct custom providers on wake; call `clear_caches()` instead. `with_providers()` always initializes `state` to `MonitorState::Active`.
+- **Removed `ThermalSamplingMode` and `Exact2`**: Eliminated `MonitorConfig::thermal_sampling`, `with_thermal_sampling()`, `with_exact2_thermal()`, `average_exact2`, Linux `with_thermal_sampling()` constructors, and the `1 ms` `thread::sleep` held under `SharedMonitor`'s `Mutex`.
+- **Removed dead `DataSource::AmdAdlx` variant** (no ADLX backend exists in `0.x`).
+- **Gated `to_prometheus()` behind default-on `prometheus` feature**: `default = ["prometheus"]`; pass `default-features = false` to omit Prometheus formatting methods.
+
+### Added, Optimized & Hardened
+- Complete `Default` implementations for `HardwareSnapshot`, `SensorReading`, `HardwareAlert`, `CacheType` (`#[default] Unknown`), `CacheInfo`, `GpuEngineUtilization`, `GpuAdapterInfo`, `PhysicalDiskInfo`, `LogicalVolumeInfo`, `ProcessInfo`, `GpuProcessMemory`, and `NetworkInterfaceInfo`.
+- Added `ProviderSet::new(...)` and `HardwareSnapshot::quick_summary(&self) -> QuickSummary`.
+- **`SharedMonitor` hot-path improvements**: lazy `OnceLock` cached snapshot clone outside `inner.lock()`, non-blocking `SharedMonitor::quick_summary()` when `min_refresh_interval` is active, and `AcqRel`/`Acquire` ordering in `reset_metrics()`/`metrics()`.
+- Exposed `pub fn clear_caches()` on `HardwareMonitor` and `SharedMonitor` without touching the host process working set (`EmptyWorkingSet`).
+- Updated `docs/LIFECYCLE_AND_MODES.md`, `src/lib.rs` crate root doc (`default = ["prometheus"]`), and `.github/workflows/ci.yml` to verify `--no-default-features` clippy & tests on both Windows and Ubuntu.
+
 ## [0.7.0-beta.1] — API & SemVer Freeze Ahead of `v1.0.0` (`beta` branch)
 
 Resolves every remaining SemVer trap before freezing the `v1.0.0` public API surface, removes dead/blocking APIs, gates Prometheus export behind a default-on Cargo feature, and optimizes `SharedMonitor` concurrency and hot paths.

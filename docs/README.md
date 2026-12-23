@@ -35,8 +35,8 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 
 ## Branches & Versions
 
-- **`stable` (`v0.6.1`)**: Pure user-mode Windows 10/11 & native Linux monitoring (`default = []`, zero drivers or PawnIO active by default) — consolidates `v0.6.1-beta.1`..`beta.3` hardening (registry-backed `ProgramFilesDir` with `REG_EXPAND_SZ` & `..` guard, explicit `PDH_NO_DATA`/`PDH_CSTATUS_NO_INSTANCE` + bounded `PDH_MORE_DATA` retry, ADL2 `// SAFETY:` & rescan verification, Linux `CLOCK_BOOTTIME` suspend guard, atomic multi-socket RAPL baselines, `500 W` wrap ceiling, `read_dir` `hwmon` discovery & `Tdie`/`Package id` labels, `scope = Device` battery filtering with weighted symmetric rounding, `Unavailable` uptime, virtual PCI GPU IDs, and zero-warning Linux tests).
-- **`beta` (`v0.7.0-beta.1`)**: API & SemVer freeze ahead of `v1.0.0` (`#[non_exhaustive]` + `Default`, `pub(crate)` OS provider modules, `ProviderSet::new()`, removed `MonitorState::Waiting` / `ThermalSamplingMode` / `Exact2` / `DataSource::AmdAdlx`, default-on `prometheus` feature, `OnceLock` cached snapshot & non-blocking `SharedMonitor::quick_summary()`, `pub clear_caches()`).
+- **`stable` (`v0.7.0`)**: Pure user-mode Windows 10/11 & native Linux monitoring (`default = ["prometheus"]`, zero drivers or PawnIO active by default) — API & SemVer freeze ahead of `v1.0.0` (`#[non_exhaustive]` + `Default`, `pub(crate)` OS provider modules, `ProviderSet::new()`, removed `MonitorState::Waiting` / `ThermalSamplingMode` / `Exact2` / `DataSource::AmdAdlx`, default-on `prometheus` feature, `OnceLock` cached snapshot & non-blocking `SharedMonitor::quick_summary()`, `pub clear_caches()`, and CI `--no-default-features` verification).
+- **`beta` (`v0.7.0`)**: Synced with `v0.7.0`; staging branch for the next cycle (`v0.8.0` Linux parity).
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---
