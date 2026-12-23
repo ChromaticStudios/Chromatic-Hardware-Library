@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.9.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (aligned at `v0.9.0`) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.9.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **RC branch:** `beta` (`v1.0.0-rc.1`) | **PawnIO branch:** `CHL-PIO` (synced with `v0.9.0`)  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,8 +20,8 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.9.0` | **Pre-1.0 API freeze, hardened concurrency & cross-platform parity** (`default = ["prometheus"]`, pure user-mode, zero drivers or PawnIO active by default): `MonitorLoop`/`MonitorSubscription` + reentrancy-safe `on_alert`/`on_error` + post-stop disconnect guard, `SharedMonitor` poison cache clear, strong `#[non_exhaustive]` enums & `AdapterId`, `ProviderSet::builder()`, extended Linux battery (W/V/cycles/health), unified Win/Linux NVML throttle decode (`HardwareSlowdown`), cgroups v1/v2 `ContainerLimits` with ancestor walk, Linux `hwmon` chassis fans & voltages, and cached `thermal_throttle` probing. |
-| **Beta / Development** | `beta` | `0.9.0` | Aligned with `stable` at `v0.9.0` (ready for `v1.0.0-rc.1` soak & next cycle). |
-| **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
+| **Beta / Development** | `beta` | `1.0.0-rc.1` | 1-line API (`quick()`, `snapshot()`, `watch()`), SMBIOS Type 17/27/39 (RAM DIMMs, cooling devices, power supplies), Linux `hwmon` `power_sensors` (e.g. `corsair-psu`), and launch/marketing kit (`docs/LAUNCH_AND_MARKETING.md`). |
+| **PawnIO Experimental** | `CHL-PIO` | `0.9.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`), synced with `v0.9.0`. |
 
 ### User-Mode Scope & Platform Limits
 - **Linux RAPL (`/sys/class/powercap`)**: Reading `energy_uj` usually requires elevated read permissions; when restricted, CHL honestly reports `ReadingStatus::AccessDenied` rather than fabricating `0 W`.
@@ -57,9 +57,16 @@ let config = MonitorConfig::new()
 let mut monitor = HardwareMonitor::with_config(config)?;
 ```
 
-## Quick Start (3-Line & Full Examples)
+## Quick Start (1-Line, 3-Line & Full Examples)
 
-Need Watts, temperature, or usage right away? CHL gives you 1-liner shortcuts on both `HardwareMonitor` / `SharedMonitor` and `HardwareSnapshot`:
+On `v1.0.0-rc.1` (`beta`), getting hardware metrics is literally one line:
+
+```rust
+let q = chromatic_hardware::quick()?;
+println!("GPU: {:?} W | {:?} °C | RAM: {:?}%", q.gpu_power_watts, q.gpu_temp_celsius, q.memory_usage_percent);
+```
+
+Need Watts, temperature, or usage with an explicit monitor instance? CHL gives you 1-liner shortcuts on both `HardwareMonitor` / `SharedMonitor` and `HardwareSnapshot`:
 
 ```rust
 use chromatic_hardware::prelude::*;

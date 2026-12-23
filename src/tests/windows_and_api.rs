@@ -332,3 +332,106 @@ fn v090_beta6_monitor_loop_stop_unblocks_subscription_recv() {
     );
     drop(monitor_loop);
 }
+
+#[test]
+fn v100_rc1_easy_one_line_api_smoke() {
+    let q = crate::quick().expect("quick()");
+    let snap = crate::snapshot().expect("snapshot()");
+    assert!(q.memory_usage_percent.is_some() || !snap.memory.is_ok());
+    assert!(snap.providers_ok() || snap.is_degraded());
+}
+
+#[test]
+fn v100_rc1_thermal_power_sensors_in_lookup_and_error_scan() {
+    let id = SensorId::new("thermal.hwmon.hwmon3.power1");
+    let mut reading = SensorReading::unavailable(
+        id.clone(),
+        "corsair-psu (power total)",
+        HardwareCategory::Thermal,
+        SensorUnit::Watts,
+        DataSource::Hwmon,
+    );
+    reading.status = ReadingStatus::IoFault("simulated power fault".to_owned());
+
+    let snap = HardwareSnapshot {
+        thermal: ThermalSnapshot {
+            power_sensors: vec![reading],
+            ..ThermalSnapshot::default()
+        },
+        ..HardwareSnapshot::default()
+    };
+    assert!(snap.sensor(id.as_ref()).is_some());
+    assert!(snap.has_sensor_errors());
+}
+
+#[cfg(windows)]
+#[test]
+fn v100_rc1_smbios_type_17_27_39_parsing() {
+    // RawSMBIOSData header (8 bytes)
+    let mut buf = vec![0u8, 3, 2, 0, 0, 0, 0, 0];
+
+    // Type 17: Memory Device (formatted_len = 0x22 = 34)
+    let mut t17 = vec![0u8; 0x22];
+    t17[0] = 17;
+    t17[1] = 0x22;
+    // size_raw at 0x0C..0x0E = 16384 MiB (16 GiB)
+    t17[0x0C..0x0E].copy_from_slice(&16384u16.to_le_bytes());
+    t17[0x10] = 1; // locator
+    t17[0x12] = 0x22; // DDR5
+    t17[0x15..0x17].copy_from_slice(&4800u16.to_le_bytes()); // rated
+    t17[0x17] = 2; // manufacturer
+    t17[0x1A] = 3; // part_number
+    t17[0x20..0x22].copy_from_slice(&6000u16.to_le_bytes()); // configured (preferred)
+    buf.extend_from_slice(&t17);
+    buf.extend_from_slice(b"DIMM_A1\0Corsair\0CMK32GX5M2\0\0");
+
+    // Type 27: Cooling Device (formatted_len = 0x0F = 15)
+    let mut t27 = vec![0u8; 0x0F];
+    t27[0] = 27;
+    t27[1] = 0x0F;
+    t27[0x06] = 0x03; // Fan
+    t27[0x0C..0x0E].copy_from_slice(&1800u16.to_le_bytes());
+    t27[0x0E] = 1; // description
+    buf.extend_from_slice(&t27);
+    buf.extend_from_slice(b"CPU Cooler Fan\0\0");
+
+    // Type 39: System Power Supply (formatted_len = 0x10 = 16)
+    let mut t39 = vec![0u8; 0x10];
+    t39[0] = 39;
+    t39[1] = 0x10;
+    t39[0x06] = 1; // name
+    t39[0x07] = 2; // manufacturer
+    t39[0x0A] = 3; // model_part_number
+    t39[0x0C..0x0E].copy_from_slice(&850u16.to_le_bytes());
+    buf.extend_from_slice(&t39);
+    buf.extend_from_slice(b"RM850x\0Corsair\0CP-9020200\0\0");
+
+    // End of table (Type 127)
+    buf.extend_from_slice(&[127, 4, 0, 0, 0, 0]);
+
+    let table_len = (buf.len() - 8) as u32;
+    buf[4..8].copy_from_slice(&table_len.to_le_bytes());
+
+    let parsed = crate::providers::windows::system::parse_smbios_rsmb(&buf);
+    assert_eq!(parsed.memory_modules.len(), 1);
+    let dimm = &parsed.memory_modules[0];
+    assert_eq!(dimm.locator.as_deref(), Some("DIMM_A1"));
+    assert_eq!(dimm.size_bytes, Some(16 * 1024 * 1024 * 1024));
+    assert_eq!(dimm.memory_type.as_deref(), Some("DDR5"));
+    assert_eq!(dimm.speed_mts, Some(6000));
+    assert_eq!(dimm.manufacturer.as_deref(), Some("Corsair"));
+    assert_eq!(dimm.part_number.as_deref(), Some("CMK32GX5M2"));
+
+    assert_eq!(parsed.cooling_devices.len(), 1);
+    let cool = &parsed.cooling_devices[0];
+    assert_eq!(cool.device_type, "Fan");
+    assert_eq!(cool.nominal_rpm, Some(1800));
+    assert_eq!(cool.description.as_deref(), Some("CPU Cooler Fan"));
+
+    assert_eq!(parsed.power_supplies.len(), 1);
+    let psu = &parsed.power_supplies[0];
+    assert_eq!(psu.name.as_deref(), Some("RM850x"));
+    assert_eq!(psu.manufacturer.as_deref(), Some("Corsair"));
+    assert_eq!(psu.model_part_number.as_deref(), Some("CP-9020200"));
+    assert_eq!(psu.max_power_watts, Some(850));
+}

@@ -7,7 +7,9 @@ use crate::providers::linux::parsers::{
     parse_cgroup_v1_cpu_quota, parse_cgroup_v2_limits, parse_proc_cpuinfo, parse_proc_self_cgroup,
 };
 use crate::providers::linux::system::{read_linux_battery_in, read_linux_container_limits_in};
-use crate::providers::linux::thermal::read_hwmon_fans_and_voltages_in;
+use crate::providers::linux::thermal::{
+    read_hwmon_fans_and_voltages_in, read_hwmon_power_sensors_in,
+};
 use crate::types::SensorUnit;
 
 fn make_temp_dir(prefix: &str) -> std::path::PathBuf {
@@ -188,4 +190,37 @@ fn v090_beta6_cgroup_v2_ancestor_walk_and_v1_cpu_preserves_mem_current() {
     assert_eq!(v1_limits.memory_limit_bytes, None);
     assert_eq!(v1_limits.memory_current_bytes, Some(5_242_880));
     assert_eq!(v1_limits.cpu_quota_cores, Some(2.0));
+}
+
+#[test]
+fn v100_rc1_linux_hwmon_power_sensors() {
+    let root = make_temp_dir("chl_hwmon_pwr");
+    let chip = root.join("hwmon3");
+    fs::create_dir_all(&chip).expect("create hwmon3");
+    fs::write(chip.join("name"), "corsair-psu\n").expect("write name");
+    fs::write(chip.join("power1_label"), "power total\n").expect("write power1_label");
+    fs::write(chip.join("power1_input"), "312500000\n").expect("write power1_input");
+    fs::write(chip.join("power2_label"), "avg rail\n").expect("write power2_label");
+    fs::write(chip.join("power2_average"), "45000000\n").expect("write power2_average");
+
+    let power = read_hwmon_power_sensors_in(&root);
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(power.len(), 2);
+    assert_eq!(power[0].unit, SensorUnit::Watts);
+    assert!(power[0].name.contains("corsair-psu"));
+    assert!(power[0].name.contains("power total"));
+    let w1 = power[0]
+        .value
+        .as_ref()
+        .and_then(|v| v.as_f64())
+        .expect("power1 float");
+    assert!((w1 - 312.5).abs() < 1e-6);
+
+    let w2 = power[1]
+        .value
+        .as_ref()
+        .and_then(|v| v.as_f64())
+        .expect("power2 float");
+    assert!((w2 - 45.0).abs() < 1e-6);
 }

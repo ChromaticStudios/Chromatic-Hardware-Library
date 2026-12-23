@@ -254,28 +254,14 @@ fn query_smbios_identity() -> HardwareIdentity {
     // SAFETY: Calling with `None` returns required byte size for the RSMB firmware table.
     let size = unsafe { GetSystemFirmwareTable(provider, 0, None) };
     if size == 0 {
-        return HardwareIdentity {
-            system_manufacturer: None,
-            system_product: None,
-            baseboard_manufacturer: None,
-            baseboard_product: None,
-            bios_vendor: None,
-            bios_version: None,
-        };
+        return HardwareIdentity::default();
     }
 
     let mut buf = vec![0u8; size as usize];
     // SAFETY: `buf` has `size` writable bytes.
     let written = unsafe { GetSystemFirmwareTable(provider, 0, Some(&mut buf)) };
     if written == 0 {
-        return HardwareIdentity {
-            system_manufacturer: None,
-            system_product: None,
-            baseboard_manufacturer: None,
-            baseboard_product: None,
-            bios_vendor: None,
-            bios_version: None,
-        };
+        return HardwareIdentity::default();
     }
 
     parse_smbios_rsmb(&buf[..(written as usize).min(buf.len())])
@@ -283,14 +269,7 @@ fn query_smbios_identity() -> HardwareIdentity {
 
 /// Pure-Rust bounds-checked parser for Windows `RawSMBIOSData` (`RSMB` firmware table).
 pub(crate) fn parse_smbios_rsmb(buf: &[u8]) -> HardwareIdentity {
-    let mut id = HardwareIdentity {
-        system_manufacturer: None,
-        system_product: None,
-        baseboard_manufacturer: None,
-        baseboard_product: None,
-        bios_vendor: None,
-        bios_version: None,
-    };
+    let mut id = HardwareIdentity::default();
 
     // Windows RawSMBIOSData header is 8 bytes: 4 version/revision bytes + 4-byte LE Length.
     if buf.len() < 8 {
@@ -381,6 +360,96 @@ pub(crate) fn parse_smbios_rsmb(buf: &[u8]) -> HardwareIdentity {
                 if id.baseboard_product.is_none() {
                     id.baseboard_product = get_str(0x05);
                 }
+            }
+            17 => {
+                if formatted_len >= 0x0E {
+                    let size_raw = u16::from_le_bytes([buf[pos + 0x0C], buf[pos + 0x0D]]);
+                    if size_raw != 0 && size_raw != 0xFFFF {
+                        let size_bytes = if size_raw == 0x7FFF && formatted_len >= 0x20 {
+                            let mib = u32::from_le_bytes([
+                                buf[pos + 0x1C],
+                                buf[pos + 0x1D],
+                                buf[pos + 0x1E],
+                                buf[pos + 0x1F],
+                            ]);
+                            (mib != 0).then_some(u64::from(mib) * 1024 * 1024)
+                        } else if size_raw & 0x8000 != 0 {
+                            Some(u64::from(size_raw & 0x7FFF) * 1024)
+                        } else {
+                            Some(u64::from(size_raw) * 1024 * 1024)
+                        };
+                        let memory_type = (0x12 < formatted_len)
+                            .then(|| match buf[pos + 0x12] {
+                                0x12 => Some("DDR"),
+                                0x13 => Some("DDR2"),
+                                0x18 => Some("DDR3"),
+                                0x1A => Some("DDR4"),
+                                0x1B => Some("LPDDR"),
+                                0x1C => Some("LPDDR2"),
+                                0x1D => Some("LPDDR3"),
+                                0x1E => Some("LPDDR4"),
+                                0x22 => Some("DDR5"),
+                                0x23 => Some("LPDDR5"),
+                                _ => None,
+                            })
+                            .flatten()
+                            .map(str::to_owned);
+                        let configured_speed = (formatted_len >= 0x22)
+                            .then(|| u16::from_le_bytes([buf[pos + 0x20], buf[pos + 0x21]]))
+                            .filter(|&v| v != 0 && v < 0xFFFF)
+                            .map(u32::from);
+                        let rated_speed = (formatted_len >= 0x17)
+                            .then(|| u16::from_le_bytes([buf[pos + 0x15], buf[pos + 0x16]]))
+                            .filter(|&v| v != 0 && v < 0xFFFF)
+                            .map(u32::from);
+                        id.memory_modules.push(crate::types::MemoryModuleInfo {
+                            locator: get_str(0x10),
+                            size_bytes,
+                            memory_type,
+                            speed_mts: configured_speed.or(rated_speed),
+                            manufacturer: get_str(0x17),
+                            part_number: get_str(0x1A),
+                        });
+                    }
+                }
+            }
+            27 => {
+                if formatted_len >= 0x07 {
+                    let device_type = match buf[pos + 0x06] & 0x1F {
+                        0x03 => "Fan",
+                        0x04 => "Centrifugal Blower",
+                        0x05 => "Chip Fan",
+                        0x06 => "Cabinet Fan",
+                        0x07 => "Power Supply Fan",
+                        0x08 => "Heat Pipe",
+                        0x09 => "Integrated Refrigeration",
+                        0x10 => "Active Cooling",
+                        0x11 => "Passive Cooling",
+                        _ => "Other",
+                    }
+                    .to_owned();
+                    let nominal_rpm = (formatted_len >= 0x0E)
+                        .then(|| u16::from_le_bytes([buf[pos + 0x0C], buf[pos + 0x0D]]))
+                        .filter(|&v| v != 0 && v != 0x8000)
+                        .map(u32::from);
+                    id.cooling_devices.push(crate::types::CoolingDeviceInfo {
+                        description: get_str(0x0E),
+                        device_type,
+                        nominal_rpm,
+                    });
+                }
+            }
+            39 => {
+                let max_power_watts = (formatted_len >= 0x0E)
+                    .then(|| u16::from_le_bytes([buf[pos + 0x0C], buf[pos + 0x0D]]))
+                    .filter(|&v| v != 0 && v != 0x8000)
+                    .map(u32::from);
+                id.power_supplies.push(crate::types::PowerSupplyInfo {
+                    name: get_str(0x06),
+                    manufacturer: get_str(0x07),
+                    model_part_number: get_str(0x0A),
+                    max_power_watts,
+                });
             }
             127 => break, // End-of-table SMBIOS marker
             _ => {}

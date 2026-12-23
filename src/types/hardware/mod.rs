@@ -466,6 +466,53 @@ pub struct OsInfo {
     pub hostname: String,
 }
 
+/// Installed RAM DIMM / memory module metadata from SMBIOS Type 17.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MemoryModuleInfo {
+    /// Physical slot / device locator label (e.g., `"DIMM_A1"`).
+    pub locator: Option<String>,
+    /// Module capacity in bytes, if reported.
+    pub size_bytes: Option<u64>,
+    /// Memory technology string (e.g., `"DDR4"`, `"DDR5"`, `"LPDDR5"`).
+    pub memory_type: Option<String>,
+    /// Configured (or rated fallback) memory transfer speed in MT/s.
+    pub speed_mts: Option<u32>,
+    /// Module manufacturer string, if exposed by firmware.
+    pub manufacturer: Option<String>,
+    /// Module part number, if exposed by firmware.
+    pub part_number: Option<String>,
+}
+
+/// System power supply metadata from SMBIOS Type 39.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct PowerSupplyInfo {
+    /// Friendly PSU name from firmware, if exposed.
+    pub name: Option<String>,
+    /// PSU manufacturer, if exposed.
+    pub manufacturer: Option<String>,
+    /// Model / part number, if exposed.
+    pub model_part_number: Option<String>,
+    /// Rated maximum output power in Watts, if reported.
+    pub max_power_watts: Option<u32>,
+}
+
+/// System cooling device metadata from SMBIOS Type 27.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CoolingDeviceInfo {
+    /// Optional firmware description of the cooling device.
+    pub description: Option<String>,
+    /// Cooling device classification (e.g., `"Fan"`, `"Heat Pipe"`, `"Active Cooling"`).
+    pub device_type: String,
+    /// Nominal rotational speed in RPM, if reported.
+    pub nominal_rpm: Option<u32>,
+}
+
 /// System hardware / firmware identity from SMBIOS.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -483,6 +530,12 @@ pub struct HardwareIdentity {
     pub bios_vendor: Option<String>,
     /// BIOS version (SMBIOS Type 0), if exposed.
     pub bios_version: Option<String>,
+    /// Populated memory modules (SMBIOS Type 17), when exposed by firmware.
+    pub memory_modules: Vec<MemoryModuleInfo>,
+    /// System power supply descriptors (SMBIOS Type 39), when exposed by firmware.
+    pub power_supplies: Vec<PowerSupplyInfo>,
+    /// System cooling device descriptors (SMBIOS Type 27), when exposed by firmware.
+    pub cooling_devices: Vec<CoolingDeviceInfo>,
 }
 
 /// Summary of an active OS process.
@@ -678,6 +731,8 @@ pub struct ThermalSnapshot {
     pub fans: Vec<SensorReading>,
     /// Motherboard/chipset voltage readings in Volts (Linux `hwmon` `in*_input`).
     pub voltages: Vec<SensorReading>,
+    /// Hardware power sensor readings in Watts (Linux `hwmon` `power*_input` / `power*_average`, e.g., PSU).
+    pub power_sensors: Vec<SensorReading>,
 }
 
 /// Complete snapshot across all hardware monitoring categories.
@@ -848,6 +903,7 @@ impl HardwareSnapshot {
             self.thermal.sensors.as_slice(),
             self.thermal.fans.as_slice(),
             self.thermal.voltages.as_slice(),
+            self.thermal.power_sensors.as_slice(),
         ]
         .into_iter()
         .flatten()
@@ -880,6 +936,7 @@ impl HardwareSnapshot {
             || any_err(&self.thermal.sensors)
             || any_err(&self.thermal.fans)
             || any_err(&self.thermal.voltages)
+            || any_err(&self.thermal.power_sensors)
     }
 
     /// Returns `true` if any hardware provider failed OR any individual sensor recorded an error.

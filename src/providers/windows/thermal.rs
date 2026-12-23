@@ -56,6 +56,7 @@ impl ThermalProvider for WindowsThermalProvider {
             )],
             fans: Vec::new(),
             voltages: Vec::new(),
+            power_sensors: Vec::new(),
         };
 
         if !self.enabled {
@@ -109,6 +110,7 @@ impl ThermalProvider for WindowsThermalProvider {
             sensors,
             fans: Vec::new(),
             voltages: Vec::new(),
+            power_sensors: Vec::new(),
         })
     }
 }

@@ -2,6 +2,19 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [1.0.0-rc.1] — 1-Line API, SMBIOS RAM/PSU/Cooling, `hwmon` Power & Launch Kit (`beta` branch)
+
+Release candidate for `v1.0.0`, keeping `default = ["prometheus"]` pure user-mode with zero new crate dependencies. (`stable` remains at `v0.9.0`; `CHL-PIO` is synced with `v0.9.0`.)
+
+### Added
+- **Ultra-simple 1-line API (`src/easy.rs`)**: Added `quick()`, `snapshot()`, and `watch(interval)` backed by a lazy process-wide `SharedMonitor` (re-exported at the crate root and in `prelude::*`). Transient initialization errors are never permanently cached.
+- **Richer firmware hardware identity (`HardwareIdentity`, `windows/system.rs`)**:
+  - Added `MemoryModuleInfo` (**SMBIOS Type 17**: locator, capacity, DDR/LPDDR type, configured/rated MT/s, manufacturer, part number).
+  - Added `CoolingDeviceInfo` (**SMBIOS Type 27**: type classification, nominal RPM, description).
+  - Added `PowerSupplyInfo` (**SMBIOS Type 39**: name, manufacturer, model/part number, max output Watts).
+- **Linux `hwmon` power sensors (`ThermalSnapshot::power_sensors`, `linux/thermal.rs`)**: Scans `power*_input` / `power*_average` (µW → W, `SensorUnit::Watts`, e.g., digital PSUs like `corsair-psu`) and includes them in `flatten_category_sensors()`, `HardwareSnapshot::sensor()`, and `has_sensor_errors()`.
+- **Marketing & launch kit (`docs/LAUNCH_AND_MARKETING.md`)**: Ready-to-use launch copy for `r/rust`, `Show HN`, *This Week in Rust*, `Lobste.rs`, Discord, and X/Bluesky plus positioning vs LibreHardwareMonitor / `sysinfo` and benchmark/demo checklist.
+
 ## [0.9.0] — Pre-1.0 API Freeze, Concurrency Hardening & Cross-Platform Parity (`stable` branch)
 
 Consolidated promotion of `v0.9.0-beta.1` through `v0.9.0-beta.6` into `stable` (`default = ["prometheus"]`, pure user-mode, zero new dependencies, zero `experimental-pawnio` enabled by default).
