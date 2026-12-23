@@ -592,6 +592,9 @@ impl GpuProvider for WindowsGpuProvider {
                 revision: item.revision,
                 vram_type: vendor.as_ref().and_then(|v| v.vram_type.clone()),
                 vram_bandwidth_mbps: vendor.as_ref().and_then(|v| v.vram_bandwidth_mbps),
+                throttle_reasons: vendor
+                    .as_ref()
+                    .map_or_else(Vec::new, |v| v.throttle_reasons.clone()),
             });
         }
 

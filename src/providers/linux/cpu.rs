@@ -55,7 +55,11 @@ impl LinuxCpuProvider {
     #[must_use]
     pub fn new() -> Self {
         let (parsed, topology_available) = match fs::read_to_string("/proc/cpuinfo") {
-            Ok(s) => (parse_proc_cpuinfo(&s), true),
+            Ok(s) => {
+                let p = parse_proc_cpuinfo(&s);
+                let ok = p.physical_cores > 0 && p.logical_processors > 0;
+                (p, ok)
+            }
             Err(_) => (
                 LinuxCpuInfo {
                     name: "Unknown CPU".to_owned(),
@@ -289,6 +293,8 @@ impl CpuProvider for LinuxCpuProvider {
             ));
         }
 
+        let thermal_throttle_count = read_linux_thermal_throttle_count(core_count);
+
         Ok(CpuSnapshot {
             info: self.info.clone(),
             total_utilization_percent,
@@ -298,8 +304,44 @@ impl CpuProvider for LinuxCpuProvider {
             per_core_frequency_mhz,
             package_temperature_celsius,
             package_power_watts,
+            thermal_throttle_count,
             sensors,
         })
+    }
+}
+
+fn read_linux_thermal_throttle_count(core_count: usize) -> Option<u64> {
+    let mut pkg_seen = std::collections::BTreeSet::new();
+    let mut pkg_sum: u64 = 0;
+    let mut any_pkg = false;
+    let mut core_sum: u64 = 0;
+    let mut any_core = false;
+
+    for idx in 0..core_count {
+        let base = format!("/sys/devices/system/cpu/cpu{idx}");
+        let pkg_path = format!("{base}/thermal_throttle/package_throttle_count");
+        if let Some(cnt) = read_trimmed(Path::new(&pkg_path)).and_then(|s| s.parse::<u64>().ok()) {
+            let pkg_id = read_trimmed(Path::new(&format!("{base}/topology/physical_package_id")))
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(idx as u32);
+            if pkg_seen.insert(pkg_id) {
+                pkg_sum = pkg_sum.saturating_add(cnt);
+                any_pkg = true;
+            }
+        }
+        let core_path = format!("{base}/thermal_throttle/core_throttle_count");
+        if let Some(cnt) = read_trimmed(Path::new(&core_path)).and_then(|s| s.parse::<u64>().ok()) {
+            core_sum = core_sum.saturating_add(cnt);
+            any_core = true;
+        }
+    }
+
+    if any_pkg {
+        Some(pkg_sum)
+    } else if any_core {
+        Some(core_sum)
+    } else {
+        None
     }
 }
 

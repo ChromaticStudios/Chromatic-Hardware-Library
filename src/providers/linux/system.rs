@@ -5,7 +5,9 @@ use std::path::Path;
 
 use crate::error::ChlError;
 use crate::providers::SystemProvider;
-use crate::providers::linux::parsers::{parse_battery_info, parse_os_release, parse_proc_uptime};
+use crate::providers::linux::parsers::{
+    parse_battery_info, parse_cgroup_v2_limits, parse_os_release, parse_proc_uptime,
+};
 use crate::providers::linux::read_trimmed;
 use crate::sensors::system as sys_sensors;
 use crate::types::{
@@ -100,11 +102,14 @@ impl SystemProvider for LinuxSystemProvider {
             ));
         }
 
+        let container_limits = read_linux_container_limits();
+
         Ok(SystemSnapshot {
             os: self.os.clone(),
             hardware: self.hardware.clone(),
             uptime_seconds,
             battery,
+            container_limits,
             process_count,
             processes,
             sensors,
@@ -291,5 +296,102 @@ pub(crate) fn read_linux_battery_in(root: &Path) -> BatteryInfo {
     } else {
         None
     };
-    parse_battery_info(Some(has_battery), ac_online, capacity, status)
+    let mut info = parse_battery_info(Some(has_battery), ac_online, capacity, status);
+    if has_battery {
+        let (power_watts, voltage_volts, cycle_count, health_percent) =
+            read_extended_battery_stats_in(root);
+        info.power_watts = power_watts;
+        info.voltage_volts = voltage_volts;
+        info.cycle_count = cycle_count;
+        info.health_percent = health_percent;
+    }
+    info
+}
+
+fn read_extended_battery_stats_in(
+    root: &Path,
+) -> (Option<f64>, Option<f64>, Option<u32>, Option<f64>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return (None, None, None, None);
+    };
+    let mut total_power_w = 0.0f64;
+    let mut any_power = false;
+    let mut voltage_v: Option<f64> = None;
+    let mut cycle_count: Option<u32> = None;
+    let mut full_sum: u128 = 0;
+    let mut design_sum: u128 = 0;
+
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !read_trimmed(&dir.join("type")).is_some_and(|k| k.eq_ignore_ascii_case("Battery")) {
+            continue;
+        }
+        if read_trimmed(&dir.join("scope")).is_some_and(|s| s.trim().eq_ignore_ascii_case("Device"))
+        {
+            continue;
+        }
+        let v_uv = read_trimmed(&dir.join("voltage_now")).and_then(|s| s.parse::<u64>().ok());
+        if voltage_v.is_none()
+            && let Some(uv) = v_uv
+            && uv > 0
+        {
+            voltage_v = Some(uv as f64 / 1_000_000.0);
+        }
+        if let Some(pw) = read_trimmed(&dir.join("power_now"))
+            .and_then(|s| s.parse::<i64>().ok())
+            .map(|uw| (uw.unsigned_abs() as f64) / 1_000_000.0)
+            .or_else(|| {
+                let i_ua =
+                    read_trimmed(&dir.join("current_now")).and_then(|s| s.parse::<i64>().ok())?;
+                let uv = v_uv?;
+                Some((i_ua.unsigned_abs() as f64 * uv as f64) / 1_000_000_000_000.0)
+            })
+            && pw.is_finite()
+        {
+            total_power_w += pw;
+            any_power = true;
+        }
+        if cycle_count.is_none() {
+            cycle_count =
+                read_trimmed(&dir.join("cycle_count")).and_then(|s| s.parse::<u32>().ok());
+        }
+        if let (Some(full), Some(design)) = (
+            read_trimmed(&dir.join("energy_full")).and_then(|s| s.parse::<u64>().ok()),
+            read_trimmed(&dir.join("energy_full_design")).and_then(|s| s.parse::<u64>().ok()),
+        ) && design > 0
+        {
+            full_sum = full_sum.saturating_add(u128::from(full));
+            design_sum = design_sum.saturating_add(u128::from(design));
+        } else if let (Some(full), Some(design)) = (
+            read_trimmed(&dir.join("charge_full")).and_then(|s| s.parse::<u64>().ok()),
+            read_trimmed(&dir.join("charge_full_design")).and_then(|s| s.parse::<u64>().ok()),
+        ) && design > 0
+        {
+            full_sum = full_sum.saturating_add(u128::from(full));
+            design_sum = design_sum.saturating_add(u128::from(design));
+        }
+    }
+
+    let health_percent =
+        (design_sum > 0).then(|| ((full_sum as f64 / design_sum as f64) * 100.0).clamp(0.0, 100.0));
+    (
+        any_power.then_some(total_power_w),
+        voltage_v,
+        cycle_count,
+        health_percent,
+    )
+}
+
+fn read_linux_container_limits() -> Option<crate::types::ContainerLimits> {
+    let mem_max = read_trimmed(Path::new("/sys/fs/cgroup/memory.max"));
+    let mem_cur = read_trimmed(Path::new("/sys/fs/cgroup/memory.current"));
+    let cpu_max = read_trimmed(Path::new("/sys/fs/cgroup/cpu.max"));
+    if let Some(limits) =
+        parse_cgroup_v2_limits(mem_max.as_deref(), mem_cur.as_deref(), cpu_max.as_deref())
+    {
+        return Some(limits);
+    }
+    let v1_max = read_trimmed(Path::new("/sys/fs/cgroup/memory/memory.limit_in_bytes"));
+    let v1_cur = read_trimmed(Path::new("/sys/fs/cgroup/memory/memory.usage_in_bytes"));
+    parse_cgroup_v2_limits(v1_max.as_deref(), v1_cur.as_deref(), None)
 }

@@ -99,6 +99,7 @@ impl SystemProvider for WindowsSystemProvider {
             hardware: self.hardware.clone(),
             uptime_seconds: Some(uptime_seconds),
             battery,
+            container_limits: None,
             process_count,
             processes,
             sensors,
@@ -404,6 +405,10 @@ fn query_battery_info() -> BatteryInfo {
             charge_percent: None,
             charge_state: BatteryChargeState::Unknown,
             remaining_seconds: None,
+            power_watts: None,
+            voltage_volts: None,
+            cycle_count: None,
+            health_percent: None,
         };
     }
 
@@ -442,6 +447,10 @@ fn query_battery_info() -> BatteryInfo {
         charge_percent,
         charge_state,
         remaining_seconds,
+        power_watts: None,
+        voltage_volts: None,
+        cycle_count: None,
+        health_percent: None,
     }
 }
 

@@ -63,6 +63,8 @@ type NvmlDeviceGetPowerUsageFn =
     unsafe extern "C" fn(device: NvmlDevice, power: *mut c_uint) -> c_uint;
 type NvmlDeviceGetUtilizationRatesFn =
     unsafe extern "C" fn(device: NvmlDevice, utilization: *mut NvmlUtilization) -> c_uint;
+type NvmlDeviceGetCurrentClocksThrottleReasonsFn =
+    unsafe extern "C" fn(device: NvmlDevice, reasons: *mut u64) -> c_uint;
 
 /// Normalized telemetry for one NVIDIA GPU reported by `libnvidia-ml.so.1`.
 #[derive(Debug, Clone)]
@@ -79,6 +81,7 @@ pub(crate) struct LinuxNvmlGpu {
     pub core_clock_mhz: Option<u32>,
     pub memory_clock_mhz: Option<u32>,
     pub power_watts: Option<f64>,
+    pub throttle_reasons: Vec<crate::types::ThrottleReason>,
 }
 
 /// RAII guard for a `dlopen` handle ensuring `dlclose` runs on every exit path.
@@ -111,6 +114,7 @@ pub(crate) struct LinuxNvmlSession {
     get_clock_fn: Option<NvmlDeviceGetClockInfoFn>,
     get_power_fn: Option<NvmlDeviceGetPowerUsageFn>,
     get_util_fn: Option<NvmlDeviceGetUtilizationRatesFn>,
+    get_throttle_fn: Option<NvmlDeviceGetCurrentClocksThrottleReasonsFn>,
 }
 
 fn load_sym(handle: &DlHandle, name: &CStr) -> Option<*mut c_void> {
@@ -183,6 +187,16 @@ impl LinuxNvmlSession {
             // SAFETY: Symbol matches `NvmlDeviceGetUtilizationRatesFn` C ABI signature.
             unsafe { core::mem::transmute::<*mut c_void, NvmlDeviceGetUtilizationRatesFn>(p) }
         });
+        let get_throttle_fn = load_sym(&handle, c"nvmlDeviceGetCurrentClocksThrottleReasons").map(
+            |p| {
+                // SAFETY: Symbol matches `NvmlDeviceGetCurrentClocksThrottleReasonsFn` C ABI signature.
+                unsafe {
+                    core::mem::transmute::<*mut c_void, NvmlDeviceGetCurrentClocksThrottleReasonsFn>(
+                        p,
+                    )
+                }
+            },
+        );
 
         Some(Self {
             _handle: handle,
@@ -197,6 +211,7 @@ impl LinuxNvmlSession {
             get_clock_fn,
             get_power_fn,
             get_util_fn,
+            get_throttle_fn,
         })
     }
 
@@ -310,6 +325,33 @@ impl LinuxNvmlSession {
                 (unsafe { f(dev, &mut util) } == NVML_SUCCESS).then(|| f64::from(util.gpu.min(100)))
             });
 
+            let throttle_reasons = self
+                .get_throttle_fn
+                .and_then(|f| {
+                    let mut bits: u64 = 0;
+                    // SAFETY: `bits` is a valid writable `u64`.
+                    (unsafe { f(dev, &mut bits) } == NVML_SUCCESS && bits != 0).then(|| {
+                        let mut out = Vec::new();
+                        if bits & 0x01 != 0 {
+                            out.push(crate::types::ThrottleReason::Idle);
+                        }
+                        if bits & 0x04 != 0 {
+                            out.push(crate::types::ThrottleReason::SoftwarePowerCap);
+                        }
+                        if bits & 0x08 != 0 {
+                            out.push(crate::types::ThrottleReason::PowerCap);
+                        }
+                        if bits & (0x20 | 0x40) != 0 {
+                            out.push(crate::types::ThrottleReason::Thermal);
+                        }
+                        if bits & 0x80 != 0 {
+                            out.push(crate::types::ThrottleReason::CurrentLimit);
+                        }
+                        out
+                    })
+                })
+                .unwrap_or_default();
+
             out.push(LinuxNvmlGpu {
                 vendor_id,
                 device_id,
@@ -323,6 +365,7 @@ impl LinuxNvmlSession {
                 core_clock_mhz,
                 memory_clock_mhz,
                 power_watts,
+                throttle_reasons,
             });
         }
 

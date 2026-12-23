@@ -2,6 +2,28 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [0.9.0-beta.4] — Micro-fixes, Monolith Split & Pre-1.0 Features (`beta` branch)
+
+Completes the pre-1.0 feature set and splits all four monolith files into cohesive submodules with zero new dependencies. (`stable` remains at `v0.8.0`.)
+
+### Micro-fixes & Architecture Split
+- **`src/sensors/memory.rs`**: Removed orphan `ID_PAGEFILE_TOTAL` and `ID_PAGEFILE_AVAILABLE` constants.
+- **`linux/parsers.rs` & `linux/cpu.rs`**: `parse_proc_cpuinfo("")` now returns `0/0/0` (no 1-core fabrication) and `LinuxCpuProvider::new()` computes `topology_available = physical_cores > 0 && logical_processors > 0`.
+- **Poison recovery (`monitor/shared.rs`)**: `SharedMonitor::lock()` clears caches on mutex poison recovery so partial state cannot leak across polls.
+- **Removed `.expect()` from `monitor/mod.rs`**: Zero `.expect()` calls remain in non-test `src/`.
+- **Monolith splits (100% public API preserved)**:
+  - `src/types/hardware.rs` → `src/types/hardware/{mod.rs, enums.rs, prometheus.rs}`.
+  - `src/monitor.rs` → `src/monitor/{mod.rs, alerts.rs, shared.rs, loop_runner.rs}`.
+  - `src/providers/windows/storage.rs` → `src/providers/windows/storage/{mod.rs, ioctl.rs}`.
+  - `src/tests.rs` → `src/tests/{mod.rs, linux.rs, windows_and_api.rs}`.
+
+### New Pre-1.0 Features
+- **`MonitorLoop` & `MonitorSubscription` (`monitor/loop_runner.rs`)**: Managed background polling thread with bounded `sync_channel` subscriptions (`try_send`, auto-pruning dead receivers), `on_alert` callbacks, and clean condvar-based `stop()`/`Drop`. Convenience `SharedMonitor::spawn_loop(interval)`.
+- **Extended Battery Telemetry (`BatteryInfo`, `linux/system.rs`)**: Added `power_watts`, `voltage_volts`, `cycle_count`, and `health_percent` (`full / design * 100.0`).
+- **CPU & GPU Throttling (`ThrottleReason`, `CpuSnapshot`, `GpuAdapterInfo`, NVML Win+Linux)**: Added `CpuSnapshot::thermal_throttle_count` (Linux `thermal_throttle`), `GpuAdapterInfo::throttle_reasons` (NVML `nvmlDeviceGetCurrentClocksThrottleReasons`), and confirmed `AlertSeverity::Warning` alerts on GPU thermal throttling.
+- **Container Limits (`ContainerLimits`, `SystemSnapshot`, `linux/parsers.rs`)**: Added cgroup v2 (`memory.max`, `memory.current`, `cpu.max`) and cgroup v1 memory limit parsing.
+- **Linux `hwmon` Chassis Fans & Voltages (`ThermalSnapshot`, `SensorUnit::Volts`, `linux/thermal.rs`)**: Added `fans` (RPM) and `voltages` (V) vectors scanned from `/sys/class/hwmon/hwmon*`.
+
 ## [0.9.0-beta.3] — MSRV 1.88 Windows Fix & Semantic Contract Hardening (`beta` branch)
 
 Fixes the Rust 1.88 Windows MSRV build failure from CI run #51 and resolves every semantic, sensor-alignment, and builder ergonomics issue surfaced by the two `v0.9.0-beta.2` audits. (`stable` remains at `v0.8.0`.)

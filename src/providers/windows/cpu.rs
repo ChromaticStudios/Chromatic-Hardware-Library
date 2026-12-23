@@ -228,6 +228,7 @@ impl CpuProvider for WindowsCpuProvider {
             per_core_frequency_mhz,
             package_temperature_celsius,
             package_power_watts,
+            thermal_throttle_count: None,
             sensors,
         })
     }

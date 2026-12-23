@@ -53,6 +53,8 @@ type NvmlDeviceGetPowerUsageFn =
     unsafe extern "C" fn(device: NvmlDevice, power: *mut c_uint) -> c_uint;
 type NvmlDeviceGetUtilizationRatesFn =
     unsafe extern "C" fn(device: NvmlDevice, utilization: *mut NvmlUtilization) -> c_uint;
+type NvmlDeviceGetCurrentClocksThrottleReasonsFn =
+    unsafe extern "C" fn(device: NvmlDevice, reasons: *mut u64) -> c_uint;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -95,6 +97,7 @@ pub(crate) struct NvmlSession {
     get_clock_fn: Option<NvmlDeviceGetClockInfoFn>,
     get_power_fn: Option<NvmlDeviceGetPowerUsageFn>,
     get_util_fn: Option<NvmlDeviceGetUtilizationRatesFn>,
+    get_throttle_fn: Option<NvmlDeviceGetCurrentClocksThrottleReasonsFn>,
 }
 
 // SAFETY: NVML calls are synchronized via `&mut self` inside `NvmlSession`.
@@ -194,6 +197,17 @@ impl NvmlSession {
             // SAFETY: Optional symbol `nvmlDeviceGetUtilizationRates` matches its documented NVML C signature.
             unsafe { core::mem::transmute::<*const c_void, NvmlDeviceGetUtilizationRatesFn>(p) }
         });
+        let get_throttle_fn =
+            dll.symbol(c"nvmlDeviceGetCurrentClocksThrottleReasons")
+                .map(|p| {
+                    // SAFETY: Optional symbol `nvmlDeviceGetCurrentClocksThrottleReasons` matches its documented NVML C signature.
+                    unsafe {
+                        core::mem::transmute::<
+                            *const c_void,
+                            NvmlDeviceGetCurrentClocksThrottleReasonsFn,
+                        >(p)
+                    }
+                });
 
         Ok(Self {
             _dll: dll,
@@ -209,6 +223,7 @@ impl NvmlSession {
             get_clock_fn,
             get_power_fn,
             get_util_fn,
+            get_throttle_fn,
         })
     }
 
@@ -369,6 +384,15 @@ impl NvmlSession {
                 // SAFETY: `util` is zero-initialized.
                 if unsafe { f(dev, &mut util) } == NVML_SUCCESS {
                     entry.utilization_percent = Some(f64::from(util.gpu.min(100)));
+                }
+            }
+
+            if let Some(f) = self.get_throttle_fn {
+                let mut reasons: u64 = 0;
+                // SAFETY: `reasons` is a valid writable `u64`.
+                if unsafe { f(dev, &mut reasons) } == NVML_SUCCESS && reasons != 0 {
+                    entry.throttle_reasons =
+                        crate::providers::windows::vendor::decode_nvml_throttle_reasons(reasons);
                 }
             }
 

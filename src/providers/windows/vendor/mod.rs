@@ -6,7 +6,7 @@ pub mod nvidia;
 #[cfg(feature = "experimental-pawnio")]
 pub mod pawnio;
 
-use crate::types::{DataSource, ReadingStatus};
+use crate::types::{DataSource, ReadingStatus, ThrottleReason};
 
 /// Normalized read-only telemetry for one physical GPU adapter reported by a vendor interface.
 #[derive(Debug, Clone)]
@@ -34,6 +34,7 @@ pub(crate) struct VendorGpuTelemetry {
     pub utilization_percent: Option<f64>,
     pub vram_type: Option<String>,
     pub vram_bandwidth_mbps: Option<u64>,
+    pub throttle_reasons: Vec<ThrottleReason>,
 }
 
 impl VendorGpuTelemetry {
@@ -67,8 +68,30 @@ impl VendorGpuTelemetry {
             utilization_percent: None,
             vram_type: None,
             vram_bandwidth_mbps: None,
+            throttle_reasons: Vec::new(),
         }
     }
+}
+
+/// Decodes standard NVML `nvmlDeviceGetCurrentClocksThrottleReasons` bitmask flags.
+pub(crate) fn decode_nvml_throttle_reasons(bits: u64) -> Vec<ThrottleReason> {
+    let mut out = Vec::new();
+    if bits & 0x01 != 0 {
+        out.push(ThrottleReason::Idle);
+    }
+    if bits & 0x04 != 0 {
+        out.push(ThrottleReason::SoftwarePowerCap);
+    }
+    if bits & 0x08 != 0 {
+        out.push(ThrottleReason::PowerCap);
+    }
+    if bits & (0x20 | 0x40) != 0 {
+        out.push(ThrottleReason::Thermal);
+    }
+    if bits & 0x80 != 0 {
+        out.push(ThrottleReason::CurrentLimit);
+    }
+    out
 }
 
 /// Trait implemented by read-only vendor GPU telemetry backends.

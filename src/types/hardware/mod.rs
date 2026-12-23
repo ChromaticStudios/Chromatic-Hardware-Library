@@ -1,199 +1,14 @@
 //! Strongly typed hardware snapshots returned by [`crate::HardwareMonitor`].
 
-use std::fmt;
-#[cfg(feature = "prometheus")]
-use std::fmt::Write as _;
 use std::time::SystemTime;
 
 use super::sensor::{DataFreshness, HardwareCategory, ReadingStatus, SensorReading};
 
-/// Platform-reported identifier for a GPU or network adapter.
-///
-/// Stability and persistence depend on the variant: [`Self::WindowsLuid`] is stable for the current
-/// boot session, [`Self::PciBdf`] reflects PCI topology, and [`Self::InterfaceIndex`] /
-/// [`Self::LocalIndex`] may change across adapter re-enumeration or reboot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum AdapterId {
-    /// Windows LUID (`DXGI` adapter LUID or `NET_LUID`) packed into `u64`.
-    WindowsLuid(u64),
-    /// PCI domain/bus/device/function packed into `u64`.
-    PciBdf(u64),
-    /// OS network interface index (`ifindex`).
-    InterfaceIndex(u32),
-    /// Zero-based local enumeration index when no persistent OS ID is exposed.
-    LocalIndex(u32),
-    /// Adapter identifier unavailable or unspecified.
-    #[default]
-    Unknown,
-}
+pub mod enums;
+#[cfg(feature = "prometheus")]
+mod prometheus;
 
-impl AdapterId {
-    /// Returns the raw packed `u64` value if this variant carries a numeric identifier.
-    ///
-    /// Note: raw numeric values are **not** unique across distinct variants (e.g.
-    /// `InterfaceIndex(1)` and `LocalIndex(1)` both return `Some(1)`). Prefer matching
-    /// on the enum variant when identity matters.
-    #[must_use]
-    pub fn as_raw_u64(&self) -> Option<u64> {
-        match *self {
-            Self::WindowsLuid(v) | Self::PciBdf(v) => Some(v),
-            Self::InterfaceIndex(v) | Self::LocalIndex(v) => Some(u64::from(v)),
-            Self::Unknown => None,
-        }
-    }
-}
-
-impl fmt::Display for AdapterId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Self::WindowsLuid(v) => write!(f, "luid:0x{v:016x}"),
-            Self::PciBdf(v) => write!(f, "pci:0x{v:016x}"),
-            Self::InterfaceIndex(v) => write!(f, "ifindex:{v}"),
-            Self::LocalIndex(v) => write!(f, "idx:{v}"),
-            Self::Unknown => f.write_str("unknown"),
-        }
-    }
-}
-
-/// Physical storage interconnect bus classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum BusType {
-    Nvme,
-    Sata,
-    Sas,
-    Scsi,
-    Usb,
-    Sd,
-    Mmc,
-    Raid,
-    Virtual,
-    FileBackedVirtual,
-    Spaces,
-    Ufs,
-    Virtio,
-    Ata,
-    #[default]
-    Unknown,
-}
-
-impl fmt::Display for BusType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = match self {
-            Self::Nvme => "NVMe",
-            Self::Sata => "SATA",
-            Self::Sas => "SAS",
-            Self::Scsi => "SCSI",
-            Self::Usb => "USB",
-            Self::Sd => "SD",
-            Self::Mmc => "MMC",
-            Self::Raid => "RAID",
-            Self::Virtual => "Virtual",
-            Self::FileBackedVirtual => "FileBackedVirtual",
-            Self::Spaces => "Spaces",
-            Self::Ufs => "UFS",
-            Self::Virtio => "VirtIO",
-            Self::Ata => "ATA",
-            Self::Unknown => "Unknown",
-        };
-        f.write_str(label)
-    }
-}
-
-/// Logical volume / drive classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum DriveType {
-    Fixed,
-    Removable,
-    Network,
-    CdRom,
-    RamDisk,
-    #[default]
-    Unknown,
-}
-
-impl fmt::Display for DriveType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = match self {
-            Self::Fixed => "Fixed",
-            Self::Removable => "Removable",
-            Self::Network => "Network",
-            Self::CdRom => "CD-ROM",
-            Self::RamDisk => "RAM Disk",
-            Self::Unknown => "Unknown",
-        };
-        f.write_str(label)
-    }
-}
-
-/// Network interface media/type classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum NetworkInterfaceType {
-    Ethernet,
-    WiFi,
-    Loopback,
-    Tunnel,
-    Bridge,
-    Bond,
-    Ppp,
-    Virtual,
-    Cellular,
-    Bluetooth,
-    #[default]
-    Unknown,
-}
-
-impl fmt::Display for NetworkInterfaceType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = match self {
-            Self::Ethernet => "Ethernet",
-            Self::WiFi => "Wi-Fi",
-            Self::Loopback => "Loopback",
-            Self::Tunnel => "Tunnel",
-            Self::Bridge => "Bridge",
-            Self::Bond => "Bond",
-            Self::Ppp => "PPP",
-            Self::Virtual => "Virtual",
-            Self::Cellular => "Cellular",
-            Self::Bluetooth => "Bluetooth",
-            Self::Unknown => "Unknown",
-        };
-        f.write_str(label)
-    }
-}
-
-/// Battery charge state reported by the operating system.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum BatteryChargeState {
-    #[default]
-    Unknown,
-    Charging,
-    Discharging,
-    NotCharging,
-    Full,
-}
-
-impl fmt::Display for BatteryChargeState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = match self {
-            Self::Unknown => "Unknown",
-            Self::Charging => "Charging",
-            Self::Discharging => "Discharging",
-            Self::NotCharging => "Not Charging",
-            Self::Full => "Full",
-        };
-        f.write_str(label)
-    }
-}
+pub use enums::*;
 
 /// Summary of platform and build-time telemetry capabilities exposed by a monitor.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -220,19 +35,6 @@ pub struct HardwareCapabilities {
     pub pawnio_compiled: bool,
     /// Whether the `prometheus` exporter feature is compiled in.
     pub prometheus_enabled: bool,
-}
-
-/// Type of processor cache reported by the operating system.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum CacheType {
-    Unified,
-    Instruction,
-    Data,
-    Trace,
-    #[default]
-    Unknown,
 }
 
 /// CPU cache level metadata.
@@ -299,6 +101,8 @@ pub struct CpuSnapshot {
     pub package_temperature_celsius: Option<f64>,
     /// CPU package power draw in Watts (Linux `powercap` RAPL, or Windows `experimental-pawnio` + PawnIO).
     pub package_power_watts: Option<f64>,
+    /// Cumulative thermal throttling event count (Linux `thermal_throttle`), when exposed.
+    pub thermal_throttle_count: Option<u64>,
     /// Individual sensor readings for this CPU snapshot.
     pub sensors: Vec<SensorReading>,
 }
@@ -412,6 +216,8 @@ pub struct GpuAdapterInfo {
     pub vram_type: Option<String>,
     /// VRAM memory bandwidth in MB/s when exposed by vendor telemetry.
     pub vram_bandwidth_mbps: Option<u64>,
+    /// Active clock/power throttling reasons reported by the GPU driver (e.g., NVML).
+    pub throttle_reasons: Vec<ThrottleReason>,
 }
 
 /// GPU telemetry snapshot across all detected adapters.
@@ -724,6 +530,14 @@ pub struct BatteryInfo {
     pub charge_state: BatteryChargeState,
     /// Estimated remaining battery runtime in seconds, if reported by the OS.
     pub remaining_seconds: Option<u32>,
+    /// Instantaneous battery charge/discharge power in Watts, if reported by the OS.
+    pub power_watts: Option<f64>,
+    /// Battery terminal voltage in Volts, if reported by the OS.
+    pub voltage_volts: Option<f64>,
+    /// Battery charge cycle count, if reported by the OS/firmware.
+    pub cycle_count: Option<u32>,
+    /// Battery wear health percentage (`full_capacity / design_capacity * 100.0`), if available.
+    pub health_percent: Option<f64>,
 }
 
 impl BatteryInfo {
@@ -732,6 +546,19 @@ impl BatteryInfo {
     pub fn is_charging(&self) -> bool {
         self.charge_state == BatteryChargeState::Charging
     }
+}
+
+/// Linux cgroup v1/v2 container resource limits and usage.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ContainerLimits {
+    /// Configured memory hard limit in bytes (`None` when unlimited).
+    pub memory_limit_bytes: Option<u64>,
+    /// Current memory usage reported by the cgroup in bytes.
+    pub memory_current_bytes: Option<u64>,
+    /// Effective CPU quota in logical cores (e.g., `2.0` for `200000 100000`).
+    pub cpu_quota_cores: Option<f64>,
 }
 
 /// General system snapshot.
@@ -747,6 +574,8 @@ pub struct SystemSnapshot {
     pub uptime_seconds: Option<u64>,
     /// Battery and AC power status.
     pub battery: BatteryInfo,
+    /// Container cgroup v1/v2 resource limits (Linux only, when exposed).
+    pub container_limits: Option<ContainerLimits>,
     /// Number of active processes, if enumerated.
     pub process_count: Option<u32>,
     /// Detailed process list when [`crate::MonitorConfig::include_processes`] is enabled.
@@ -809,31 +638,6 @@ pub struct NetworkSnapshot {
     pub sensors: Vec<SensorReading>,
 }
 
-/// Severity level for automated diagnostic hardware/kernel alerts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum AlertSeverity {
-    Info,
-    Warning,
-    Critical,
-}
-
-/// Confidence / evidence grade attached to a [`HardwareAlert`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum AlertEvidence {
-    /// Hardware/firmware explicitly reported a verified fault flag (e.g., SMART predict failure or NVMe CriticalWarning).
-    Confirmed,
-    /// Strong quantitative indicator (e.g., high Nonpaged Pool, elevated NVMe wear, or controller media errors).
-    StrongIndicator,
-    /// Indirect OS symptom (e.g., controller/device disappearance or I/O error status; cannot isolate physical cable vs controller).
-    PossibleCause,
-    /// Anomaly detected without sufficient telemetry to classify root cause.
-    InsufficientEvidence,
-}
-
 /// Diagnostic hardware or system anomaly detected during polling (e.g., SMART failure, I/O fault, pool leak).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -868,8 +672,12 @@ impl Default for HardwareAlert {
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ThermalSnapshot {
-    /// Thermal readings (ACPI thermal zones when exposed, or explicit unavailability records).
+    /// Thermal readings (ACPI thermal zones / Linux `hwmon` temperatures, or explicit unavailability records).
     pub sensors: Vec<SensorReading>,
+    /// Chassis/motherboard fan speed readings in RPM (Linux `hwmon` `fan*_input`).
+    pub fans: Vec<SensorReading>,
+    /// Motherboard/chipset voltage readings in Volts (Linux `hwmon` `in*_input`).
+    pub voltages: Vec<SensorReading>,
 }
 
 /// Complete snapshot across all hardware monitoring categories.
@@ -979,79 +787,6 @@ impl QuickSummary {
             || self.gpu_temp_celsius.is_some()
             || self.gpu_power_watts.is_some()
             || self.measured_power_watts.is_some()
-    }
-
-    /// Formats available summary metrics in Prometheus text exposition format (`0.0.4`),
-    /// appending into `out` so callers can reuse an existing buffer.
-    ///
-    /// Unavailable (`None`) metrics are omitted cleanly instead of emitting fabricated zeros.
-    #[cfg(feature = "prometheus")]
-    pub fn to_prometheus_into(&self, out: &mut String) {
-        push_prom_opt(
-            out,
-            "chl_cpu_utilization_percent",
-            "Total CPU utilization percentage.",
-            self.cpu_usage_percent,
-        );
-        push_prom_opt(
-            out,
-            "chl_cpu_temperature_celsius",
-            "CPU package temperature in Celsius.",
-            self.cpu_temp_celsius,
-        );
-        push_prom_opt(
-            out,
-            "chl_cpu_power_watts",
-            "CPU package power draw in Watts.",
-            self.cpu_power_watts,
-        );
-        push_prom_opt(
-            out,
-            "chl_memory_utilization_percent",
-            "Physical RAM utilization percentage.",
-            self.memory_usage_percent,
-        );
-        push_prom_opt(
-            out,
-            "chl_memory_used_gib",
-            "Used physical RAM in GiB.",
-            self.memory_used_gib,
-        );
-        push_prom_opt(
-            out,
-            "chl_gpu_utilization_percent",
-            "Primary physical GPU utilization percentage.",
-            self.gpu_usage_percent,
-        );
-        push_prom_opt(
-            out,
-            "chl_gpu_temperature_celsius",
-            "Primary physical GPU temperature in Celsius.",
-            self.gpu_temp_celsius,
-        );
-        push_prom_opt(
-            out,
-            "chl_gpu_power_watts",
-            "Primary physical GPU power draw in Watts.",
-            self.gpu_power_watts,
-        );
-        push_prom_opt(
-            out,
-            "chl_measured_power_watts",
-            "Combined directly measured CPU + GPU power draw in Watts.",
-            self.measured_power_watts,
-        );
-    }
-
-    /// Formats available summary metrics in Prometheus text exposition format (`0.0.4`).
-    ///
-    /// Unavailable (`None`) metrics are omitted cleanly instead of emitting fabricated zeros.
-    #[cfg(feature = "prometheus")]
-    #[must_use]
-    pub fn to_prometheus(&self) -> String {
-        let mut out = String::with_capacity(512);
-        self.to_prometheus_into(&mut out);
-        out
     }
 }
 
@@ -1257,191 +992,6 @@ impl HardwareSnapshot {
             gpu_power_watts: self.gpu_power_watts(),
             measured_power_watts: self.measured_power_watts(),
         }
-    }
-
-    /// Formats snapshot health, provider status, and available telemetry in Prometheus exposition
-    /// format, appending into `out` so callers can reuse an existing buffer.
-    ///
-    /// Unavailable metrics are omitted instead of emitting fabricated zero values.
-    #[cfg(feature = "prometheus")]
-    pub fn to_prometheus_into(&self, out: &mut String) {
-        let degraded = u8::from(self.is_degraded());
-        let _ = writeln!(
-            out,
-            "# HELP chl_snapshot_degraded Whether any hardware provider failed or any sensor reported an operational error (1 = degraded, 0 = healthy).\n# TYPE chl_snapshot_degraded gauge\nchl_snapshot_degraded {degraded}"
-        );
-        let _ = writeln!(
-            out,
-            "# HELP chl_alerts_active Number of active hardware diagnostic alerts.\n# TYPE chl_alerts_active gauge\nchl_alerts_active {}",
-            self.alerts.len()
-        );
-        let mask = self.queried_mask;
-        let categories = [
-            (0u8, "cpu", self.cpu.is_ok(), !self.cpu.sensors.is_empty()),
-            (
-                1u8,
-                "memory",
-                self.memory.is_ok(),
-                !self.memory.sensors.is_empty(),
-            ),
-            (2u8, "gpu", self.gpu.is_ok(), !self.gpu.sensors.is_empty()),
-            (
-                3u8,
-                "storage",
-                self.storage.is_ok(),
-                !self.storage.sensors.is_empty(),
-            ),
-            (
-                4u8,
-                "network",
-                self.network.is_ok(),
-                !self.network.sensors.is_empty(),
-            ),
-            (
-                5u8,
-                "system",
-                self.system.is_ok(),
-                !self.system.sensors.is_empty(),
-            ),
-            (
-                6u8,
-                "thermal",
-                self.thermal.is_ok(),
-                !self.thermal.sensors.is_empty(),
-            ),
-        ];
-        let mut header_written = false;
-        for (bit, cat, ok, has_sensors) in categories {
-            let include = if mask != 0 {
-                (mask & (1 << bit)) != 0
-            } else {
-                has_sensors
-            };
-            if include {
-                if !header_written {
-                    let _ = writeln!(
-                        out,
-                        "# HELP chl_provider_ok Per-category provider health status (1 = ok, 0 = failed).\n# TYPE chl_provider_ok gauge"
-                    );
-                    header_written = true;
-                }
-                let _ = writeln!(
-                    out,
-                    "chl_provider_ok{{category=\"{cat}\"}} {}",
-                    u8::from(ok)
-                );
-            }
-        }
-
-        push_prom_opt(
-            out,
-            "chl_cpu_utilization_percent",
-            "Total CPU utilization percentage.",
-            self.cpu_usage_percent(),
-        );
-        push_prom_opt(
-            out,
-            "chl_cpu_temperature_celsius",
-            "CPU package temperature in Celsius.",
-            self.cpu_temp_celsius(),
-        );
-        push_prom_opt(
-            out,
-            "chl_cpu_power_watts",
-            "CPU package power draw in Watts.",
-            self.cpu_power_watts(),
-        );
-        push_prom_opt(
-            out,
-            "chl_memory_utilization_percent",
-            "Physical RAM utilization percentage.",
-            self.memory_usage_percent(),
-        );
-        if self.memory.is_ok() && self.memory.total_physical_bytes > 0 {
-            push_prom_opt(
-                out,
-                "chl_memory_used_bytes",
-                "Used physical RAM in bytes.",
-                Some(self.memory.used_physical_bytes as f64),
-            );
-            push_prom_opt(
-                out,
-                "chl_memory_total_bytes",
-                "Total installed physical RAM in bytes.",
-                Some(self.memory.total_physical_bytes as f64),
-            );
-        }
-        push_prom_opt(
-            out,
-            "chl_memory_kernel_nonpaged_bytes",
-            "Kernel nonpaged pool size in bytes.",
-            self.memory.kernel_nonpaged_bytes.map(|v| v as f64),
-        );
-        push_prom_opt(
-            out,
-            "chl_gpu_utilization_percent",
-            "Primary physical GPU utilization percentage.",
-            self.gpu_usage_percent(),
-        );
-        push_prom_opt(
-            out,
-            "chl_gpu_temperature_celsius",
-            "Primary physical GPU temperature in Celsius.",
-            self.gpu_temp_celsius(),
-        );
-        push_prom_opt(
-            out,
-            "chl_gpu_power_watts",
-            "Primary physical GPU power draw in Watts.",
-            self.gpu_power_watts(),
-        );
-        push_prom_opt(
-            out,
-            "chl_gpu_total_power_watts",
-            "Combined power draw across physical GPUs in Watts.",
-            self.total_gpu_power_watts(),
-        );
-        push_prom_opt(
-            out,
-            "chl_measured_power_watts",
-            "Combined directly measured CPU + GPU power draw in Watts.",
-            self.measured_power_watts(),
-        );
-        push_prom_opt(
-            out,
-            "chl_network_download_bytes_per_sec",
-            "Aggregate network download throughput in bytes/sec.",
-            self.network.total_download_bytes_per_sec.map(|v| v as f64),
-        );
-        push_prom_opt(
-            out,
-            "chl_network_upload_bytes_per_sec",
-            "Aggregate network upload throughput in bytes/sec.",
-            self.network.total_upload_bytes_per_sec.map(|v| v as f64),
-        );
-    }
-
-    /// Formats snapshot health, provider status, and available telemetry in Prometheus exposition format.
-    ///
-    /// Unavailable metrics are omitted instead of emitting fabricated zero values.
-    #[cfg(feature = "prometheus")]
-    #[must_use]
-    pub fn to_prometheus(&self) -> String {
-        let mut out = String::with_capacity(1024);
-        self.to_prometheus_into(&mut out);
-        out
-    }
-}
-
-#[cfg(feature = "prometheus")]
-fn push_prom_opt(out: &mut String, metric: &str, help: &str, val: Option<f64>) {
-    if let Some(v) = val
-        && v.is_finite()
-    {
-        let _ = writeln!(
-            out,
-            "# HELP {metric} {help}\n# TYPE {metric} gauge\n{metric} {v}"
-        );
     }
 }
 

@@ -246,6 +246,7 @@ impl GpuProvider for LinuxGpuProvider {
                 revision: None,
                 vram_type: None,
                 vram_bandwidth_mbps: None,
+                throttle_reasons: Vec::new(),
             });
         }
 
@@ -300,6 +301,7 @@ impl GpuProvider for LinuxGpuProvider {
                 revision: None,
                 vram_type: None,
                 vram_bandwidth_mbps: None,
+                throttle_reasons: nv.throttle_reasons,
             });
         }
 

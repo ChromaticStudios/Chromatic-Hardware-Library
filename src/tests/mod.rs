@@ -1,5 +1,8 @@
 //! Hardware-independent unit tests for CHL core types, parsers, error handling, and mock providers.
 
+mod linux;
+mod windows_and_api;
+
 use std::time::Duration;
 
 use crate::config::MonitorConfig;
@@ -228,7 +231,12 @@ impl SystemProvider for MockSystemProvider {
                 charge_percent: None,
                 charge_state: BatteryChargeState::Unknown,
                 remaining_seconds: None,
+                power_watts: None,
+                voltage_volts: None,
+                cycle_count: None,
+                health_percent: None,
             },
+            container_limits: None,
             process_count: Some(1),
             processes: include_processes.then(|| {
                 vec![ProcessInfo {
@@ -290,6 +298,8 @@ impl ThermalProvider for MockThermalProvider {
                 SensorUnit::Celsius,
                 DataSource::Pdh,
             )],
+            fans: Vec::new(),
+            voltages: Vec::new(),
         })
     }
 }
@@ -315,6 +325,7 @@ impl CpuProvider for OkCpuProvider {
             per_core_frequency_mhz: vec![Some(3600); 8],
             package_temperature_celsius: None,
             package_power_watts: None,
+            thermal_throttle_count: None,
             sensors: Vec::new(),
         })
     }
@@ -534,6 +545,7 @@ fn phase2_vendor_conversions_matching_and_safe_loader() {
         utilization_percent: Some(40.0),
         vram_type: None,
         vram_bandwidth_mbps: None,
+        throttle_reasons: Vec::new(),
     }];
 
     struct MockVendorBackend(Result<Vec<VendorGpuTelemetry>, ReadingStatus>);
@@ -1259,6 +1271,7 @@ fn edge_case_igpu_only_and_no_gpu_degrade_cleanly() {
                     revision: None,
                     vram_type: None,
                     vram_bandwidth_mbps: None,
+                    throttle_reasons: Vec::new(),
                 }],
                 sensors: vec![SensorReading::unsupported(
                     gpu_sensors::temperature_id(0),
@@ -1350,6 +1363,7 @@ fn edge_case_low_core_non_hybrid_cpu_and_battery_states() {
                 per_core_frequency_mhz: vec![Some(4000), Some(4000)],
                 package_temperature_celsius: None,
                 package_power_watts: None,
+                thermal_throttle_count: None,
                 sensors: vec![SensorReading::unsupported(
                     "cpu.temperature.package",
                     "CPU Package Temperature",
@@ -1662,6 +1676,7 @@ fn mock_multi_gpu_rtx4070_optimus_laptop_and_intel_arc() {
                         revision: None,
                         vram_type: None,
                         vram_bandwidth_mbps: None,
+                        throttle_reasons: Vec::new(),
                     },
                     // Adapter 1: NVIDIA RTX 4070 active / or Optimus sleeping dGPU (0x10DE)
                     GpuAdapterInfo {
@@ -1691,6 +1706,7 @@ fn mock_multi_gpu_rtx4070_optimus_laptop_and_intel_arc() {
                         revision: Some(0xA1),
                         vram_type: Some("GDDR6X".to_owned()),
                         vram_bandwidth_mbps: Some(504_000),
+                        throttle_reasons: Vec::new(),
                     },
                 ],
                 sensors: vec![
@@ -2009,6 +2025,7 @@ fn snapshot_and_monitor_ergonomic_one_liners_work() {
                 per_core_frequency_mhz: Vec::new(),
                 package_temperature_celsius: Some(61.0),
                 package_power_watts: Some(42.5),
+                thermal_throttle_count: None,
                 sensors: Vec::new(),
             })
         }
@@ -2046,6 +2063,7 @@ fn snapshot_and_monitor_ergonomic_one_liners_work() {
                         revision: None,
                         vram_type: None,
                         vram_bandwidth_mbps: None,
+                        throttle_reasons: Vec::new(),
                     },
                     GpuAdapterInfo {
                         index: 1,
@@ -2074,6 +2092,7 @@ fn snapshot_and_monitor_ergonomic_one_liners_work() {
                         revision: None,
                         vram_type: Some("GDDR5".into()),
                         vram_bandwidth_mbps: None,
+                        throttle_reasons: Vec::new(),
                     },
                 ],
                 sensors: Vec::new(),

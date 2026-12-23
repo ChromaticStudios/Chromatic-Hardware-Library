@@ -179,14 +179,19 @@ pub(crate) fn parse_proc_cpuinfo(content: &str) -> LinuxCpuInfo {
         &mut per_core_mhz,
     );
 
-    let pkg_count = (packages.len() as u32).max(1);
-    let logical_capped = logical_processors.max(1);
-    let physical_cores = if !physical_cores_set.is_empty() {
-        physical_cores_set.len() as u32
-    } else if let Some(c) = cur_cpu_cores {
-        c.saturating_mul(pkg_count).min(logical_capped).max(1)
+    let (pkg_count, logical_capped, physical_cores) = if logical_processors == 0 {
+        (0, 0, 0)
     } else {
-        logical_capped
+        let pkgs = (packages.len() as u32).max(1);
+        let logical = logical_processors;
+        let phys = if !physical_cores_set.is_empty() {
+            physical_cores_set.len() as u32
+        } else if let Some(c) = cur_cpu_cores {
+            c.saturating_mul(pkgs).min(logical).max(1)
+        } else {
+            logical
+        };
+        (pkgs, logical, phys)
     };
 
     LinuxCpuInfo {
@@ -521,6 +526,10 @@ pub(crate) fn parse_battery_info(
         charge_percent,
         charge_state,
         remaining_seconds: None,
+        power_watts: None,
+        voltage_volts: None,
+        cycle_count: None,
+        health_percent: None,
     }
 }
 
@@ -556,6 +565,46 @@ pub(crate) fn parse_cache_size_bytes(raw: &str) -> Option<u64> {
             .checked_mul(1024 * 1024 * 1024);
     }
     s.parse::<u64>().ok()
+}
+
+/// Parses cgroup v2 (`memory.max`, `memory.current`, `cpu.max`) into [`crate::types::ContainerLimits`].
+#[must_use]
+pub(crate) fn parse_cgroup_v2_limits(
+    memory_max: Option<&str>,
+    memory_current: Option<&str>,
+    cpu_max: Option<&str>,
+) -> Option<crate::types::ContainerLimits> {
+    let memory_limit_bytes = memory_max
+        .map(str::trim)
+        .filter(|&s| !s.is_empty() && s != "max")
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&v| v > 0 && v < (1u64 << 60));
+
+    let memory_current_bytes = memory_current
+        .map(str::trim)
+        .and_then(|s| s.parse::<u64>().ok());
+
+    let cpu_quota_cores = cpu_max.and_then(|raw| {
+        let mut parts = raw.split_whitespace();
+        let quota_str = parts.next()?;
+        if quota_str == "max" {
+            return None;
+        }
+        let quota = quota_str.parse::<f64>().ok()?;
+        let period = parts.next()?.parse::<f64>().ok()?;
+        (quota.is_finite() && period.is_finite() && quota > 0.0 && period > 0.0)
+            .then_some(quota / period)
+    });
+
+    if memory_limit_bytes.is_none() && memory_current_bytes.is_none() && cpu_quota_cores.is_none() {
+        None
+    } else {
+        Some(crate::types::ContainerLimits {
+            memory_limit_bytes,
+            memory_current_bytes,
+            cpu_quota_cores,
+        })
+    }
 }
 
 /// Natural sort comparison for sysfs names (`nvme2n1` < `nvme10n1`, `hwmon2` < `hwmon10`).

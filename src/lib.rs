@@ -41,19 +41,20 @@ pub use config::{AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState
 pub use error::ChlError;
 pub use history::{MetricHistory, RingBuffer};
 pub use metrics::{MonitorMetrics, ProviderMetrics};
-pub use monitor::{HardwareMonitor, SharedMonitor};
+pub use monitor::{HardwareMonitor, MonitorLoop, MonitorSubscription, SharedMonitor};
 pub use providers::{
     CpuProvider, GpuProvider, MemoryProvider, NetworkProvider, ProviderSet, ProviderSetBuilder,
     StorageProvider, SystemProvider, ThermalProvider,
 };
 pub use types::{
     AdapterId, AlertEvidence, AlertSeverity, Availability, BatteryChargeState, BatteryInfo,
-    BusType, CacheInfo, CacheType, CpuInfo, CpuSnapshot, DataFreshness, DataSource, DiskHealthInfo,
-    DriveType, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory, GpuSnapshot, HardwareAlert,
-    HardwareCapabilities, HardwareCategory, HardwareIdentity, HardwareSnapshot, LogicalVolumeInfo,
-    MemorySnapshot, NetworkInterfaceInfo, NetworkInterfaceType, NetworkSnapshot, NvmeHealthInfo,
-    OsInfo, PhysicalDiskInfo, ProcessInfo, QuickSummary, ReadingStatus, SensorId, SensorReading,
-    SensorUnit, SensorValue, StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+    BusType, CacheInfo, CacheType, ContainerLimits, CpuInfo, CpuSnapshot, DataFreshness,
+    DataSource, DiskHealthInfo, DriveType, GpuAdapterInfo, GpuEngineUtilization, GpuProcessMemory,
+    GpuSnapshot, HardwareAlert, HardwareCapabilities, HardwareCategory, HardwareIdentity,
+    HardwareSnapshot, LogicalVolumeInfo, MemorySnapshot, NetworkInterfaceInfo,
+    NetworkInterfaceType, NetworkSnapshot, NvmeHealthInfo, OsInfo, PhysicalDiskInfo, ProcessInfo,
+    QuickSummary, ReadingStatus, SensorId, SensorReading, SensorUnit, SensorValue, StorageSnapshot,
+    SystemSnapshot, ThermalSnapshot, ThrottleReason,
 };
 
 /// Ergonomic 1-line import prelude for common CHL types.
@@ -69,8 +70,9 @@ pub use types::{
 pub mod prelude {
     pub use crate::config::{AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState};
     pub use crate::error::ChlError;
-    pub use crate::monitor::{HardwareMonitor, SharedMonitor};
+    pub use crate::monitor::{HardwareMonitor, MonitorLoop, MonitorSubscription, SharedMonitor};
     pub use crate::types::{
         DataFreshness, HardwareCategory, HardwareSnapshot, QuickSummary, ReadingStatus,
+        ThrottleReason,
     };
 }

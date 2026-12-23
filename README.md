@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.8.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.9.0-beta.3` MSRV fix & contract hardening) | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.8.0` (`stable` branch, `default = ["prometheus"]` pure user-mode) | **Beta branch:** `beta` (`v0.9.0-beta.4` split + pre-1.0 features) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.8.0` | **Pure user-mode Windows 10/11 + native Linux parity** (`default = ["prometheus"]`, zero drivers or PawnIO active by default): `libnvidia-ml.so.1` NVML (RAII `DlHandle` & BDF `func`), full `amdgpu` hwmon + deduplicated `/proc/<pid>/fdinfo`, Snap `/dev/loop` filtering, USB-C PD `ac_online` OR, disk latency/bus types, virtual NIC classification, multicore CPU caches/efficiency classes, `file-nr`/`loadavg`, cached thermal topology, and Linux `clear_caches()`. |
-| **Beta / Development** | `beta` | `0.9.0-beta.3` | MSRV `1.88` Windows `__cpuid` fix, `ProviderSet::builder()` `impl Trait`, `CpuInfo::topology_available`, `NvmeHealthInfo::try_new`, `BusType::{Spaces,Ufs}`, `NetworkInterfaceType::{Ppp,Bond}`, memory sensor alignment, lock-free config-aware `capabilities()`, `quick_summary` metrics isolation, `QuickSummary::to_prometheus_into`, `SensorId: Borrow<str>`, Linux `AdapterId::Unknown` + removable `DriveType`, `Cargo.toml` `exclude`, and dual-OS `cargo-semver-checks`. |
+| **Beta / Development** | `beta` | `0.9.0-beta.4` | Micro-fixes (`ID_PAGEFILE_*` removed, Linux `topology_available`), 4 monolith splits (`hardware/`, `monitor/`, `storage/`, `tests/`), `MonitorLoop`/`MonitorSubscription` + `on_alert`, extended battery telemetry (W/V/cycles/health), CPU/GPU throttling + alerts (`ThrottleReason`), cgroups v1/v2 `ContainerLimits`, Linux `hwmon` chassis fans & voltages, and cache-clearing poison recovery. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
