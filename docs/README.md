@@ -12,7 +12,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 | Document | Scope |
 |---|---|
 | [NOTE_FROM_CREATOR.md](NOTE_FROM_CREATOR.md) | Personal note from the creator (solo programmer building with AI, bug apology, and thank-you) |
-| [LIFECYCLE_AND_MODES.md](LIFECYCLE_AND_MODES.md) | `MonitorState::{Inactive, Waiting, Active}` guide, near-`0 B` idle footprint, wake latency behavior, and code snippets |
+| [LIFECYCLE_AND_MODES.md](LIFECYCLE_AND_MODES.md) | `MonitorState::{Inactive, Active}` & `clear_caches()` guide, near-`0 B` idle footprint, wake latency behavior, and code snippets |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Crate layout, provider traits, partial failure isolation, sensor model |
 | [LINUX_SUPPORT.md](LINUX_SUPPORT.md) | Linux `/proc`, `/sys`, `hwmon`, DRM, network, and battery coverage |
 
@@ -36,7 +36,7 @@ Central documentation index for **CHL (`chromatic-hardware`)** by **Chromatic St
 ## Branches & Versions
 
 - **`stable` (`v0.6.1`)**: Pure user-mode Windows 10/11 & native Linux monitoring (`default = []`, zero drivers or PawnIO active by default) — consolidates `v0.6.1-beta.1`..`beta.3` hardening (registry-backed `ProgramFilesDir` with `REG_EXPAND_SZ` & `..` guard, explicit `PDH_NO_DATA`/`PDH_CSTATUS_NO_INSTANCE` + bounded `PDH_MORE_DATA` retry, ADL2 `// SAFETY:` & rescan verification, Linux `CLOCK_BOOTTIME` suspend guard, atomic multi-socket RAPL baselines, `500 W` wrap ceiling, `read_dir` `hwmon` discovery & `Tdie`/`Package id` labels, `scope = Device` battery filtering with weighted symmetric rounding, `Unavailable` uptime, virtual PCI GPU IDs, and zero-warning Linux tests).
-- **`beta` (`v0.6.1`)**: Synced with `v0.6.1`; staging branch for the next cycle (`v0.7.0`).
+- **`beta` (`v0.7.0-beta.1`)**: API & SemVer freeze ahead of `v1.0.0` (`#[non_exhaustive]` + `Default`, `pub(crate)` OS provider modules, `ProviderSet::new()`, removed `MonitorState::Waiting` / `ThermalSamplingMode` / `Exact2` / `DataSource::AmdAdlx`, default-on `prometheus` feature, `OnceLock` cached snapshot & non-blocking `SharedMonitor::quick_summary()`, `pub clear_caches()`).
 - **`CHL-PIO`**: Dedicated experimental branch for `experimental-pawnio` MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`).
 
 ---
@@ -55,8 +55,8 @@ If either the DLL or the signed `.bin` module is absent, `cpu.temperature.packag
 
 ## Differentiators Beyond LibreHardwareMonitor
 
-1. **Lifecycle Operating Modes (`Inactive` / `Waiting` / `Active`)**:
-   - Embed CHL into larger apps with near-`0 B` cost in `Inactive`, zero-cold-init standby in `Waiting`, and lock-coalesced `Arc` sharing in `Active`.
+1. **Lifecycle Operating Modes (`Inactive` / `Active`) & `clear_caches()`**:
+   - Embed CHL into larger apps with near-`0 B` cost in `Inactive`, warm cache invalidation via `clear_caches()`, and lock-coalesced `Arc` sharing in `Active`.
 2. **Windows Memory & Kernel Pool Breakdown (RAMMap-style, no driver required)**:
    - `GetPerformanceInfo` (`KernelPaged`, `KernelNonpaged`, `SystemCache`, `PageSize`, `CommitTotal`, `CommitLimit`) + `NtQuerySystemInformation(SystemMemoryListInformation)` (Zeroed, Free, Standby, Modified, Bad page lists) + top RAM-consuming processes.
    - Detects kernel Nonpaged Pool leaks directly in pure Rust user-mode.

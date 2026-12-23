@@ -37,9 +37,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-pub use config::{
-    AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode,
-};
+pub use config::{AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState};
 pub use error::ChlError;
 pub use history::{MetricHistory, RingBuffer};
 pub use metrics::{MonitorMetrics, ProviderMetrics};
@@ -68,9 +66,7 @@ pub use types::{
 /// # Ok::<(), ChlError>(())
 /// ```
 pub mod prelude {
-    pub use crate::config::{
-        AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState, ThermalSamplingMode,
-    };
+    pub use crate::config::{AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState};
     pub use crate::error::ChlError;
     pub use crate::monitor::{HardwareMonitor, SharedMonitor};
     pub use crate::types::{

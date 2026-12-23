@@ -1,4 +1,4 @@
-//! Endurance, 3-mode lifecycle (`Inactive` / `Waiting` / `Active`), and exponential stress test for CHL.
+//! Endurance, 2-mode lifecycle (`Inactive` / `Active`), and exponential stress test for CHL.
 //!
 //! Run in release mode to measure real memory, handles, contention, and latency limits:
 //! `cargo run --release --example endurance_stress`
@@ -42,7 +42,7 @@ fn process_stats() -> (f64, f64, u32) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("==============================================================");
-    println!("CHL Exponential Stress & 3-Mode Lifecycle Test (Windows)");
+    println!("CHL Exponential Stress & 2-Mode Lifecycle Test (Windows)");
     println!(
         "HardwareMonitor struct stack size: {} bytes",
         std::mem::size_of::<HardwareMonitor>()
@@ -50,9 +50,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("==============================================================\n");
 
     // ------------------------------------------------------------------
-    // PART A: 3-Mode Lifecycle Proof (Inactive -> Waiting -> Active)
+    // PART A: 2-Mode Lifecycle Proof (Inactive -> Active -> clear_caches -> Inactive)
     // ------------------------------------------------------------------
-    println!("[Part A] 3-Mode Lifecycle Comparison (Inactive / Waiting / Active)");
+    println!("[Part A] 2-Mode Lifecycle Comparison (Inactive / Active + clear_caches)");
     let (ws_base, pb_base, h_base) = process_stats();
     println!(
         "  Baseline before CHL : WS={ws_base:.2} MiB | Private={pb_base:.2} MiB | Handles={h_base}"
@@ -82,20 +82,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         snap_woke.sensors.len()
     );
 
-    // Transition to Waiting: keeps providers armed, drops caches + trims cold pages.
-    mon.set_state(MonitorState::Waiting)?;
-    let (ws_wait, pb_wait, h_wait) = process_stats();
+    // Clear caches while keeping providers armed (does not touch host working set).
+    mon.clear_caches();
+    let (ws_clr, pb_clr, h_clr) = process_stats();
     println!(
-        "  3) Waiting (armed+trimmed): state={:?} | WS={ws_wait:.2} MiB | Private={pb_wait:.2} MiB | Handles={h_wait}",
+        "  3) Active + clear_caches(): state={:?} | WS={ws_clr:.2} MiB | Private={pb_clr:.2} MiB | Handles={h_clr}",
         mon.state()
     );
 
-    // Query from Waiting -> instant (no cold-init penalty).
+    // Query after clear_caches() -> instant (no cold-init penalty).
     let t_wake_warm = Instant::now();
     let _ = mon.read_all()?;
     let dt_wake_warm = t_wake_warm.elapsed();
     println!(
-        "  4) Wake Waiting->Active (warm, zero cold-init): {:.2} ms | state={:?}",
+        "  4) Re-poll after clear_caches() (warm, zero cold-init): {:.2} ms | state={:?}",
         dt_wake_warm.as_secs_f64() * 1000.0,
         mon.state()
     );
@@ -274,8 +274,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for _ in 0..batch {
             let s = churn_mon.read_all()?; // Inactive -> Active
             assert!(s.memory.total_physical_bytes > 0);
-            churn_mon.set_state(MonitorState::Waiting)?;
-            let _ = churn_mon.memory(); // Waiting -> Active
+            churn_mon.clear_caches();
+            let _ = churn_mon.memory();
             churn_mon.set_state(MonitorState::Inactive)?;
             total_cycles += 1;
         }

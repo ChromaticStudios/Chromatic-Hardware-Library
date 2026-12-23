@@ -8,7 +8,7 @@
 
 **Language:** English | [Español](README.es.md)
 
-> **Current release:** `v0.6.1` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` | **PawnIO branch:** `CHL-PIO`  
+> **Current release:** `v0.6.1` (`stable` branch, `default = []` pure user-mode) | **Beta branch:** `beta` (`v0.7.0-beta.1`, `default = ["prometheus"]`) | **PawnIO branch:** `CHL-PIO`  
 > 📖 New here? Read the [Creator's Note](docs/NOTE_FROM_CREATOR.md) and the [Documentation Index](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** is a pure-Rust hardware monitoring library created by **Chromatic Studios**.
@@ -20,7 +20,7 @@ It is distributed as a standard Cargo crate (`MIT OR Apache-2.0`) with zero C/C+
 | Track | Branch | Version | Scope |
 |---|---|---|---|
 | **Stable** | `stable` | `0.6.1` | **Pure user-mode Windows 10/11 + native Linux** (`default = []`, zero drivers or PawnIO active by default): hardening & accuracy patch release consolidating `v0.6.1-beta.1`..`beta.3` (registry-backed `ProgramFilesDir` with `REG_EXPAND_SZ` & `..` guard, explicit `PDH_NO_DATA`/`PDH_CSTATUS_NO_INSTANCE` + bounded `PDH_MORE_DATA` retry, ADL2 `// SAFETY:` & rescan verification, Linux `CLOCK_BOOTTIME` RAPL suspend guard, atomic multi-socket baselines, `500 W` wrap ceiling, `read_dir` `hwmon` discovery & `Tdie`/`Package id` labels, `scope = Device` peripheral battery filtering with weighted symmetric rounding, `Unavailable` uptime, virtual PCI GPU IDs, and zero-warning Linux tests). |
-| **Beta / Development** | `beta` | `0.6.1` | Staging branch synced with `v0.6.1`; next cycle (`v0.7.0`) will open here. |
+| **Beta / Development** | `beta` | `0.7.0-beta.1` | API & SemVer freeze ahead of `v1.0.0`: `#[non_exhaustive]` + `Default` on remaining public structs, `pub(crate)` OS provider modules, `ProviderSet::new()`, removed `MonitorState::Waiting` (replaced by `pub clear_caches()`), removed `ThermalSamplingMode`/`Exact2` (`1 ms` sleep under mutex) and dead `DataSource::AmdAdlx`, default-on `prometheus` Cargo feature, lazy `OnceLock` cached snapshot & non-blocking `SharedMonitor::quick_summary()`, and custom-provider `Inactive` guard. |
 | **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Dedicated branch exclusively for `experimental-pawnio` kernel-assisted MSR/SMU telemetry (`IntelMSR.bin` + `AMDFamily17.bin`). |
 
 ## Installation & Integrating into a Rust App
@@ -34,7 +34,8 @@ Or directly from a local workspace path / Git repository while developing:
 ```toml
 [dependencies]
 chromatic-hardware = { path = "../Chromatic Hardware Monitor" }
-# optional features:
+# optional features (`prometheus` is enabled by default on `0.7.0-beta.1`):
+# chromatic-hardware = { path = "../Chromatic Hardware Monitor", default-features = false }
 # chromatic-hardware = { path = "../Chromatic Hardware Monitor", features = ["serde", "experimental-pawnio"] }
 ```
 

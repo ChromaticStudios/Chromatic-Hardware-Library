@@ -7,10 +7,10 @@ use std::thread;
 use std::time::Duration;
 
 use chromatic_hardware::{
-    ChlError, CpuProvider, CpuSnapshot, DataFreshness, GpuProvider, GpuSnapshot, MemoryProvider,
-    MemorySnapshot, MonitorConfig, MonitorState, NetworkProvider, NetworkSnapshot, ProcessInfo,
-    ProviderSet, QuickSummary, SharedMonitor, StorageProvider, StorageSnapshot, SystemProvider,
-    SystemSnapshot, ThermalProvider, ThermalSnapshot,
+    ChlError, CpuProvider, CpuSnapshot, DataFreshness, GpuProvider, GpuSnapshot, HardwareSnapshot,
+    MemoryProvider, MemorySnapshot, MonitorConfig, MonitorState, NetworkProvider, NetworkSnapshot,
+    ProcessInfo, ProviderSet, QuickSummary, SensorReading, SharedMonitor, StorageProvider,
+    StorageSnapshot, SystemProvider, SystemSnapshot, ThermalProvider, ThermalSnapshot,
 };
 
 struct DefaultCpuProvider {
@@ -76,21 +76,26 @@ impl ThermalProvider for DefaultThermalProvider {
 }
 
 fn provider_set(calls: Option<Arc<AtomicUsize>>, delay: Duration) -> ProviderSet {
-    ProviderSet {
-        cpu: Box::new(DefaultCpuProvider { calls, delay }),
-        memory: Box::new(DefaultMemoryProvider),
-        gpu: Box::new(DefaultGpuProvider),
-        storage: Box::new(DefaultStorageProvider),
-        network: Box::new(DefaultNetworkProvider),
-        system: Box::new(DefaultSystemProvider),
-        thermal: Box::new(DefaultThermalProvider),
-    }
+    ProviderSet::new(
+        Box::new(DefaultCpuProvider { calls, delay }),
+        Box::new(DefaultMemoryProvider),
+        Box::new(DefaultGpuProvider),
+        Box::new(DefaultStorageProvider),
+        Box::new(DefaultNetworkProvider),
+        Box::new(DefaultSystemProvider),
+        Box::new(DefaultThermalProvider),
+    )
 }
 
 #[test]
 fn external_custom_providers_and_quick_summary_default_compile() {
     let summary = QuickSummary::default();
     assert!(summary.cpu_usage_percent.is_none());
+
+    let default_snap = HardwareSnapshot::default();
+    assert_eq!(default_snap.freshness, DataFreshness::Stale);
+    let default_reading = SensorReading::default();
+    assert!(default_reading.value.is_none());
 
     let monitor =
         SharedMonitor::with_providers(MonitorConfig::default(), provider_set(None, Duration::ZERO));
@@ -208,21 +213,40 @@ fn shared_monitor_concurrent_read_and_state_invalidation() {
 
     barrier.wait();
     for _ in 0..10 {
-        let _ = monitor.set_state(MonitorState::Waiting);
-        assert!(
-            monitor.state() == MonitorState::Waiting || monitor.state() == MonitorState::Active
-        );
-        let _ = monitor.set_state(MonitorState::Active);
+        monitor.clear_caches();
+        assert_eq!(monitor.state(), MonitorState::Active);
     }
 
     for h in handles {
         h.join().expect("worker thread must not panic");
     }
 
-    // After all racing polls finish, invalidating leaves `latest_snapshot()` as None.
-    monitor
-        .set_state(MonitorState::Inactive)
-        .expect("set_state Inactive");
+    // Custom-provider monitors reject Inactive transitions; clear_caches() empties latest_snapshot.
+    assert!(matches!(
+        monitor.set_state(MonitorState::Inactive),
+        Err(ChlError::InvalidConfig(_))
+    ));
+    monitor.clear_caches();
+    assert!(monitor.latest_snapshot().is_none());
+}
+
+#[test]
+fn shared_monitor_quick_summary_uses_non_blocking_latest_snapshot() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let config = MonitorConfig::default().with_min_refresh_interval(Some(Duration::from_secs(60)));
+    let monitor = SharedMonitor::with_providers(
+        config,
+        provider_set(Some(Arc::clone(&calls)), Duration::ZERO),
+    );
+
+    let _ = monitor.read_all().expect("initial poll");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Calling quick_summary() within min_refresh_interval serves from latest_snapshot without polling CPU.
+    let _summary = monitor.quick_summary();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    monitor.clear_caches();
     assert!(monitor.latest_snapshot().is_none());
 }
 
@@ -278,18 +302,18 @@ fn shared_monitor_open_breaker_keeps_fresh_categories_updating() {
         .with_provider_failure_backoff(Some(Duration::from_secs(30)));
     let monitor = SharedMonitor::with_providers(
         config,
-        ProviderSet {
-            cpu: Box::new(DefaultCpuProvider {
+        ProviderSet::new(
+            Box::new(DefaultCpuProvider {
                 calls: Some(Arc::clone(&calls)),
                 delay: Duration::ZERO,
             }),
-            memory: Box::new(DefaultMemoryProvider),
-            gpu: Box::new(DefaultGpuProvider),
-            storage: Box::new(AlwaysFailStorage),
-            network: Box::new(DefaultNetworkProvider),
-            system: Box::new(DefaultSystemProvider),
-            thermal: Box::new(DefaultThermalProvider),
-        },
+            Box::new(DefaultMemoryProvider),
+            Box::new(DefaultGpuProvider),
+            Box::new(AlwaysFailStorage),
+            Box::new(DefaultNetworkProvider),
+            Box::new(DefaultSystemProvider),
+            Box::new(DefaultThermalProvider),
+        ),
     );
 
     // Trip storage breaker (3 consecutive live failures).
