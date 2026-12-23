@@ -1,6 +1,6 @@
 # CHL — Chromatic Hardware Library (`chromatic-hardware`)
 
-[![Version](https://img.shields.io/badge/version-0.9.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
+[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/releases)
 [![CI](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml/badge.svg?branch=stable)](https://github.com/ChromaticStudios/Chromatic-Hardware-Library/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%7C%20Linux-0078D6.svg)](docs/LINUX_SUPPORT.md)
 [![Language](https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-DEA584.svg)](https://www.rust-lang.org)
@@ -8,7 +8,7 @@
 
 **Idioma:** [English](README.md) | Español
 
-> **Versión actual:** `v0.9.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (alineada en `v0.9.0`) | **Rama PawnIO:** `CHL-PIO`  
+> **Versión actual:** `v1.0.0` (rama `stable`, `default = ["prometheus"]` user-mode puro) | **Rama Beta:** `beta` (alineada en `v1.0.0`) | **Rama PawnIO:** `CHL-PIO` (alineada en `v1.0.0`)  
 > 📖 ¿Recién llegás? Leé la [Nota del Creador](docs/NOTE_FROM_CREATOR.md) y el [Índice de Documentación](docs/README.md).
 
 **CHL (Chromatic Hardware Library)** es una librería nativa de monitoreo de hardware escrita exclusivamente en Rust por **Chromatic Studios**.
@@ -19,9 +19,9 @@ Se distribuye como un crate estándar de Cargo (`MIT OR Apache-2.0`), sin compil
 
 | Canal | Rama | Versión | Alcance |
 |---|---|---|---|
-| **Estable** | `stable` | `0.9.0` | **Congelación de API pre-1.0, concurrencia endurecida y paridad multiplataforma** (`default = ["prometheus"]`, user-mode puro, cero drivers ni PawnIO activo por defecto): `MonitorLoop`/`MonitorSubscription` + callbacks `on_alert`/`on_error` seguros ante reentrancia y desconexión post-`stop()`, limpieza de cachés ante poison en `SharedMonitor`, enums `#[non_exhaustive]` + `AdapterId`, `ProviderSet::builder()`, batería extendida en Linux (W/V/ciclos/salud), decodificador NVML unificado (`HardwareSlowdown`), `ContainerLimits` cgroups v1/v2 con recorrido de ancestros, ventiladores/voltajes `hwmon` en Linux y caché de `thermal_throttle`. |
-| **Beta / Desarrollo** | `beta` | `0.9.0` | Alineada con `stable` en `v0.9.0` (lista para soak `v1.0.0-rc.1`). |
-| **PawnIO Experimental** | `CHL-PIO` | `0.4.0` | Rama dedicada exclusivamente a telemetría experimental de MSR/SMU vía PawnIO (`IntelMSR.bin` + `AMDFamily17.bin`). |
+| **Estable** | `stable` | `1.0.0` | **Monitoreo de hardware en Rust puro sin drivers para Windows 10/11 y Linux** (`default = ["prometheus"]`): API de 1 línea (`quick()`, `snapshot()`, `watch()` con fast path lock-free), `SharedMonitor` y `MonitorLoop` endurecidos, enums `#[non_exhaustive]` + `AdapterId`, SMBIOS Type 17/27/39 tipados (`MemoryType`, `CoolingDeviceType`, `PowerSupplyInfo`), `hwmon` Linux (temps/fans/voltajes/power ej. `corsair-psu`), cgroups v1/v2 con recorrido de ancestros, RAPL multi-socket y decodificador NVML unificado Win/Linux. |
+| **Beta / Desarrollo** | `beta` | `1.0.0` | Alineada con `stable` en `v1.0.0`. |
+| **PawnIO Experimental** | `CHL-PIO` | `1.0.0` | Rama dedicada a telemetría experimental opt-in `experimental-pawnio` MSR/SMU (`IntelMSR.bin` + `AMDFamily17.bin`), alineada con `v1.0.0`. |
 
 ### Alcance User-Mode y Límites por Plataforma
 - **Linux RAPL (`/sys/class/powercap`)**: leer `energy_uj` suele requerir permisos de lectura elevados; si no están disponibles, CHL reporta honestamente `ReadingStatus::AccessDenied` en lugar de inventar `0 W`.
@@ -68,7 +68,14 @@ Para apps donde buscás optimización extrema de memoria cuando CHL todavía no 
 
 ## Inicio Rápido (1 línea o Snapshot completo)
 
-¿Querés sacar Watts, temperatura o uso sin escribir 50 líneas? CHL trae atajos directos tanto en `HardwareMonitor` / `SharedMonitor` como en `HardwareSnapshot`:
+Obtener métricas de hardware es literalmente una sola línea:
+
+```rust
+let q = chromatic_hardware::quick()?;
+println!("GPU: {:?} W | {:?} °C | RAM: {:?}%", q.gpu_power_watts, q.gpu_temp_celsius, q.memory_usage_percent);
+```
+
+¿Querés sacar Watts, temperatura o uso con una instancia propia? CHL trae atajos directos tanto en `HardwareMonitor` / `SharedMonitor` como en `HardwareSnapshot`:
 
 ```rust
 use chromatic_hardware::prelude::*;

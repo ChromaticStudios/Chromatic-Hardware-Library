@@ -901,6 +901,7 @@ impl HardwareMonitor {
                         )],
                         fans: Vec::new(),
                         voltages: Vec::new(),
+                        power_sensors: Vec::new(),
                     },
                     true,
                     true,
@@ -916,6 +917,7 @@ impl HardwareMonitor {
                         )],
                         fans: Vec::new(),
                         voltages: Vec::new(),
+                        power_sensors: Vec::new(),
                     },
                     false,
                     true,
@@ -1059,7 +1061,8 @@ fn flatten_category_sensors(
         + system.sensors.len()
         + thermal.sensors.len()
         + thermal.fans.len()
-        + thermal.voltages.len();
+        + thermal.voltages.len()
+        + thermal.power_sensors.len();
     let mut list = Vec::with_capacity(total_sensors);
     list.extend(cpu.sensors.iter().cloned());
     list.extend(memory.sensors.iter().cloned());
@@ -1070,6 +1073,7 @@ fn flatten_category_sensors(
     list.extend(thermal.sensors.iter().cloned());
     list.extend(thermal.fans.iter().cloned());
     list.extend(thermal.voltages.iter().cloned());
+    list.extend(thermal.power_sensors.iter().cloned());
     list
 }
 

@@ -2,6 +2,54 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [1.0.0] — Pure-Rust, Zero-Driver Hardware Monitoring for Windows & Linux (`stable` branch)
+
+First stable **`1.0.0`** release of **CHL (`chromatic-hardware`)**, promoting `v1.0.0-rc.1` and `v1.0.0-rc.2` into `stable` with `default = ["prometheus"]`, pure user-mode defaults, and zero new dependencies. All three branches (`stable`, `beta`, and `CHL-PIO`) are aligned at `v1.0.0`.
+
+### Highlights (`0.9.0` → `1.0.0`)
+- **Ultra-simple 1-line API (`src/easy.rs`)**: `chromatic_hardware::quick()`, `snapshot()`, and `watch(interval)` backed by a lock-free post-init global `OnceLock<Arc<SharedMonitor>>` (transient init errors never cached). Re-exported at the crate root and in `prelude::*`. *(For larger services requiring isolated circuit breakers or custom intervals, use `SharedMonitor::with_config` explicitly.)*
+- **Typed SMBIOS inventory (`HardwareIdentity`, `windows/system.rs`, `types/hardware/enums.rs`)**:
+  - `MemoryModuleInfo` (**SMBIOS Type 17**): locator, capacity (with `0x7FFF` / reserved bit 31 handling), `MemoryType` (`#[non_exhaustive]` enum), configured/rated MT/s, manufacturer, part number.
+  - `CoolingDeviceInfo` (**SMBIOS Type 27**): `CoolingDeviceType` (`#[non_exhaustive]` enum), nominal RPM, description.
+  - `PowerSupplyInfo` (**SMBIOS Type 39**): name, manufacturer, model/part number, max output Watts (filters empty firmware stubs).
+  - Explicitly documented as populated via SMBIOS on Windows (empty on unprivileged Linux user-mode).
+- **Linux `hwmon` power sensors (`ThermalSnapshot::power_sensors`, `linux/thermal.rs`)**: Scans `power*_input` / `power*_average` (µW → W, `SensorUnit::Watts`, e.g., `corsair-psu`) and includes them in `flatten_category_sensors()`, `HardwareSnapshot::sensor()`, and `has_sensor_errors()`.
+- **Marketing & launch kit (`docs/LAUNCH_AND_MARKETING.md`)**: Ready-to-use launch templates (`r/rust`, `Show HN`, *This Week in Rust*, `Lobste.rs`, Discord, X/Bluesky) and positioning vs LibreHardwareMonitor / `sysinfo`.
+- **Hardened core inherited from `v0.9.0`**: `SharedMonitor` (DCL, lock-free fast path, poison recovery clearing internal + published caches), `MonitorLoop` (reentrancy-safe `catch_unwind` callbacks, `on_error`/`poll_error_count`, `stop()` unblocks `recv()`, post-`stop()` `subscribe()` returns `Disconnected`), strong `#[non_exhaustive]` enums & `AdapterId`, `ProviderSet::builder()`, cgroups v1/v2 ancestor walk, multi-socket RAPL, and unified Win/Linux NVML throttle decoding.
+
+### User-Mode Scope & Platform Limits
+- **Linux RAPL (`/sys/class/powercap`)**: Reading `energy_uj` typically requires elevated read permissions; when restricted, CHL reports `ReadingStatus::AccessDenied` instead of fabricating `0 W`.
+- **Windows CPU frequency & motherboard sensors**: Default user-mode (no custom Ring-0 driver, anti-cheat/Defender safe) exposes OS-nominal CPU clocks under HWP and does **not** expose Super-I/O chips, VRM voltages, chassis fan RPMs, or CPU package power without opt-in `experimental-pawnio` (available on the `CHL-PIO` branch).
+
+## [1.0.0-rc.2] — Linux CI Fix, Typed SMBIOS Enums & Lock-Free `easy` Fast Path (`beta` branch)
+
+Fixes the Linux `dead_code` blocker from `v1.0.0-rc.1`, replaces the last two stringly-typed SMBIOS fields with `#[non_exhaustive]` enums before `v1.0.0`, tightens SMBIOS Type 17/39 parsing, and removes per-call mutex locking from `easy::quick()` / `snapshot()`. (`stable` remains at `v0.9.0`; `CHL-PIO` is synced with `v0.9.0`.)
+
+### Breaking Changes (`1.0.0-rc.1` → `1.0.0-rc.2`)
+- **`MemoryModuleInfo::memory_type`**: Changed from `Option<String>` to `MemoryType` (`#[non_exhaustive]`, `Display`, `Default`, optional `serde`).
+- **`CoolingDeviceInfo::device_type`**: Changed from `String` to `CoolingDeviceType` (`#[non_exhaustive]`, `Display`, `Default`, optional `serde`).
+
+### Fixed & Improved
+- **Linux CI (`linux/thermal.rs`)**: Marked `read_hwmon_power_sensors_in` as `#[cfg(test)]` (resolves `clippy -D warnings` `dead_code` error on Linux).
+- **SMBIOS parsing (`windows/system.rs`, `types/hardware/mod.rs`)**:
+  - Type 17 `size_raw == 0x7FFF` returns `None` when `formatted_len < 0x20` and masks reserved bit 31 (`& 0x7FFF_FFFF`) on Extended Size.
+  - Type 39 skips empty firmware stubs where all four fields are `None`.
+  - Documented on `HardwareIdentity::{memory_modules, power_supplies, cooling_devices}` that these are populated on Windows SMBIOS and remain empty on unprivileged Linux user-mode.
+- **Lock-free fast path (`src/easy.rs`)**: Switched `GLOBAL_MONITOR` to `OnceLock<Arc<SharedMonitor>>` + `INIT_LOCK: Mutex<()>` so calls after initialization take zero locks while transient init errors remain uncached.
+
+## [1.0.0-rc.1] — 1-Line API, SMBIOS RAM/PSU/Cooling, `hwmon` Power & Launch Kit (`beta` branch)
+
+Release candidate for `v1.0.0`, keeping `default = ["prometheus"]` pure user-mode with zero new crate dependencies. (`stable` remains at `v0.9.0`; `CHL-PIO` is synced with `v0.9.0`.)
+
+### Added
+- **Ultra-simple 1-line API (`src/easy.rs`)**: Added `quick()`, `snapshot()`, and `watch(interval)` backed by a lazy process-wide `SharedMonitor` (re-exported at the crate root and in `prelude::*`). Transient initialization errors are never permanently cached.
+- **Richer firmware hardware identity (`HardwareIdentity`, `windows/system.rs`)**:
+  - Added `MemoryModuleInfo` (**SMBIOS Type 17**: locator, capacity, DDR/LPDDR type, configured/rated MT/s, manufacturer, part number).
+  - Added `CoolingDeviceInfo` (**SMBIOS Type 27**: type classification, nominal RPM, description).
+  - Added `PowerSupplyInfo` (**SMBIOS Type 39**: name, manufacturer, model/part number, max output Watts).
+- **Linux `hwmon` power sensors (`ThermalSnapshot::power_sensors`, `linux/thermal.rs`)**: Scans `power*_input` / `power*_average` (µW → W, `SensorUnit::Watts`, e.g., digital PSUs like `corsair-psu`) and includes them in `flatten_category_sensors()`, `HardwareSnapshot::sensor()`, and `has_sensor_errors()`.
+- **Marketing & launch kit (`docs/LAUNCH_AND_MARKETING.md`)**: Ready-to-use launch copy for `r/rust`, `Show HN`, *This Week in Rust*, `Lobste.rs`, Discord, and X/Bluesky plus positioning vs LibreHardwareMonitor / `sysinfo` and benchmark/demo checklist.
+
 ## [0.9.0] — Pre-1.0 API Freeze, Concurrency Hardening & Cross-Platform Parity (`stable` branch)
 
 Consolidated promotion of `v0.9.0-beta.1` through `v0.9.0-beta.6` into `stable` (`default = ["prometheus"]`, pure user-mode, zero new dependencies, zero `experimental-pawnio` enabled by default).

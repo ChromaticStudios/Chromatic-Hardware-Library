@@ -291,3 +291,77 @@ pub(crate) fn decode_nvml_throttle_reasons(bits: u64) -> Vec<ThrottleReason> {
     }
     out
 }
+
+/// Memory technology classification from SMBIOS Type 17.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum MemoryType {
+    Ddr,
+    Ddr2,
+    Ddr3,
+    Ddr4,
+    Ddr5,
+    Lpddr,
+    Lpddr2,
+    Lpddr3,
+    Lpddr4,
+    Lpddr5,
+    #[default]
+    Unknown,
+}
+
+impl fmt::Display for MemoryType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Ddr => "DDR",
+            Self::Ddr2 => "DDR2",
+            Self::Ddr3 => "DDR3",
+            Self::Ddr4 => "DDR4",
+            Self::Ddr5 => "DDR5",
+            Self::Lpddr => "LPDDR",
+            Self::Lpddr2 => "LPDDR2",
+            Self::Lpddr3 => "LPDDR3",
+            Self::Lpddr4 => "LPDDR4",
+            Self::Lpddr5 => "LPDDR5",
+            Self::Unknown => "Unknown",
+        };
+        f.write_str(label)
+    }
+}
+
+/// Cooling device classification from SMBIOS Type 27.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum CoolingDeviceType {
+    Fan,
+    CentrifugalBlower,
+    ChipFan,
+    CabinetFan,
+    PowerSupplyFan,
+    HeatPipe,
+    IntegratedRefrigeration,
+    ActiveCooling,
+    PassiveCooling,
+    #[default]
+    Other,
+}
+
+impl fmt::Display for CoolingDeviceType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Fan => "Fan",
+            Self::CentrifugalBlower => "Centrifugal Blower",
+            Self::ChipFan => "Chip Fan",
+            Self::CabinetFan => "Cabinet Fan",
+            Self::PowerSupplyFan => "Power Supply Fan",
+            Self::HeatPipe => "Heat Pipe",
+            Self::IntegratedRefrigeration => "Integrated Refrigeration",
+            Self::ActiveCooling => "Active Cooling",
+            Self::PassiveCooling => "Passive Cooling",
+            Self::Other => "Other",
+        };
+        f.write_str(label)
+    }
+}

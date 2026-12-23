@@ -219,10 +219,7 @@ impl SystemProvider for MockSystemProvider {
             hardware: HardwareIdentity {
                 system_manufacturer: Some("Chromatic".to_owned()),
                 system_product: Some("TestBench".to_owned()),
-                baseboard_manufacturer: None,
-                baseboard_product: None,
-                bios_vendor: None,
-                bios_version: None,
+                ..HardwareIdentity::default()
             },
             uptime_seconds: Some(120),
             battery: BatteryInfo {
@@ -300,6 +297,7 @@ impl ThermalProvider for MockThermalProvider {
             )],
             fans: Vec::new(),
             voltages: Vec::new(),
+            power_sensors: Vec::new(),
         })
     }
 }
