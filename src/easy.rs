@@ -4,6 +4,8 @@
 //! and circuit breakers stay warm) while keeping integration down to a single line of code:
 //!
 //! ```no_run
+//! let cpu = chromatic_hardware::cpu()?;
+//! println!("{cpu}");
 //! let q = chromatic_hardware::quick()?;
 //! println!("GPU: {:?} W | RAM: {:?}%", q.gpu_power_watts, q.memory_usage_percent);
 //! # Ok::<(), chromatic_hardware::ChlError>(())
@@ -19,7 +21,10 @@ use std::time::Duration;
 
 use crate::error::ChlError;
 use crate::monitor::{MonitorLoop, SharedMonitor};
-use crate::types::{HardwareSnapshot, QuickSummary};
+use crate::types::{
+    CpuSnapshot, GpuSnapshot, HardwareSnapshot, MemorySnapshot, NetworkSnapshot, QuickSummary,
+    StorageSnapshot, SystemSnapshot, ThermalSnapshot,
+};
 
 static GLOBAL_MONITOR: OnceLock<Arc<SharedMonitor>> = OnceLock::new();
 static INIT_LOCK: Mutex<()> = Mutex::new(());
@@ -45,6 +50,41 @@ pub fn quick() -> Result<QuickSummary, ChlError> {
 /// Returns a shared, full [`HardwareSnapshot`] across all seven hardware categories in one line.
 pub fn snapshot() -> Result<Arc<HardwareSnapshot>, ChlError> {
     global_monitor()?.read_all()
+}
+
+/// Returns all CPU telemetry and topology ([`CpuSnapshot`]) in one line.
+pub fn cpu() -> Result<CpuSnapshot, ChlError> {
+    Ok(global_monitor()?.cpu())
+}
+
+/// Returns all memory/RAM telemetry ([`MemorySnapshot`]) in one line.
+pub fn memory() -> Result<MemorySnapshot, ChlError> {
+    Ok(global_monitor()?.memory())
+}
+
+/// Returns all GPU telemetry across detected adapters ([`GpuSnapshot`]) in one line.
+pub fn gpu() -> Result<GpuSnapshot, ChlError> {
+    Ok(global_monitor()?.gpu())
+}
+
+/// Returns all storage disks, volumes, IOPS, and SMART health ([`StorageSnapshot`]) in one line.
+pub fn storage() -> Result<StorageSnapshot, ChlError> {
+    Ok(global_monitor()?.storage())
+}
+
+/// Returns all network interfaces and live throughput ([`NetworkSnapshot`]) in one line.
+pub fn network() -> Result<NetworkSnapshot, ChlError> {
+    Ok(global_monitor()?.network())
+}
+
+/// Returns OS metadata, motherboard/BIOS/RAM/PSU/cooling identity, battery, and container limits ([`SystemSnapshot`]) in one line.
+pub fn system() -> Result<SystemSnapshot, ChlError> {
+    Ok(global_monitor()?.system())
+}
+
+/// Returns temperatures, chassis fans, voltages, and power sensors ([`ThermalSnapshot`]) in one line.
+pub fn thermal() -> Result<ThermalSnapshot, ChlError> {
+    Ok(global_monitor()?.thermal())
 }
 
 /// Starts a managed background polling [`MonitorLoop`] running every `interval` in one line.

@@ -39,7 +39,7 @@ pub mod types;
 mod tests;
 
 pub use config::{AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState};
-pub use easy::{quick, snapshot, watch};
+pub use easy::{cpu, gpu, memory, network, quick, snapshot, storage, system, thermal, watch};
 pub use error::ChlError;
 pub use history::{MetricHistory, RingBuffer};
 pub use metrics::{MonitorMetrics, ProviderMetrics};
@@ -72,7 +72,9 @@ pub use types::{
 /// ```
 pub mod prelude {
     pub use crate::config::{AlertThresholds, CategoryCacheTtls, MonitorConfig, MonitorState};
-    pub use crate::easy::{quick, snapshot, watch};
+    pub use crate::easy::{
+        cpu, gpu, memory, network, quick, snapshot, storage, system, thermal, watch,
+    };
     pub use crate::error::ChlError;
     pub use crate::monitor::{HardwareMonitor, MonitorLoop, MonitorSubscription, SharedMonitor};
     pub use crate::types::{

@@ -2,6 +2,15 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [1.0.1] — 1-Line Category Functions, `Display` & Docs Cleanup (`stable` branch)
+
+Additive ergonomics patch promoting `v1.0.1-beta.1` to `stable` (zero breaking changes; `stable`, `beta`, and `CHL-PIO` aligned at `v1.0.1`).
+
+### Added & Cleaned
+- **1-line category functions (`src/easy.rs`, root & `prelude::*`)**: Added `cpu()`, `memory()`, `gpu()`, `storage()`, `network()`, `system()`, and `thermal()` backed by the lock-free post-init global `SharedMonitor`.
+- **Human-readable `fmt::Display` (`src/types/hardware/display.rs`)**: Implemented `Display` for `CpuSnapshot`, `MemorySnapshot`, `GpuSnapshot`, `StorageSnapshot`, `NetworkSnapshot`, `SystemSnapshot`, `ThermalSnapshot`, `QuickSummary`, and `HardwareSnapshot`. Unavailable (`None`) values are omitted cleanly instead of fabricating `0.0`.
+- **Docs cleanup (`README.md`, `README.es.md`, `docs/README.md`)**: Removed stale `0.5.1 → 0.6.0` breaking-changes section and updated branch/roadmap entries through `v1.0.0` / `v1.0.1-beta.1`.
+
 ## [1.0.0] — Pure-Rust, Zero-Driver Hardware Monitoring for Windows & Linux (`stable` branch)
 
 First stable **`1.0.0`** release of **CHL (`chromatic-hardware`)**, promoting `v1.0.0-rc.1` and `v1.0.0-rc.2` into `stable` with `default = ["prometheus"]`, pure user-mode defaults, and zero new dependencies. All three branches (`stable`, `beta`, and `CHL-PIO`) are aligned at `v1.0.0`.
