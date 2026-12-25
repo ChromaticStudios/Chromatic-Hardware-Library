@@ -554,13 +554,13 @@ impl HardwareMonitor {
                             (r, t0.elapsed().as_micros() as u64)
                         });
 
-                        let stor_prov = &mut providers.storage;
-                        let stor_handle = stor_needs_poll.then(|| {
-                            s.spawn(move || {
-                                let t0 = Instant::now();
-                                let r = stor_prov.read();
-                                (r, t0.elapsed().as_micros() as u64)
-                            })
+                        // Storage (~0.14ms), network (~0.13ms), and cpu/mem/sys/thermal (~0.12ms)
+                        // total ~0.40ms on the calling thread, well under GPU latency (~1.16ms),
+                        // avoiding a second redundant OS thread spawn/join on every poll.
+                        let stor_res = stor_needs_poll.then(|| {
+                            let t0 = Instant::now();
+                            let r = providers.storage.read();
+                            (r, t0.elapsed().as_micros() as u64)
                         });
 
                         let t_net = Instant::now();
@@ -591,8 +591,6 @@ impl HardwareMonitor {
                         });
 
                         let gpu_res = unwrap_join(gpu_handle.join(), "GPU poll thread");
-                        let stor_res =
-                            stor_handle.map(|h| unwrap_join(h.join(), "Storage poll thread"));
                         (
                             gpu_res, stor_res, cpu_res, mem_res, net_res, sys_res, therm_res,
                         )

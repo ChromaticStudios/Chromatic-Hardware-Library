@@ -2,6 +2,19 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [1.1.0-beta.2] — Single-Spawn Parallel Polling & GPU Thread-Churn Finding (`beta` branch)
+
+Autonomous performance iteration 2 removing redundant storage thread spawn/join in `poll_all_categories()`. Nested thread spawning inside `WindowsGpuProvider::read()` was benchmarked, showed a +31.7% regression (`gpu()` `1.160 ms` → `1.528 ms`, `lean` `1.498 ms` → `3.132 ms`), and was reverted immediately. (`stable` and `CHL-PIO` remain at `v1.0.1`.)
+
+### Changed & Measured (Windows 11 Release, i5-12600KF + RX 570 8GB)
+- **Single-spawn `poll_all_categories()` (`src/monitor/mod.rs`)**: Keeps only the GPU worker thread while running `storage` (`0.143 ms`) + `network` (`0.123 ms`) + `cpu`/`memory`/`system`/`thermal` (`0.099 ms`) on the calling thread (~0.37 ms total, well under GPU ~1.19 ms).
+- **`lean.read_all_shared()` p50**: `2.461 ms` (`v1.0.1`) → `1.498 ms` (`beta.1`) → **`1.427 ms`** (`min: 1.317 ms`, **1.72x faster** than `v1.0.1`).
+- **`monitor.read_all()` fresh min**: `1.955 ms` (`v1.0.1`) → `1.402 ms` (`beta.1`) → **`1.357 ms`** (`p50: 1.556 ms`, `p99: 2.407 ms` vs `16.345 ms` in `v1.0.1`).
+- **`read_all_shared()` Arc hit**: **`0.000 ms` (< 1 µs)** — >2,600x faster than fresh `v1.0.1`.
+- **`10 Hz` smart cache CPU**: `0.191%` (`v1.0.1`) → **`0.095%`**.
+- **Low-Mem Profile cold init**: `8.67 ms` (`v1.0.1`) → **`8.05 ms`**.
+- **Hardware ceiling conclusion**: Fresh Windows `read_all()` is now bounded by kernel/driver latency inside `gpu()` (`~1.16–1.19 ms`, PDH + `atiadlxx.dll`). Sub-microsecond (`> 100x`) caller latency is already achieved via `SharedMonitor` / `MonitorLoop` background polling serving `Arc<HardwareSnapshot>`.
+
 ## [1.1.0-beta.1] — Parallel Provider Polling Engine (`beta` branch)
 
 Autonomous performance iteration 1 targeting fresh `read_all()` latency by parallelizing heavy OS providers (`gpu`, `storage`, `network`) with zero persistent threads or extra idle RAM. (`stable` and `CHL-PIO` remain at `v1.0.1`.)
