@@ -58,6 +58,114 @@ pub struct HardwareMonitor {
     metrics: MonitorMetrics,
 }
 
+struct AllCategoriesPoll {
+    cpu: (CpuSnapshot, bool),
+    memory: (MemorySnapshot, bool),
+    gpu: (GpuSnapshot, bool),
+    storage: (StorageSnapshot, bool),
+    network: (NetworkSnapshot, bool),
+    system: (SystemSnapshot, bool),
+    thermal: (ThermalSnapshot, bool),
+}
+
+fn empty_gpu_err(err: &ChlError) -> GpuSnapshot {
+    GpuSnapshot {
+        adapters: Vec::new(),
+        sensors: vec![provider_error_reading(
+            "gpu.provider.status",
+            "GPU Provider",
+            HardwareCategory::Gpu,
+            err,
+        )],
+    }
+}
+
+fn empty_storage_err(err: &ChlError) -> StorageSnapshot {
+    StorageSnapshot {
+        physical_disks: Vec::new(),
+        volumes: Vec::new(),
+        sensors: vec![provider_error_reading(
+            "storage.provider.status",
+            "Storage Provider",
+            HardwareCategory::Storage,
+            err,
+        )],
+    }
+}
+
+fn empty_network_err(err: &ChlError) -> NetworkSnapshot {
+    NetworkSnapshot {
+        interfaces: Vec::new(),
+        total_download_bytes_per_sec: None,
+        total_upload_bytes_per_sec: None,
+        sensors: vec![provider_error_reading(
+            "network.provider.status",
+            "Network Provider",
+            HardwareCategory::Network,
+            err,
+        )],
+    }
+}
+
+fn finish_category<T>(
+    outcome: PollOutcome<T>,
+    make_err: impl FnOnce(&ChlError) -> T,
+) -> (T, bool, bool, bool) {
+    match outcome {
+        PollOutcome::Ok(snap) => (snap, true, false, true),
+        PollOutcome::Failed(err) => (make_err(&err), true, true, false),
+        PollOutcome::BreakerOpen(err) => (make_err(&err), false, true, false),
+    }
+}
+
+fn finalize_category_metrics<T: Clone>(
+    (snap, record_miss, is_err, cacheable): (T, bool, bool, bool),
+    elapsed_us: u64,
+    ttl: Option<std::time::Duration>,
+    cache: &mut Option<(Instant, T)>,
+    metrics: &mut crate::metrics::ProviderMetrics,
+) -> (T, bool) {
+    if record_miss {
+        metrics.record_miss(elapsed_us, is_err);
+    }
+    if cacheable && ttl.is_some() {
+        *cache = Some((Instant::now(), snap.clone()));
+    }
+    (snap, false)
+}
+
+fn unwrap_poll_result<T>(
+    res: Result<T, ChlError>,
+    breaker: &mut ProviderBreaker,
+    backoff: Option<std::time::Duration>,
+) -> PollOutcome<T> {
+    match res {
+        Ok(val) => {
+            breaker.record_success();
+            PollOutcome::Ok(val)
+        }
+        Err(err) => {
+            breaker.record_failure(&err, backoff);
+            PollOutcome::Failed(err)
+        }
+    }
+}
+
+fn unwrap_join<T>(
+    joined: std::thread::Result<(Result<T, ChlError>, u64)>,
+    label: &'static str,
+) -> (Result<T, ChlError>, u64) {
+    joined.unwrap_or_else(|_| {
+        (
+            Err(ChlError::ProviderFailed {
+                provider: label,
+                message: "thread panicked".to_owned(),
+            }),
+            0,
+        )
+    })
+}
+
 impl HardwareMonitor {
     /// Initializes a [`HardwareMonitor`] with [`MonitorConfig::default()`] and native OS providers
     /// in [`MonitorState::Active`].
@@ -337,6 +445,406 @@ impl HardwareMonitor {
         &self.config
     }
 
+    fn poll_all_categories(&mut self) -> AllCategoriesPoll {
+        let backoff = self.config.provider_failure_backoff;
+        let gpu_ttl = self.config.effective_category_ttl(HardwareCategory::Gpu);
+        let stor_ttl = self
+            .config
+            .effective_category_ttl(HardwareCategory::Storage);
+        let net_ttl = self
+            .config
+            .effective_category_ttl(HardwareCategory::Network);
+
+        let gpu_cached = gpu_ttl
+            .zip(self.gpu_cache.as_ref())
+            .filter(|(ttl, (ts, _))| ts.elapsed() < *ttl)
+            .map(|(_, (_, snap))| snap.clone());
+        let stor_cached = stor_ttl
+            .zip(self.storage_cache.as_ref())
+            .filter(|(ttl, (ts, _))| ts.elapsed() < *ttl)
+            .map(|(_, (_, snap))| snap.clone());
+        let net_cached = net_ttl
+            .zip(self.network_cache.as_ref())
+            .filter(|(ttl, (ts, _))| ts.elapsed() < *ttl)
+            .map(|(_, (_, snap))| snap.clone());
+
+        let gpu_open = gpu_cached
+            .is_none()
+            .then(|| self.breakers[breaker_index(HardwareCategory::Gpu)].check_open(backoff))
+            .flatten();
+        let stor_open = stor_cached
+            .is_none()
+            .then(|| self.breakers[breaker_index(HardwareCategory::Storage)].check_open(backoff))
+            .flatten();
+        let net_open = net_cached
+            .is_none()
+            .then(|| self.breakers[breaker_index(HardwareCategory::Network)].check_open(backoff))
+            .flatten();
+
+        let gpu_needs_poll = gpu_cached.is_none() && gpu_open.is_none();
+        let stor_needs_poll = stor_cached.is_none() && stor_open.is_none();
+
+        if !(gpu_needs_poll && (stor_needs_poll || (net_cached.is_none() && net_open.is_none()))) {
+            return AllCategoriesPoll {
+                cpu: self.cpu_inner(),
+                memory: self.memory_inner(),
+                gpu: self.gpu_inner(),
+                storage: self.storage_inner(),
+                network: self.network_inner(),
+                system: self.system_inner(),
+                thermal: self.thermal_inner(),
+            };
+        }
+
+        let cpu_ttl = self.config.effective_category_ttl(HardwareCategory::Cpu);
+        let mem_ttl = self.config.effective_category_ttl(HardwareCategory::Memory);
+        let sys_ttl = self.config.effective_category_ttl(HardwareCategory::System);
+        let therm_ttl = self
+            .config
+            .effective_category_ttl(HardwareCategory::Thermal);
+
+        let cpu_cached = cpu_ttl
+            .zip(self.cpu_cache.as_ref())
+            .filter(|(ttl, (ts, _))| ts.elapsed() < *ttl)
+            .map(|(_, (_, snap))| snap.clone());
+        let mem_cached = mem_ttl
+            .zip(self.memory_cache.as_ref())
+            .filter(|(ttl, (ts, _))| ts.elapsed() < *ttl)
+            .map(|(_, (_, snap))| snap.clone());
+        let sys_cached = sys_ttl
+            .zip(self.system_cache.as_ref())
+            .filter(|(ttl, (ts, _))| ts.elapsed() < *ttl)
+            .map(|(_, (_, snap))| snap.clone());
+        let therm_cached = therm_ttl
+            .zip(self.thermal_cache.as_ref())
+            .filter(|(ttl, (ts, _))| ts.elapsed() < *ttl)
+            .map(|(_, (_, snap))| snap.clone());
+
+        let cpu_open = cpu_cached
+            .is_none()
+            .then(|| self.breakers[breaker_index(HardwareCategory::Cpu)].check_open(backoff))
+            .flatten();
+        let mem_open = mem_cached
+            .is_none()
+            .then(|| self.breakers[breaker_index(HardwareCategory::Memory)].check_open(backoff))
+            .flatten();
+        let sys_open = sys_cached
+            .is_none()
+            .then(|| self.breakers[breaker_index(HardwareCategory::System)].check_open(backoff))
+            .flatten();
+        let therm_open = therm_cached
+            .is_none()
+            .then(|| self.breakers[breaker_index(HardwareCategory::Thermal)].check_open(backoff))
+            .flatten();
+
+        let cpu_needs_poll = cpu_cached.is_none() && cpu_open.is_none();
+        let mem_needs_poll = mem_cached.is_none() && mem_open.is_none();
+        let sys_needs_poll = sys_cached.is_none() && sys_open.is_none();
+        let therm_needs_poll = therm_cached.is_none() && therm_open.is_none();
+
+        let (gpu_poll, stor_poll, cpu, memory, network, system, thermal) =
+            if let Some(providers) = self.providers.as_mut() {
+                let net_needs_poll = net_cached.is_none() && net_open.is_none();
+                let (gpu_res, stor_res, cpu_res, mem_res, net_res, sys_res, therm_res) =
+                    std::thread::scope(|s| {
+                        let gpu_prov = &mut providers.gpu;
+                        let gpu_handle = s.spawn(move || {
+                            let t0 = Instant::now();
+                            let r = gpu_prov.read();
+                            (r, t0.elapsed().as_micros() as u64)
+                        });
+
+                        let stor_prov = &mut providers.storage;
+                        let stor_handle = stor_needs_poll.then(|| {
+                            s.spawn(move || {
+                                let t0 = Instant::now();
+                                let r = stor_prov.read();
+                                (r, t0.elapsed().as_micros() as u64)
+                            })
+                        });
+
+                        let t_net = Instant::now();
+                        let net_res = net_needs_poll.then(|| {
+                            let r = providers.network.read();
+                            (r, t_net.elapsed().as_micros() as u64)
+                        });
+
+                        let cpu_res = cpu_needs_poll.then(|| {
+                            let t0 = Instant::now();
+                            let r = providers.cpu.read();
+                            (r, t0.elapsed().as_micros() as u64)
+                        });
+                        let mem_res = mem_needs_poll.then(|| {
+                            let t0 = Instant::now();
+                            let r = providers.memory.read();
+                            (r, t0.elapsed().as_micros() as u64)
+                        });
+                        let sys_res = sys_needs_poll.then(|| {
+                            let t0 = Instant::now();
+                            let r = providers.system.read(self.config.include_processes);
+                            (r, t0.elapsed().as_micros() as u64)
+                        });
+                        let therm_res = therm_needs_poll.then(|| {
+                            let t0 = Instant::now();
+                            let r = providers.thermal.read();
+                            (r, t0.elapsed().as_micros() as u64)
+                        });
+
+                        let gpu_res = unwrap_join(gpu_handle.join(), "GPU poll thread");
+                        let stor_res =
+                            stor_handle.map(|h| unwrap_join(h.join(), "Storage poll thread"));
+                        (
+                            gpu_res, stor_res, cpu_res, mem_res, net_res, sys_res, therm_res,
+                        )
+                    });
+
+                let gpu_out = unwrap_poll_result(
+                    gpu_res.0,
+                    &mut self.breakers[breaker_index(HardwareCategory::Gpu)],
+                    backoff,
+                );
+                let gpu_done = finalize_category_metrics(
+                    finish_category(gpu_out, empty_gpu_err),
+                    gpu_res.1,
+                    gpu_ttl,
+                    &mut self.gpu_cache,
+                    &mut self.metrics.gpu,
+                );
+
+                let stor_done = if let Some(cached) = stor_cached {
+                    self.metrics.storage.record_hit();
+                    (cached, true)
+                } else if let Some(err) = stor_open {
+                    (empty_storage_err(&err), false)
+                } else if let Some(sr) = stor_res {
+                    let out = unwrap_poll_result(
+                        sr.0,
+                        &mut self.breakers[breaker_index(HardwareCategory::Storage)],
+                        backoff,
+                    );
+                    finalize_category_metrics(
+                        finish_category(out, empty_storage_err),
+                        sr.1,
+                        stor_ttl,
+                        &mut self.storage_cache,
+                        &mut self.metrics.storage,
+                    )
+                } else {
+                    (StorageSnapshot::default(), false)
+                };
+
+                let net_done = if let Some(cached) = net_cached {
+                    self.metrics.network.record_hit();
+                    (cached, true)
+                } else if let Some(err) = net_open {
+                    (empty_network_err(&err), false)
+                } else if let Some(nr) = net_res {
+                    let out = unwrap_poll_result(
+                        nr.0,
+                        &mut self.breakers[breaker_index(HardwareCategory::Network)],
+                        backoff,
+                    );
+                    finalize_category_metrics(
+                        finish_category(out, empty_network_err),
+                        nr.1,
+                        net_ttl,
+                        &mut self.network_cache,
+                        &mut self.metrics.network,
+                    )
+                } else {
+                    (NetworkSnapshot::default(), false)
+                };
+
+                let cpu_done = if let Some(cached) = cpu_cached {
+                    self.metrics.cpu.record_hit();
+                    (cached, true)
+                } else if let Some(err) = cpu_open {
+                    (
+                        CpuSnapshot {
+                            sensors: vec![provider_error_reading(
+                                "cpu.provider.status",
+                                "CPU Provider",
+                                HardwareCategory::Cpu,
+                                &err,
+                            )],
+                            ..CpuSnapshot::default()
+                        },
+                        false,
+                    )
+                } else if let Some(cr) = cpu_res {
+                    let out = unwrap_poll_result(
+                        cr.0,
+                        &mut self.breakers[breaker_index(HardwareCategory::Cpu)],
+                        backoff,
+                    );
+                    finalize_category_metrics(
+                        finish_category(out, |e| CpuSnapshot {
+                            sensors: vec![provider_error_reading(
+                                "cpu.provider.status",
+                                "CPU Provider",
+                                HardwareCategory::Cpu,
+                                e,
+                            )],
+                            ..CpuSnapshot::default()
+                        }),
+                        cr.1,
+                        cpu_ttl,
+                        &mut self.cpu_cache,
+                        &mut self.metrics.cpu,
+                    )
+                } else {
+                    (CpuSnapshot::default(), false)
+                };
+
+                let mem_done = if let Some(cached) = mem_cached {
+                    self.metrics.memory.record_hit();
+                    (cached, true)
+                } else if let Some(err) = mem_open {
+                    (
+                        MemorySnapshot {
+                            sensors: vec![provider_error_reading(
+                                "memory.provider.status",
+                                "Memory Provider",
+                                HardwareCategory::Memory,
+                                &err,
+                            )],
+                            ..MemorySnapshot::default()
+                        },
+                        false,
+                    )
+                } else if let Some(mr) = mem_res {
+                    let out = unwrap_poll_result(
+                        mr.0,
+                        &mut self.breakers[breaker_index(HardwareCategory::Memory)],
+                        backoff,
+                    );
+                    finalize_category_metrics(
+                        finish_category(out, |e| MemorySnapshot {
+                            sensors: vec![provider_error_reading(
+                                "memory.provider.status",
+                                "Memory Provider",
+                                HardwareCategory::Memory,
+                                e,
+                            )],
+                            ..MemorySnapshot::default()
+                        }),
+                        mr.1,
+                        mem_ttl,
+                        &mut self.memory_cache,
+                        &mut self.metrics.memory,
+                    )
+                } else {
+                    (MemorySnapshot::default(), false)
+                };
+
+                let sys_done = if let Some(cached) = sys_cached {
+                    self.metrics.system.record_hit();
+                    (cached, true)
+                } else if let Some(err) = sys_open {
+                    (
+                        SystemSnapshot {
+                            sensors: vec![provider_error_reading(
+                                "system.provider.status",
+                                "System Provider",
+                                HardwareCategory::System,
+                                &err,
+                            )],
+                            ..SystemSnapshot::default()
+                        },
+                        false,
+                    )
+                } else if let Some(sr) = sys_res {
+                    let out = unwrap_poll_result(
+                        sr.0,
+                        &mut self.breakers[breaker_index(HardwareCategory::System)],
+                        backoff,
+                    );
+                    finalize_category_metrics(
+                        finish_category(out, |e| SystemSnapshot {
+                            sensors: vec![provider_error_reading(
+                                "system.provider.status",
+                                "System Provider",
+                                HardwareCategory::System,
+                                e,
+                            )],
+                            ..SystemSnapshot::default()
+                        }),
+                        sr.1,
+                        sys_ttl,
+                        &mut self.system_cache,
+                        &mut self.metrics.system,
+                    )
+                } else {
+                    (SystemSnapshot::default(), false)
+                };
+
+                let therm_done = if let Some(cached) = therm_cached {
+                    self.metrics.thermal.record_hit();
+                    (cached, true)
+                } else if let Some(err) = therm_open {
+                    (
+                        ThermalSnapshot {
+                            sensors: vec![provider_error_reading(
+                                "thermal.provider.status",
+                                "Thermal Provider",
+                                HardwareCategory::Thermal,
+                                &err,
+                            )],
+                            ..ThermalSnapshot::default()
+                        },
+                        false,
+                    )
+                } else if let Some(tr) = therm_res {
+                    let out = unwrap_poll_result(
+                        tr.0,
+                        &mut self.breakers[breaker_index(HardwareCategory::Thermal)],
+                        backoff,
+                    );
+                    finalize_category_metrics(
+                        finish_category(out, |e| ThermalSnapshot {
+                            sensors: vec![provider_error_reading(
+                                "thermal.provider.status",
+                                "Thermal Provider",
+                                HardwareCategory::Thermal,
+                                e,
+                            )],
+                            ..ThermalSnapshot::default()
+                        }),
+                        tr.1,
+                        therm_ttl,
+                        &mut self.thermal_cache,
+                        &mut self.metrics.thermal,
+                    )
+                } else {
+                    (ThermalSnapshot::default(), false)
+                };
+
+                (
+                    gpu_done, stor_done, cpu_done, mem_done, net_done, sys_done, therm_done,
+                )
+            } else {
+                return AllCategoriesPoll {
+                    cpu: self.cpu_inner(),
+                    memory: self.memory_inner(),
+                    gpu: self.gpu_inner(),
+                    storage: self.storage_inner(),
+                    network: self.network_inner(),
+                    system: self.system_inner(),
+                    thermal: self.thermal_inner(),
+                };
+            };
+
+        AllCategoriesPoll {
+            cpu,
+            memory,
+            gpu: gpu_poll,
+            storage: stor_poll,
+            network,
+            system,
+            thermal,
+        }
+    }
+
     /// Polls all hardware categories and returns a shared, zero-clone `Arc<HardwareSnapshot>`.
     ///
     /// When [`MonitorConfig::min_refresh_interval`] is set and still active, consecutive calls
@@ -361,13 +869,14 @@ impl HardwareMonitor {
         }
 
         let t0 = Instant::now();
-        let (cpu, cpu_cached) = self.cpu_inner();
-        let (memory, mem_cached) = self.memory_inner();
-        let (gpu, gpu_cached) = self.gpu_inner();
-        let (storage, storage_cached) = self.storage_inner();
-        let (network, net_cached) = self.network_inner();
-        let (system, sys_cached) = self.system_inner();
-        let (thermal, therm_cached) = self.thermal_inner();
+        let polled = self.poll_all_categories();
+        let (cpu, cpu_cached) = polled.cpu;
+        let (memory, mem_cached) = polled.memory;
+        let (gpu, gpu_cached) = polled.gpu;
+        let (storage, storage_cached) = polled.storage;
+        let (network, net_cached) = polled.network;
+        let (system, sys_cached) = polled.system;
+        let (thermal, therm_cached) = polled.thermal;
         let any_cached = cpu_cached
             || mem_cached
             || gpu_cached

@@ -2,6 +2,13 @@
 
 All notable changes to **CHL (Chromatic Hardware Library)** are documented in this file.
 
+## [1.1.0-beta.1] — Parallel Provider Polling Engine (`beta` branch)
+
+Autonomous performance iteration 1 targeting fresh `read_all()` latency by parallelizing heavy OS providers (`gpu`, `storage`, `network`) with zero persistent threads or extra idle RAM. (`stable` and `CHL-PIO` remain at `v1.0.1`.)
+
+### Changed
+- **Parallel `read_all_shared()` (`src/monitor/mod.rs`)**: Added `poll_all_categories()` using `std::thread::scope` to execute `gpu` and `storage` concurrently with `network` + `cpu`/`memory`/`system`/`thermal` whenever multiple heavy categories have expired caches and closed circuit breakers. Preserves exact `ProviderBreaker`, `MonitorMetrics`, and per-category cache semantics.
+
 ## [1.0.1] — 1-Line Category Functions, `Display` & Docs Cleanup (`stable` branch)
 
 Additive ergonomics patch promoting `v1.0.1-beta.1` to `stable` (zero breaking changes; `stable`, `beta`, and `CHL-PIO` aligned at `v1.0.1`).
